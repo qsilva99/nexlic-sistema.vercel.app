@@ -1,5 +1,7 @@
+import crypto from "crypto";
 import dotenv from "dotenv";
-import express from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -10,6 +12,196 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = path.resolve(__dirname, ".data");
+const USERS_FILE = path.resolve(DATA_DIR, "users.json");
+const SESSION_SIGNING_KEY =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const revokedTokens = new Set<string>();
+
+type UserRole = "admin" | "tecnico" | "financeiro";
+
+interface StoredUser {
+  id: string;
+  nome: string;
+  email: string;
+  whatsapp: string;
+  cargo: string;
+  role: UserRole;
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface PublicUser {
+  id: string;
+  nome: string;
+  email: string;
+  whatsapp: string;
+  cargo: string;
+  role: UserRole;
+  isDefaultApprover: boolean;
+}
+
+interface TokenPayload {
+  sub: string;
+  email: string;
+  nome: string;
+  role: UserRole;
+  jti: string;
+  exp: number;
+}
+
+interface AuthenticatedRequest extends Request {
+  authUser?: TokenPayload;
+}
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function readStoredUsers(): StoredUser[] {
+  ensureDataDir();
+  if (!USERS_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para armazenamento de usuários.");
+  }
+  if (!fs.existsSync(USERS_FILE)) {
+    return [];
+  }
+  try {
+    const raw = fs.readFileSync(USERS_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StoredUser[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredUsers(users: StoredUser[]): void {
+  ensureDataDir();
+  if (!USERS_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para armazenamento de usuários.");
+  }
+  const tmpFile = path.resolve(DATA_DIR, `users.${process.pid}.tmp`);
+  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho temporário inválido.");
+  }
+  fs.writeFileSync(tmpFile, JSON.stringify(users, null, 2), "utf8");
+  fs.renameSync(tmpFile, USERS_FILE);
+}
+
+function toPublicUser(user: StoredUser): PublicUser {
+  return {
+    id: user.id,
+    nome: user.nome,
+    email: user.email,
+    whatsapp: user.whatsapp,
+    cargo: user.cargo,
+    role: user.role,
+    isDefaultApprover: user.role === "financeiro",
+  };
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function verifyConstantTimeString(a: string, b: string): boolean {
+  const ha = crypto.createHash("sha256").update(a).digest();
+  const hb = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function signAuthToken(user: PublicUser): string {
+  const payload: TokenPayload = {
+    sub: user.id,
+    email: user.email,
+    nome: user.nome,
+    role: user.role,
+    jti: crypto.randomUUID(),
+    exp: Date.now() + TOKEN_TTL_MS,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", SESSION_SIGNING_KEY)
+    .update(encodedPayload)
+    .digest("base64url");
+  return `${encodedPayload}.${sig}`;
+}
+
+function verifyAuthToken(token: string): TokenPayload | null {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encodedPayload, providedSig] = parts;
+  if (!encodedPayload || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", SESSION_SIGNING_KEY)
+    .update(encodedPayload)
+    .digest("base64url");
+
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+  try {
+    const payload = JSON.parse(
+      Buffer.from(encodedPayload, "base64url").toString("utf8")
+    ) as TokenPayload;
+    if (!payload.sub || !payload.role || !payload.exp || payload.exp <= Date.now()) {
+      return null;
+    }
+    if (revokedTokens.has(payload.jti)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Autenticação necessária. Faça login para continuar." });
+    return;
+  }
+  const token = authHeader.slice("Bearer ".length).trim();
+  const payload = verifyAuthToken(token);
+  if (!payload) {
+    res.status(401).json({ error: "Sessão inválida ou expirada. Faça login novamente." });
+    return;
+  }
+  req.authUser = payload;
+  next();
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser || req.authUser.role !== "admin") {
+    res.status(403).json({ error: "Acesso restrito a administradores." });
+    return;
+  }
+  next();
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
 
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -79,8 +271,265 @@ async function startServer() {
     res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY) });
   });
 
+  // =========================================================================
+  // AUTHENTICATION & USER MANAGEMENT ROUTES
+  // =========================================================================
+
+  app.get("/api/auth/status", (_req, res) => {
+    const users = readStoredUsers();
+    const hasEnvAdmin = Boolean((process.env.ADMIN_ACCESS_PASSWORD || "").trim());
+    res.json({
+      initialized: users.length > 0 || hasEnvAdmin,
+      hasEnvAdmin,
+    });
+  });
+
+  // First-run atomic admin setup (only when no users exist and ADMIN_ACCESS_PASSWORD is unset)
+  app.post("/api/auth/setup-admin", (req, res) => {
+    const envAdminPassword = (process.env.ADMIN_ACCESS_PASSWORD || "").trim();
+    const users = readStoredUsers();
+
+    if (envAdminPassword || users.length > 0) {
+      res.status(409).json({
+        error: "O administrador inicial já foi configurado. Use a tela de login.",
+      });
+      return;
+    }
+
+    const nome = String(req.body?.nome || "").trim();
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const whatsapp = String(req.body?.whatsapp || "").trim();
+    const cargo = String(req.body?.cargo || "Diretor / Administrador").trim();
+
+    if (!nome || !isValidEmail(email) || password.length < 6) {
+      res.status(400).json({
+        error: "Informe nome, e-mail válido e senha com pelo menos 6 caracteres.",
+      });
+      return;
+    }
+
+    const adminUser: StoredUser = {
+      id: `u-${crypto.randomUUID().slice(0, 8)}`,
+      nome,
+      email,
+      whatsapp,
+      cargo,
+      role: "admin",
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+    };
+
+    writeStoredUsers([adminUser]);
+    const publicUser = toPublicUser(adminUser);
+    const token = signAuthToken(publicUser);
+    res.status(201).json({ token, user: publicUser });
+  });
+
+  // Login with email and password
+  app.post("/api/auth/login", (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+
+    if (!isValidEmail(email) || !password) {
+      res.status(400).json({ error: "Informe e-mail e senha." });
+      return;
+    }
+
+    const envAdminPassword = (process.env.ADMIN_ACCESS_PASSWORD || "").trim();
+    const users = readStoredUsers();
+    const matched = users.find((u) => u.email.toLowerCase() === email);
+
+    // Configured process.env.ADMIN_ACCESS_PASSWORD overrides fallback hash for admin login
+    if (envAdminPassword) {
+      const isPrimaryEnvAdmin =
+        matched?.role === "admin" ||
+        (users.filter((u) => u.role === "admin").length === 0 &&
+          verifyConstantTimeString(password, envAdminPassword));
+
+      if (isPrimaryEnvAdmin && verifyConstantTimeString(password, envAdminPassword)) {
+        const publicUser: PublicUser = matched
+          ? toPublicUser(matched)
+          : {
+              id: "u-env-admin",
+              nome: "Administrador",
+              email,
+              whatsapp: "",
+              cargo: "Administrador Principal",
+              role: "admin",
+              isDefaultApprover: false,
+            };
+        const token = signAuthToken(publicUser);
+        res.json({ token, user: publicUser });
+        return;
+      }
+    }
+
+    if (!matched || !verifyPassword(password, matched.passwordHash)) {
+      res.status(401).json({ error: "E-mail ou senha inválidos." });
+      return;
+    }
+
+    const publicUser = toPublicUser(matched);
+    const token = signAuthToken(publicUser);
+    res.json({ token, user: publicUser });
+  });
+
+  // Self-registration for a new operational user (role: 'tecnico')
+  app.post("/api/auth/register", (req, res) => {
+    const envAdminPassword = (process.env.ADMIN_ACCESS_PASSWORD || "").trim();
+    const users = readStoredUsers();
+
+    if (users.length === 0 && !envAdminPassword) {
+      res.status(400).json({
+        error: "Configure primeiro o usuário Administrador antes de criar novos usuários.",
+      });
+      return;
+    }
+
+    const nome = String(req.body?.nome || "").trim();
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const whatsapp = String(req.body?.whatsapp || "").trim();
+    const cargo = String(req.body?.cargo || "Analista de Licitações").trim();
+
+    if (!nome || !isValidEmail(email) || password.length < 6) {
+      res.status(400).json({
+        error: "Informe nome completo, e-mail válido e senha com pelo menos 6 caracteres.",
+      });
+      return;
+    }
+
+    if (users.some((u) => u.email.toLowerCase() === email)) {
+      res.status(409).json({ error: "Já existe um usuário cadastrado com este e-mail." });
+      return;
+    }
+
+    const newUser: StoredUser = {
+      id: `u-${crypto.randomUUID().slice(0, 8)}`,
+      nome,
+      email,
+      whatsapp,
+      cargo,
+      role: "tecnico",
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+    };
+
+    writeStoredUsers([...users, newUser]);
+    const publicUser = toPublicUser(newUser);
+    const token = signAuthToken(publicUser);
+    res.status(201).json({ token, user: publicUser });
+  });
+
+  app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
+    const auth = req.authUser!;
+    const users = readStoredUsers();
+    const found = users.find((u) => u.id === auth.sub);
+    if (found) {
+      res.json({ user: toPublicUser(found) });
+      return;
+    }
+    res.json({
+      user: {
+        id: auth.sub,
+        nome: auth.nome,
+        email: auth.email,
+        whatsapp: "",
+        cargo: "Administrador Principal",
+        role: auth.role,
+        isDefaultApprover: auth.role === "financeiro",
+      },
+    });
+  });
+
+  app.post("/api/auth/logout", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.jti) {
+      revokedTokens.add(req.authUser.jti);
+    }
+    res.json({ ok: true });
+  });
+
+  // List team users (Admin or Financeiro)
+  app.get("/api/auth/users", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role === "tecnico") {
+      res.status(403).json({ error: "Acesso restrito ao Gestor Financeiro e Administrador." });
+      return;
+    }
+    const users = readStoredUsers().map(toPublicUser);
+    res.json({ users });
+  });
+
+  // Admin creates a new user with explicit role & password
+  app.post("/api/auth/users", requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const nome = String(req.body?.nome || "").trim();
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const whatsapp = String(req.body?.whatsapp || "").trim();
+    const cargo = String(req.body?.cargo || "").trim();
+    const roleRaw = String(req.body?.role || "tecnico");
+    const role: UserRole =
+      roleRaw === "admin" || roleRaw === "financeiro" || roleRaw === "tecnico"
+        ? roleRaw
+        : "tecnico";
+
+    if (!nome || !isValidEmail(email) || password.length < 6) {
+      res.status(400).json({
+        error: "Informe nome, e-mail válido e senha com no mínimo 6 caracteres.",
+      });
+      return;
+    }
+
+    const users = readStoredUsers();
+    if (users.some((u) => u.email.toLowerCase() === email)) {
+      res.status(409).json({ error: "Já existe um usuário com este e-mail." });
+      return;
+    }
+
+    const newUser: StoredUser = {
+      id: `u-${crypto.randomUUID().slice(0, 8)}`,
+      nome,
+      email,
+      whatsapp,
+      cargo:
+        cargo ||
+        (role === "admin"
+          ? "Administrador"
+          : role === "financeiro"
+            ? "Gestor Financeiro"
+            : "Analista de Licitações"),
+      role,
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+    };
+
+    writeStoredUsers([...users, newUser]);
+    res.status(201).json({ user: toPublicUser(newUser) });
+  });
+
+  // Admin removes a user
+  app.delete("/api/auth/users/:id", requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const targetId = String(req.params.id || "");
+    if (req.authUser?.sub === targetId) {
+      res.status(400).json({ error: "Não é possível remover o próprio usuário ativo." });
+      return;
+    }
+    const users = readStoredUsers();
+    const filtered = users.filter((u) => u.id !== targetId);
+    if (filtered.length === users.length) {
+      res.status(404).json({ error: "Usuário não encontrado." });
+      return;
+    }
+    writeStoredUsers(filtered);
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // PROTECTED BUSINESS ROUTES (AI + PNCP)
+  // =========================================================================
+
   // Analyze bid / edital (supports raw pasted text, PDF upload base64, or metadata)
-  app.post("/api/analyze-bid", async (req, res) => {
+  app.post("/api/analyze-bid", requireAuth, async (req: AuthenticatedRequest, res) => {
     const {
       editalText,
       organ,
@@ -225,7 +674,8 @@ ${hasText ? `TEXTO DO EDITAL / TERMO DE REFERÊNCIA:\n${String(editalText)}` : "
         valorEstimado: Number(parsed.valorEstimado) || 0,
         criterioJulgamento: String(parsed.criterioJulgamento || "Menor Preço por Item"),
         riscos: parsed.riscos || {
-          qualificacaoTecnica: "Regularidade fiscal completa (Federal, Estadual, Municipal, FGTS e CNDT).",
+          qualificacaoTecnica:
+            "Regularidade fiscal completa (Federal, Estadual, Municipal, FGTS e CNDT).",
           amostras: "Confirmar marca e modelo compatíveis na proposta.",
           entregaGarantia: "Conforme Termo de Referência do edital.",
           alertasCriticos: "Conferir prazo de envio de proposta readequada no portal.",
@@ -240,7 +690,7 @@ ${hasText ? `TEXTO DO EDITAL / TERMO DE REFERÊNCIA:\n${String(editalText)}` : "
   });
 
   // Audit marketplace ad compatibility against edital specification
-  app.post("/api/audit-ad", async (req, res) => {
+  app.post("/api/audit-ad", requireAuth, async (req: AuthenticatedRequest, res) => {
     const { itemDescription, adText } = req.body ?? {};
     if (!itemDescription || !adText) {
       res.status(400).json({ error: "Informe a especificação do edital e o texto do anúncio." });
@@ -292,8 +742,8 @@ ${String(adText)}`,
     }
   });
 
-  // Server-side proxy for PNCP Public API (eliminates browser CORS issues)
-  app.get("/api/pncp/opportunities", async (req, res) => {
+  // Server-side proxy for PNCP Public API
+  app.get("/api/pncp/opportunities", requireAuth, async (req: AuthenticatedRequest, res) => {
     const maxVal = Number(req.query.maxValue) || 6000;
     const ufFilter = String(req.query.uf || "TODOS");
     const modalidade = String(req.query.modalidade || "8");
@@ -391,7 +841,7 @@ ${String(adText)}`,
   });
 
   // Server-side proxy for PNCP document attachments
-  app.get("/api/pncp/files", async (req, res) => {
+  app.get("/api/pncp/files", requireAuth, async (req: AuthenticatedRequest, res) => {
     const cnpj = String(req.query.cnpj || "").replace(/\D/g, "");
     const ano = String(req.query.ano || "").replace(/\D/g, "");
     const sequencial = String(req.query.sequencial || "").replace(/\D/g, "");

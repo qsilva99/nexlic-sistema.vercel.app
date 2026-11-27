@@ -8,6 +8,7 @@ import {
   History,
   LayoutDashboard,
   Lock,
+  LogOut,
   Menu,
   Package,
   Receipt,
@@ -17,26 +18,31 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
-import type { ActiveRole, CompanyProfile, TabId } from "../types";
+import { ROLE_LABELS } from "../data/seed";
+import type { ActiveRole, CompanyProfile, RbacUser, TabId } from "../types";
 
 interface TopHeaderProps {
   company: CompanyProfile;
+  authUser: RbacUser;
   activeRole: ActiveRole;
   onChangeRole: (role: ActiveRole) => void;
   pendingCount: number;
   onGoToPending: () => void;
   mobileMenuOpen: boolean;
   onToggleMobileMenu: () => void;
+  onLogout: () => void;
 }
 
 export function TopHeader({
   company,
+  authUser,
   activeRole,
   onChangeRole,
   pendingCount,
   onGoToPending,
   mobileMenuOpen,
   onToggleMobileMenu,
+  onLogout,
 }: TopHeaderProps) {
   return (
     <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 no-print">
@@ -66,7 +72,7 @@ export function TopHeader({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           {activeRole !== "tecnico" && pendingCount > 0 && (
             <button
               type="button"
@@ -78,25 +84,53 @@ export function TopHeader({
             </button>
           )}
 
-          <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5">
-            <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
-            <span className="text-xs text-slate-400 hidden sm:inline">Perfil Ativo:</span>
-            <select
-              value={activeRole}
-              onChange={(e) => onChangeRole(e.target.value as ActiveRole)}
-              className="bg-transparent text-xs sm:text-sm font-bold text-white focus:outline-none cursor-pointer"
-            >
-              <option value="admin" className="bg-slate-900">
-                Administrador (Acesso Total)
-              </option>
-              <option value="tecnico" className="bg-slate-900">
-                Gestor Técnico / Operacional
-              </option>
-              <option value="financeiro" className="bg-slate-900">
-                Gestor Financeiro
-              </option>
-            </select>
+          {authUser.role === "admin" ? (
+            <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5">
+              <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
+              <span className="text-xs text-slate-400 hidden sm:inline">Visão:</span>
+              <select
+                value={activeRole}
+                onChange={(e) => onChangeRole(e.target.value as ActiveRole)}
+                className="bg-transparent text-xs sm:text-sm font-bold text-white focus:outline-none cursor-pointer"
+              >
+                <option value="admin" className="bg-slate-900">
+                  Administrador (Acesso Total)
+                </option>
+                <option value="tecnico" className="bg-slate-900">
+                  Gestor Técnico / Operacional
+                </option>
+                <option value="financeiro" className="bg-slate-900">
+                  Gestor Financeiro
+                </option>
+              </select>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-xl px-3 py-1.5 text-xs">
+              <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
+              <span className="font-bold text-white">{ROLE_LABELS[authUser.role].title}</span>
+            </div>
+          )}
+
+          <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-700">
+            <div className="text-right">
+              <span className="block text-xs font-bold text-white leading-tight">
+                {authUser.nome}
+              </span>
+              <span className="block text-[10px] text-slate-400 leading-tight">
+                {authUser.email}
+              </span>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Sair da sessão"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-900/60 border border-slate-700 hover:border-rose-600/60 text-xs font-bold text-slate-200 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Sair</span>
+          </button>
         </div>
       </div>
     </header>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { AtasView } from "./components/AtasView";
 import { AuditView } from "./components/AuditView";
+import { AuthScreen } from "./components/AuthScreen";
 import { BiddingRoomView } from "./components/BiddingRoomView";
 import { CompanyView } from "./components/CompanyView";
 import { ComplianceDocsView } from "./components/ComplianceDocsView";
@@ -31,7 +32,6 @@ import {
   INITIAL_RADAR_OPPORTUNITIES,
   INITIAL_SUPPLIERS,
   INITIAL_TENDERS,
-  INITIAL_USERS,
   formatCurrency,
   formatDate,
   getPortalFeeConfig,
@@ -66,6 +66,12 @@ function readStorage<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
+  // Auth session state (token held strictly in React memory)
+  const [authInitialized, setAuthInitialized] = useState(false);
+  const [authStatusLoading, setAuthStatusLoading] = useState(true);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<RbacUser | null>(null);
+
   const [activeRole, setActiveRole] = useState<ActiveRole>("admin");
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -76,13 +82,33 @@ export default function App() {
     setTimeout(() => setToast(null), 4500);
   };
 
+  // Check if initial admin setup is already completed on server
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/status")
+      .then((r) => r.json())
+      .then((data: { initialized?: boolean }) => {
+        if (active) {
+          setAuthInitialized(Boolean(data.initialized));
+          setAuthStatusLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setAuthInitialized(false);
+          setAuthStatusLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Persistent States (localStorage)
   const [company, setCompany] = useState<CompanyProfile>(() =>
     readStorage("lp_v2_company", INITIAL_COMPANY)
   );
-  const [users, setUsers] = useState<RbacUser[]>(() =>
-    readStorage("lp_v2_users", INITIAL_USERS)
-  );
+  const [users, setUsers] = useState<RbacUser[]>([]);
   const [portalFees, setPortalFees] = useState<PortalFee[]>(() =>
     readStorage("lp_v2_portal_fees", INITIAL_PORTAL_FEES)
   );
@@ -112,9 +138,6 @@ export default function App() {
     try { localStorage.setItem("lp_v2_company", JSON.stringify(company)); } catch {}
   }, [company]);
   useEffect(() => {
-    try { localStorage.setItem("lp_v2_users", JSON.stringify(users)); } catch {}
-  }, [users]);
-  useEffect(() => {
     try { localStorage.setItem("lp_v2_portal_fees", JSON.stringify(portalFees)); } catch {}
   }, [portalFees]);
   useEffect(() => {
@@ -139,12 +162,57 @@ export default function App() {
     try { localStorage.setItem("lp_v2_params", JSON.stringify(globalParams)); } catch {}
   }, [globalParams]);
 
+  // Load server-side users list when authenticated as admin/financeiro
+  const refreshServerUsers = async (token: string, role: ActiveRole) => {
+    if (role === "tecnico") {
+      setUsers([]);
+      return;
+    }
+    try {
+      const res = await fetch("/api/auth/users", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { users?: RbacUser[] };
+        setUsers(Array.isArray(data.users) ? data.users : []);
+      }
+    } catch {
+      // Ignore network hiccup
+    }
+  };
+
+  const handleAuthenticated = (token: string, user: RbacUser) => {
+    setAuthToken(token);
+    setAuthUser(user);
+    setAuthInitialized(true);
+    setActiveRole(user.role);
+    setActiveTab("dashboard");
+    void refreshServerUsers(token, user.role);
+    showToast(`Bem-vindo(a), ${user.nome}!`);
+  };
+
+  const handleLogout = async () => {
+    if (authToken) {
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+      } catch {
+        // Proceed clearing local memory token
+      }
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+    setUsers([]);
+    setActiveTab("dashboard");
+  };
+
   const logAudit = (processName: string, actionDesc: string) => {
-    const activeUser = users.find((u) => u.role === activeRole) || users[0];
     const entry: AuditLog = {
       id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
-      user: activeUser?.nome || "Usuário",
+      user: authUser?.nome || "Usuário",
       role: activeRole,
       process: processName,
       action: actionDesc,
@@ -263,6 +331,7 @@ export default function App() {
 
   // Handlers
   const handleSearchPNCP = async () => {
+    if (!authToken) return;
     setRadarLoading(true);
     try {
       const qs = new URLSearchParams({
@@ -273,7 +342,13 @@ export default function App() {
         niche: radarNiche,
         keyword: radarKeyword,
       });
-      const res = await fetch(`/api/pncp/opportunities?${qs.toString()}`);
+      const res = await fetch(`/api/pncp/opportunities?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        void handleLogout();
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as {
           source: string;
@@ -438,6 +513,7 @@ export default function App() {
   };
 
   const handleAnalyzeEditalWithAI = async () => {
+    if (!authToken) return;
     if (!newEditalText.trim() && !newEditalPdf.base64) {
       showToast("Cole o texto do edital, anexe um PDF ou carregue o exemplo primeiro.", "error");
       return;
@@ -446,7 +522,10 @@ export default function App() {
     try {
       const response = await fetch("/api/analyze-bid", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           editalText: newEditalText,
           portal: newEditalPortal,
@@ -455,6 +534,10 @@ export default function App() {
           defaultMargem: globalParams.defaultMargem,
         }),
       });
+      if (response.status === 401) {
+        void handleLogout();
+        return;
+      }
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error((err as { error?: string }).error || "Falha na análise IA");
@@ -526,17 +609,24 @@ export default function App() {
   };
 
   const handleRunAdAuditor = async () => {
-    if (!auditorModal.adText.trim() || !auditorModal.item) return;
+    if (!authToken || !auditorModal.adText.trim() || !auditorModal.item) return;
     setAuditorModal((prev) => ({ ...prev, loading: true, result: null }));
     try {
       const res = await fetch("/api/audit-ad", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           itemDescription: auditorModal.item.descricao,
           adText: auditorModal.adText,
         }),
       });
+      if (res.status === 401) {
+        void handleLogout();
+        return;
+      }
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error((err as { error?: string }).error || "Falha ao auditar anúncio");
@@ -594,7 +684,7 @@ export default function App() {
         `1. DA TEMPESTIVIDADE E SÍNTESE DOS FATOS\n` +
         `Manifestada tempestivamente a intenção de recorrer durante a sessão pública, apresenta-se as razões recursais em face da decisão que: ${motivo}.\n\n` +
         `2. DO DIREITO E DA VINCULAÇÃO AO EDITAL\n` +
-        `Nos termos dos arts. 5º e 59 da Lei nº 14.133/2021, o julgamento deve observar estamente os critérios objetivos do edital, devendo ser desclassificada a proposta que desconforme com as especificações técnicas exigidas ou que não comprove exequibilidade.\n\n` +
+        `Nos termos dos arts. 5º e 59 da Lei nº 14.133/2021, o julgamento deve observar estritamente os critérios objetivos do edital, devendo ser desclassificada a proposta que desconforme com as especificações técnicas exigidas ou que não comprove exequibilidade.\n\n` +
         `3. DO PEDIDO\n` +
         `Requer o provimento do presente recurso para reformar a decisão recorrida, prosseguindo-se com a convocação da proposta subsequente habilitada.\n\n` +
         `${hoje}.\n` +
@@ -672,7 +762,7 @@ export default function App() {
 
   const handleBatchApproveTenders = (idsToApprove: string[]) => {
     if (!idsToApprove || idsToApprove.length === 0) return;
-    const approver = users.find((u) => u.role === activeRole)?.nome || "Gestor Financeiro";
+    const approver = authUser?.nome || "Gestor Financeiro";
     setTenders((prev) =>
       prev.map((t) =>
         idsToApprove.includes(t.id)
@@ -708,6 +798,70 @@ export default function App() {
     showToast("Relatório de auditoria exportado em CSV!");
   };
 
+  const handleCreateServerUser = async (payload: {
+    nome: string;
+    email: string;
+    password: string;
+    whatsapp: string;
+    cargo: string;
+    role: ActiveRole;
+  }): Promise<boolean> => {
+    if (!authToken) return false;
+    try {
+      const res = await fetch("/api/auth/users", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { user?: RbacUser; error?: string };
+      if (!res.ok || !data.user) {
+        showToast(data.error || "Erro ao cadastrar usuário.", "error");
+        return false;
+      }
+      setUsers((prev) => [...prev, data.user!]);
+      logAudit("Usuários", `Adicionou usuário ${data.user.nome} (${data.user.role}).`);
+      showToast(`Usuário ${data.user.nome} cadastrado com sucesso!`);
+      return true;
+    } catch {
+      showToast("Erro de comunicação ao cadastrar usuário.", "error");
+      return false;
+    }
+  };
+
+  const handleDeleteServerUser = async (userId: string): Promise<void> => {
+    if (!authToken) return;
+    try {
+      const res = await fetch(`/api/auth/users/${encodeURIComponent(userId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        showToast(data.error || "Erro ao remover usuário.", "error");
+        return;
+      }
+      setUsers((prev) => prev.filter((u) => u.id !== userId));
+      logAudit("Usuários", `Removeu acesso do usuário ${userId}.`);
+      showToast("Usuário removido com sucesso.", "info");
+    } catch {
+      showToast("Erro ao remover usuário.", "error");
+    }
+  };
+
+  // Show Login / First-Run Setup screen if not authenticated
+  if (!authToken || !authUser) {
+    return (
+      <AuthScreen
+        initialized={authInitialized}
+        loadingStatus={authStatusLoading}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
       {/* TOAST */}
@@ -728,12 +882,16 @@ export default function App() {
 
       <TopHeader
         company={company}
+        authUser={authUser}
         activeRole={activeRole}
-        onChangeRole={setActiveRole}
+        onChangeRole={(role) => {
+          if (authUser.role === "admin") setActiveRole(role);
+        }}
         pendingCount={pendingApprovals.length}
         onGoToPending={() => setActiveTab("painel-financeiro")}
         mobileMenuOpen={mobileMenuOpen}
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+        onLogout={() => void handleLogout()}
       />
 
       <div className="flex-1 flex max-w-[1600px] w-full mx-auto">
@@ -1001,12 +1159,10 @@ export default function App() {
             <CompanyView
               company={company}
               users={users}
+              currentAuthUser={authUser}
               onUpdateCompany={(patch) => setCompany((prev) => ({ ...prev, ...patch }))}
-              onAddUser={(user) => {
-                setUsers((prev) => [...prev, { ...user, id: `u-${Date.now()}` }]);
-                logAudit("Usuários", `Adicionou usuário ${user.nome} (${user.role}).`);
-                showToast("Usuário cadastrado!");
-              }}
+              onCreateUser={handleCreateServerUser}
+              onDeleteUser={handleDeleteServerUser}
             />
           )}
 
