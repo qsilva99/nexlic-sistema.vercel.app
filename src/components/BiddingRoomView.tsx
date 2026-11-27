@@ -53,7 +53,7 @@ export function BiddingRoomView({
             Nenhuma licitação aprovada para disputa no momento
           </h3>
           <p className="text-xs text-slate-500">
-            Envie uma cotação para aprovação do Gestor Financeiro para liberá-la na Sala de Lances.
+            Envie uma cotação para aprovação financeira para liberá-la na Sala de Lances.
           </p>
         </div>
       ) : (

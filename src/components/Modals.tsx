@@ -252,10 +252,9 @@ export function WhatsappApprovalModal({
 }: WhatsappApprovalModalProps) {
   if (!open || !tender) return null;
 
-  const phone = (users.find((u) => u.role === "financeiro")?.whatsapp || company.whatsapp).replace(
-    /\D/g,
-    ""
-  );
+  const phone = (
+    users.find((u) => u.isDefaultApprover || u.role === "admin")?.whatsapp || company.whatsapp
+  ).replace(/\D/g, "");
   const message = encodeURIComponent(
     `Olá! Solicito aprovação de preço no *LicitPro*:\n• Licitação: ${tender.numeroPregao} - ${tender.orgao}\n• Portal: ${tender.portal}\nAcesse o Painel Financeiro para revisar e liberar.`
   );
@@ -266,9 +265,9 @@ export function WhatsappApprovalModal({
         <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto">
           <Send className="w-6 h-6" />
         </div>
-        <h3 className="text-lg font-bold text-slate-900">Solicitação Enviada ao Financeiro!</h3>
+        <h3 className="text-lg font-bold text-slate-900">Solicitação Enviada para Aprovação!</h3>
         <p className="text-xs text-slate-600">
-          Clique abaixo para notificar o Gestor Financeiro no WhatsApp com o resumo do processo:
+          Clique abaixo para enviar o resumo do processo no WhatsApp:
         </p>
         <a
           href={`https://wa.me/${phone}?text=${message}`}
@@ -277,7 +276,7 @@ export function WhatsappApprovalModal({
           onClick={onClose}
           className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm"
         >
-          <MessageSquare className="w-4 h-4" /> Avisar Financeiro no WhatsApp
+          <MessageSquare className="w-4 h-4" /> Enviar Resumo no WhatsApp
         </a>
         <button
           type="button"
@@ -332,7 +331,7 @@ export function RejectApprovalModal({ open, onClose, onConfirm }: RejectApproval
             }}
             className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold"
           >
-            Devolver ao Técnico
+            Devolver para Ajuste
           </button>
         </div>
       </div>

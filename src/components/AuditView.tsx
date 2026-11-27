@@ -22,7 +22,7 @@ export function AuditView({ auditLogs, onExportCSV }: AuditViewProps) {
             Relatórios & Auditoria de Ações da Equipe
           </h1>
           <p className="text-sm text-slate-600">
-            Acompanhe tudo o que o Gestor Técnico e o Gestor Financeiro executaram no sistema.
+            Acompanhe todas as ações registradas no sistema.
           </p>
         </div>
 
@@ -32,10 +32,8 @@ export function AuditView({ auditLogs, onExportCSV }: AuditViewProps) {
             onChange={(e) => setAuditFilterRole(e.target.value as "TODOS" | ActiveRole)}
             className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
           >
-            <option value="TODOS">Todos os Perfis</option>
-            <option value="tecnico">Apenas Gestor Técnico</option>
-            <option value="financeiro">Apenas Gestor Financeiro</option>
-            <option value="admin">Apenas Administrador</option>
+            <option value="TODOS">Todos os Registros</option>
+            <option value="admin">Administrador</option>
           </select>
           <button
             type="button"

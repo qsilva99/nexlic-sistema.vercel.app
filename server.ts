@@ -186,24 +186,6 @@ const DEFAULT_TEAM_DIRECTORY: StoredUser[] = [
     role: "admin",
     createdAt: "2026-01-01T00:00:00.000Z",
   },
-  {
-    id: "u-financeiro",
-    nome: "Gestor Financeiro",
-    email: "financeiro@licitpro.com.br",
-    whatsapp: "5575999114455",
-    cargo: "Gestora Financeira",
-    role: "financeiro",
-    createdAt: "2026-01-01T00:00:00.000Z",
-  },
-  {
-    id: "u-tecnico",
-    nome: "Gestor Técnico",
-    email: "tecnico@licitpro.com.br",
-    whatsapp: "5575988112233",
-    cargo: "Analista de Licitações",
-    role: "tecnico",
-    createdAt: "2026-01-01T00:00:00.000Z",
-  },
 ];
 
 const INITIAL_PROFILE_PINS: Record<UserRole, string> = {
@@ -237,7 +219,15 @@ function readStoredUsers(): StoredUser[] {
     const raw = fs.readFileSync(USERS_FILE, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as StoredUser[];
+      const cleaned = (parsed as StoredUser[]).filter(
+        (u) => u.role === "admin" && u.id !== "u-financeiro" && u.id !== "u-tecnico"
+      );
+      if (cleaned.length !== parsed.length) {
+        const next = cleaned.length > 0 ? cleaned : DEFAULT_TEAM_DIRECTORY;
+        writeStoredUsers(next);
+        return next;
+      }
+      return cleaned;
     }
     writeStoredUsers(DEFAULT_TEAM_DIRECTORY);
     return DEFAULT_TEAM_DIRECTORY;
@@ -372,7 +362,7 @@ function toPublicUser(user: StoredUser): PublicUser {
     whatsapp: user.whatsapp,
     cargo: user.cargo,
     role: user.role,
-    isDefaultApprover: user.role === "financeiro",
+    isDefaultApprover: user.role === "admin",
   };
 }
 
@@ -577,9 +567,16 @@ async function startServer() {
   app.get("/api/auth/status", (_req, res) => {
     readStoredPins();
     res.json({
-      mode: "pin",
+      mode: "open-admin",
       initialized: true,
     });
+  });
+
+  // Temporary passwordless startup: issues an Admin session token automatically
+  app.post("/api/auth/auto-admin", (_req, res) => {
+    const publicUser = getProfileUser("admin");
+    const token = signAuthToken(publicUser);
+    res.json({ token, user: publicUser });
   });
 
   // Authenticate with profile PIN (auto-detects role or validates selected role)
@@ -739,11 +736,7 @@ async function startServer() {
     const email = String(req.body?.email || "").trim().toLowerCase();
     const whatsapp = String(req.body?.whatsapp || "").trim();
     const cargo = String(req.body?.cargo || "").trim();
-    const roleRaw = String(req.body?.role || "tecnico");
-    const role: UserRole =
-      roleRaw === "admin" || roleRaw === "financeiro" || roleRaw === "tecnico"
-        ? roleRaw
-        : "tecnico";
+    const role: UserRole = "admin";
 
     if (!nome || !isValidEmail(email)) {
       res.status(400).json({
@@ -763,13 +756,7 @@ async function startServer() {
       nome,
       email,
       whatsapp,
-      cargo:
-        cargo ||
-        (role === "admin"
-          ? "Administrador"
-          : role === "financeiro"
-            ? "Gestor Financeiro"
-            : "Analista de Licitações"),
+      cargo: cargo || "Administrador",
       role,
       createdAt: new Date().toISOString(),
     };

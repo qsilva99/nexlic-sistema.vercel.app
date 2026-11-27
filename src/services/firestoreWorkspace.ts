@@ -489,6 +489,18 @@ export async function ensureWorkspaceInitialized(user: User): Promise<WorkspaceC
     }
   }
 
+  // 3c. Remove legacy Gestor Financeiro / Gestor Técnico members if present in Firestore
+  for (const legacyId of ["u2", "u3", "u-financeiro", "u-tecnico"]) {
+    const legacyRef = doc(db, "workspaces", workspaceId, "teamMembers", legacyId);
+    try {
+      if ((await getDoc(legacyRef)).exists()) {
+        await deleteDoc(legacyRef);
+      }
+    } catch {
+      // Non-blocking cleanup
+    }
+  }
+
   // 4. Ensure all 3 profile PIN hashes exist in Firestore
   const roles: ActiveRole[] = ["admin", "financeiro", "tecnico"];
   for (const role of roles) {
@@ -697,8 +709,16 @@ export function subscribeWorkspace(
   });
 
   subscribeCol<RbacUser>("teamMembers", (rows) => {
-    rows.sort((a, b) => (a.nome || "").localeCompare(b.nome || ""));
-    callbacks.onTeamMembers(rows);
+    const filtered = rows.filter(
+      (r) =>
+        r.role === "admin" &&
+        r.id !== "u2" &&
+        r.id !== "u3" &&
+        r.id !== "u-financeiro" &&
+        r.id !== "u-tecnico"
+    );
+    filtered.sort((a, b) => (a.nome || "").localeCompare(b.nome || ""));
+    callbacks.onTeamMembers(filtered);
   });
 
   subscribeCol<AuditLog>("auditLogs", (rows) => {

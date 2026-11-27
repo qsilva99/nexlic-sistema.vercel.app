@@ -58,9 +58,7 @@ export const INITIAL_COMPANY: CompanyProfile = {
 };
 
 export const INITIAL_USERS: RbacUser[] = [
-  { id: "u1", nome: "Marcleidson Silva", email: "admin@licitpro.com.br", whatsapp: "5575999998888", cargo: "Diretor / Administrador", role: "admin", isDefaultApprover: false },
-  { id: "u2", nome: "Carlos Mendes", email: "tecnico@licitpro.com.br", whatsapp: "5575988112233", cargo: "Analista de Licitações", role: "tecnico", isDefaultApprover: false },
-  { id: "u3", nome: "Fernanda Costa", email: "financeiro@licitpro.com.br", whatsapp: "5575999114455", cargo: "Gestora Financeira", role: "financeiro", isDefaultApprover: true },
+  { id: "u1", nome: "Marcleidson Silva", email: "admin@licitpro.com.br", whatsapp: "5575999998888", cargo: "Diretor / Administrador", role: "admin", isDefaultApprover: true },
 ];
 
 export const INITIAL_COMPLIANCE_DOCS: ComplianceDoc[] = [
@@ -274,10 +272,9 @@ export const INITIAL_HOMOLOGATED_ATAS: HomologatedAta[] = [
 ];
 
 export const INITIAL_AUDIT_LOGS: AuditLog[] = [
-  { id: "log-1", timestamp: "2026-11-26T15:10:00", user: "Carlos Mendes", role: "tecnico", process: "Dispensa nº 042/2026", action: "Importou edital do PNCP e lançou custos de fornecedor." },
-  { id: "log-2", timestamp: "2026-11-26T15:15:00", user: "Carlos Mendes", role: "tecnico", process: "Dispensa nº 042/2026", action: "Solicitou aprovação de preço ao Financeiro." },
-  { id: "log-3", timestamp: "2026-11-26T16:20:00", user: "Fernanda Costa", role: "financeiro", process: "Dispensa nº 042/2026", action: "Aprovou cotação para disputa com margem de 18%." },
-  { id: "log-4", timestamp: "2026-11-27T09:40:00", user: "Fernanda Costa", role: "financeiro", process: "Dispensa nº 042/2026", action: "Anexou NF de Compra #004891 e NF de Venda #000104." },
+  { id: "log-1", timestamp: "2026-11-26T15:10:00", user: "Marcleidson Silva", role: "admin", process: "Dispensa nº 042/2026", action: "Importou edital do PNCP e lançou custos de fornecedor." },
+  { id: "log-2", timestamp: "2026-11-26T16:20:00", user: "Marcleidson Silva", role: "admin", process: "Dispensa nº 042/2026", action: "Aprovou cotação para disputa com margem de 18%." },
+  { id: "log-3", timestamp: "2026-11-27T09:40:00", user: "Marcleidson Silva", role: "admin", process: "Dispensa nº 042/2026", action: "Anexou NF de Compra #004891 e NF de Venda #000104." },
 ];
 
 export const SAMPLE_EDITAL_TEXT = `AVISO DE CONTRATAÇÃO DIRETA - DISPENSA ELETRÔNICA Nº 089/2026
