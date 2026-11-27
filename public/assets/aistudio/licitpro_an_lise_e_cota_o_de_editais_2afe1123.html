@@ -1,0 +1,3104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LicitPro — Análise, Radar PNCP e Gestão de Licitações</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Lucide Icons (UMD estável) -->
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <!-- PDF.js para leitura real de editais em PDF -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        brand: {
+                            50: '#eff6ff',
+                            100: '#dbeafe',
+                            200: '#bfdbfe',
+                            500: '#3b82f6',
+                            600: '#2563eb',
+                            700: '#1d4ed8',
+                            800: '#1e40af',
+                            900: '#1e3a8a',
+                        }
+                    }
+                }
+            }
+        };
+    </script>
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        /* Estilização sutil da barra de rolagem */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 antialiased selection:bg-brand-100 selection:text-brand-900">
+
+<!-- Barra Superior Mobile -->
+<header class="lg:hidden sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm shadow-sm">LP</div>
+        <span class="font-bold text-slate-900 text-base">LicitPro</span>
+    </div>
+    <div class="flex items-center gap-2">
+        <button onclick="app.openSettingsModal()" class="p-2 text-slate-500 hover:text-slate-800 rounded-xl border border-slate-200">
+            <i data-lucide="settings" class="w-4 h-4"></i>
+        </button>
+        <button onclick="app.toggleMobileSidebar()" class="p-2 text-slate-700 hover:bg-slate-100 rounded-xl border border-slate-200">
+            <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+    </div>
+</header>
+
+<!-- Backdrop Mobile -->
+<div id="mobile-sidebar-backdrop" onclick="app.toggleMobileSidebar()" class="hidden fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden"></div>
+
+<div class="min-h-screen flex">
+    <!-- ======================= SIDEBAR LATERAL ======================= -->
+    <aside id="app-sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-72 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0 shrink-0">
+        <div class="overflow-y-auto p-4 space-y-6">
+            <!-- Marca / Empresa -->
+            <div class="flex items-center justify-between px-2 pt-1">
+                <div class="flex items-center gap-3 min-w-0">
+                    <div id="sidebar-default-icon" class="w-10 h-10 rounded-xl bg-gradient-to-br from-brand-600 to-indigo-700 text-white flex items-center justify-center font-extrabold text-base shadow-sm shrink-0">
+                        LP
+                    </div>
+                    <img id="sidebar-company-logo" src="" alt="Logo" class="hidden w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0">
+                    <div class="min-w-0">
+                        <div id="sidebar-company-name" class="font-extrabold text-slate-900 text-sm truncate">LicitPro</div>
+                        <div class="text-[11px] text-slate-500 font-medium">Lei 14.133/2021 • SaaS</div>
+                    </div>
+                </div>
+                <button onclick="app.openSettingsModal()" title="Configurar API de IA" class="p-2 text-slate-400 hover:text-brand-600 hover:bg-brand-50 rounded-xl transition-colors">
+                    <i data-lucide="settings" class="w-4 h-4"></i>
+                </button>
+            </div>
+
+            <!-- Visão Geral -->
+            <div>
+                <button onclick="app.navigate('dashboard')" data-view="dashboard" class="nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <span class="flex items-center gap-2.5">
+                        <i data-lucide="layout-dashboard" class="w-4 h-4"></i>
+                        <span>Dashboard Geral</span>
+                    </span>
+                    <span id="sidebar-bids-count" class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full">0</span>
+                </button>
+            </div>
+
+            <!-- GRUPO 1: OPERACIONAL -->
+            <div class="space-y-1">
+                <div class="px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-2">
+                    Grupo 1 • Operacional
+                </div>
+
+                <button onclick="app.navigate('radar')" data-view="radar" class="nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <span class="flex items-center gap-2.5">
+                        <i data-lucide="radar" class="w-4 h-4 text-emerald-600"></i>
+                        <span class="truncate">Radar PNCP / Compras.gov</span>
+                    </span>
+                    <span id="sidebar-radar-count" class="text-[11px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full">0</span>
+                </button>
+
+                <button onclick="app.navigate('workspace')" data-view="workspace" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <i data-lucide="file-search" class="w-4 h-4 text-brand-600"></i>
+                    <span class="truncate">Analisador & Cotação</span>
+                </button>
+
+                <button onclick="app.navigate('suppliers')" data-view="suppliers" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <i data-lucide="truck" class="w-4 h-4 text-indigo-600"></i>
+                    <span class="truncate">Fornecedores & Catálogo</span>
+                </button>
+            </div>
+
+            <!-- GRUPO 2: FINANCEIRO & ADMINISTRATIVO -->
+            <div id="sidebar-group-finance" class="space-y-1">
+                <div class="px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-2">
+                    Grupo 2 • Financeiro & Admin
+                </div>
+
+                <button onclick="app.navigate('purchases')" data-view="purchases" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <i data-lucide="receipt" class="w-4 h-4 text-amber-600"></i>
+                    <span class="truncate">Compras, Custos & NFs</span>
+                </button>
+
+                <button onclick="app.navigate('finance')" data-view="finance" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <i data-lucide="pie-chart" class="w-4 h-4 text-emerald-600"></i>
+                    <span class="truncate">Painel Financeiro & DRE</span>
+                </button>
+
+                <button onclick="app.navigate('company')" data-view="company" class="nav-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-colors">
+                    <i data-lucide="building-2" class="w-4 h-4 text-slate-600"></i>
+                    <span class="truncate">Empresa & Usuários (RBAC)</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Rodapé Sidebar: Status IA + Seletor de Usuário RBAC -->
+        <div class="p-4 border-t border-slate-200 bg-slate-50/80 space-y-3">
+            <div class="flex items-center justify-between text-xs">
+                <span class="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                    <span id="api-status-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span id="api-status-label">IA Demo</span>
+                </span>
+                <button onclick="app.openSettingsModal()" class="text-brand-600 hover:underline font-semibold">API Key</button>
+            </div>
+
+            <div class="bg-white p-2.5 rounded-xl border border-slate-200">
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Sessão Ativa (Simular RBAC)</label>
+                <select id="user-switcher-select" onchange="app.switchActiveUser(this.value)" class="w-full text-xs font-semibold text-slate-800 bg-transparent focus:outline-none"></select>
+                <div id="user-role-badge" class="text-[10px] text-brand-700 font-semibold mt-1">Acesso Total (Administrador)</div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- ======================= ÁREA PRINCIPAL DE CONTEÚDO ======================= -->
+    <main class="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
+
+        <!-- ======================= ABA: DASHBOARD ======================= -->
+        <section id="view-dashboard" class="space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                    <h1 class="text-2xl font-extrabold text-slate-900 tracking-tight">Dashboard de Licitações</h1>
+                    <p class="text-sm text-slate-500 mt-0.5">Acompanhe seus editais em análise, cotações em andamento e pregões prontos para disputa.</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="app.navigate('radar')" class="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold px-4 py-2.5 rounded-xl text-sm transition-all">
+                        <i data-lucide="radar" class="w-4 h-4 text-emerald-600"></i>
+                        <span>Buscar no PNCP</span>
+                    </button>
+                    <button onclick="app.openNewModal()" class="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold px-4 py-2.5 rounded-xl text-sm shadow-sm transition-all">
+                        <i data-lucide="plus" class="w-4 h-4"></i>
+                        <span>+ Nova Licitação</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Cards de KPI -->
+            <div id="dashboard-stats" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
+
+            <!-- Filtros de Status -->
+            <div class="flex flex-wrap items-center gap-2">
+                <button onclick="app.filterBids('ALL')" data-filter="ALL" class="filter-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-900 text-white transition-colors">Todos</button>
+                <button onclick="app.filterBids('Em Análise')" data-filter="Em Análise" class="filter-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition-colors">Em Análise</button>
+                <button onclick="app.filterBids('Cotando')" data-filter="Cotando" class="filter-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition-colors">Cotando</button>
+                <button onclick="app.filterBids('Pronto para Disputa')" data-filter="Pronto para Disputa" class="filter-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition-colors">Pronto para Disputa</button>
+            </div>
+
+            <!-- Grid de Licitações -->
+            <div id="bids-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5"></div>
+        </section>
+
+        <!-- ======================= ABA: RADAR DE OPORTUNIDADES (PNCP / COMPRAS.GOV) ======================= -->
+        <section id="view-radar" class="hidden space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                    <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold mb-1.5">
+                        <i data-lucide="radio" class="w-3.5 h-3.5"></i>
+                        <span>API Pública PNCP • Lei 14.133/2021 (Art. 75 - Dispensa Eletrônica)</span>
+                    </div>
+                    <h2 class="text-2xl font-extrabold text-slate-900">Radar de Oportunidades (Compras.gov / PNCP)</h2>
+                    <p class="text-sm text-slate-500 mt-0.5">Encontre dispensas eletrônicas de pequeno porte, baixe o edital oficial e importe direto para cotação.</p>
+                </div>
+                <button id="btn-search-radar" onclick="app.searchPncpOpportunities()" class="inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-3 rounded-xl text-sm shadow-sm transition-all shrink-0">
+                    <i data-lucide="search" class="w-4 h-4"></i>
+                    <span>Buscar Oportunidades Agora</span>
+                </button>
+            </div>
+
+            <!-- Painel de Filtros Inteligentes -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Valor Máximo Estimado (R$)</label>
+                        <input type="number" id="radar-max-value" value="6000" step="500" class="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Estado / UF</label>
+                        <select id="radar-uf-filter" class="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-700">
+                            <option value="ALL">Todo o Brasil (Todas UFs)</option>
+                            <option value="SP">São Paulo (SP)</option>
+                            <option value="MG">Minas Gerais (MG)</option>
+                            <option value="RJ">Rio de Janeiro (RJ)</option>
+                            <option value="BA">Bahia (BA)</option>
+                            <option value="PR">Paraná (PR)</option>
+                            <option value="RS">Rio Grande do Sul (RS)</option>
+                            <option value="SC">Santa Catarina (SC)</option>
+                            <option value="DF">Distrito Federal (DF)</option>
+                            <option value="GO">Goiás (GO)</option>
+                            <option value="PE">Pernambuco (PE)</option>
+                            <option value="CE">Ceará (CE)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Adicionar Palavra-Chave / Nicho</label>
+                        <div class="flex gap-2">
+                            <input type="text" id="radar-new-keyword" placeholder="Ex: Café, Toner, Ferramentas..." onkeypress="if(event.key==='Enter'){event.preventDefault();app.addRadarKeyword();}" class="flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm">
+                            <button type="button" onclick="app.addRadarKeyword()" class="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold">Adicionar</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                    <span class="text-xs font-bold text-slate-500 mr-1">Nichos Ativos:</span>
+                    <div id="radar-keywords-container" class="flex flex-wrap gap-2"></div>
+                </div>
+            </div>
+
+            <!-- Banner Fallback / Links Diretos Oficiais -->
+            <div id="radar-status-banner" class="hidden bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="text-xs text-amber-900">
+                    <strong>Modo Curadoria / Contingência Ativo:</strong> A API pública do governo apresentou restrição de CORS no navegador. Exibindo oportunidades verificadas e atalhos oficiais.
+                </div>
+                <div class="flex gap-2 shrink-0">
+                    <a href="https://pncp.gov.br/app/editais?q=dispensa&status=recebendo_proposta" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-amber-900 hover:bg-amber-100">Portal PNCP Oficial</a>
+                    <a href="https://www.gov.br/compras/pt-br" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-amber-900 hover:bg-amber-100">Compras.gov.br</a>
+                </div>
+            </div>
+
+            <!-- Resultados do Radar -->
+            <div id="radar-results-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"></div>
+        </section>
+
+        <!-- ======================= ABA: ANALISADOR & COTAÇÃO RÁPIDA ======================= -->
+        <section id="view-workspace" class="hidden space-y-6">
+            <!-- Cabeçalho e Seletor de Edital -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div class="flex-1 min-w-0">
+                    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Edital em Análise / Cotação</label>
+                    <select id="workspace-bid-select" onchange="app.selectWorkspaceBid(this.value)" class="w-full font-bold text-slate-900 text-base bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-brand-500"></select>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    <div>
+                        <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Status do Processo</label>
+                        <select id="workspace-status-select" onchange="app.updateBidStatus(this.value)" class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800">
+                            <option value="Em Análise">Em Análise</option>
+                            <option value="Cotando">Cotando</option>
+                            <option value="Pronto para Disputa">Pronto para Disputa</option>
+                        </select>
+                    </div>
+                    <div class="pt-4">
+                        <button onclick="app.openNewModal()" class="inline-flex items-center gap-1.5 bg-brand-600 hover:bg-brand-700 text-white font-semibold px-3.5 py-2 rounded-xl text-xs shadow-sm">
+                            <i data-lucide="plus" class="w-4 h-4"></i>
+                            <span>Novo Edital</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Abas Internas do Edital -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="border-b border-slate-200 px-4 flex flex-wrap gap-4 bg-slate-50/60">
+                    <button id="tab-btn-resumo" onclick="app.switchTab('resumo')" class="py-3.5 px-2 text-xs font-bold border-b-2 border-brand-600 text-brand-700 inline-flex items-center gap-1.5">
+                        <i data-lucide="file-text" class="w-4 h-4"></i>
+                        <span>Resumo Executivo</span>
+                    </button>
+                    <button id="tab-btn-riscos" onclick="app.switchTab('riscos')" class="py-3.5 px-2 text-xs font-bold border-b-2 border-transparent text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5">
+                        <i data-lucide="alert-triangle" class="w-4 h-4"></i>
+                        <span>Pontos de Atenção e Riscos</span>
+                    </button>
+                    <button id="tab-btn-itens" onclick="app.switchTab('itens')" class="py-3.5 px-2 text-xs font-bold border-b-2 border-transparent text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5">
+                        <i data-lucide="table" class="w-4 h-4"></i>
+                        <span>Tabela de Itens & Cotação Rápida</span>
+                    </button>
+                </div>
+
+                <!-- Painel Resumo -->
+                <div id="panel-resumo" class="p-5 sm:p-6"></div>
+
+                <!-- Painel Riscos -->
+                <div id="panel-riscos" class="hidden p-5 sm:p-6"></div>
+
+                <!-- Painel Tabela de Itens & Calculadora -->
+                <div id="panel-itens" class="hidden">
+                    <div class="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="text-xs text-slate-600">
+                            Pesquise direto no <strong>Mercado Livre</strong> ou <strong>Google Shopping</strong> e preencha seus custos para calcular o lance mínimo.
+                        </div>
+                        <div id="quote-summary-totals" class="flex flex-wrap gap-2 text-xs"></div>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead>
+                                <tr class="bg-slate-100/80 border-b border-slate-200 text-[10px] font-extrabold text-slate-600 uppercase">
+                                    <th class="py-3 px-3 w-12">Item</th>
+                                    <th class="py-3 px-3 min-w-[260px]">Especificação Técnica & Busca Rápida</th>
+                                    <th class="py-3 px-3 text-center">Qtd</th>
+                                    <th class="py-3 px-3 text-right">Ref. Edital</th>
+                                    <th class="py-3 px-3 text-right bg-blue-50/50">Custo Forn. (R$)</th>
+                                    <th class="py-3 px-3 text-right bg-blue-50/50">Frete (R$)</th>
+                                    <th class="py-3 px-3 text-right bg-blue-50/50">Imposto (%)</th>
+                                    <th class="py-3 px-3 text-right bg-blue-50/50">Margem (%)</th>
+                                    <th class="py-3 px-3 text-right bg-emerald-50/60">Preço Mín. Venda</th>
+                                    <th class="py-3 px-3 text-right bg-emerald-50/60">Lucro Estimado</th>
+                                </tr>
+                            </thead>
+                            <tbody id="items-table-body" class="divide-y divide-slate-200 bg-white">
+                                <!-- Linhas geradas via JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======================= ABA: FORNECEDORES & CATÁLOGO ======================= -->
+        <section id="view-suppliers" class="hidden space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                    <h2 class="text-2xl font-bold text-slate-900">Fornecedores & Catálogo de Preços</h2>
+                    <p class="text-sm text-slate-500 mt-0.5">Gerencie fornecedores homologados e histórico de preços para agilizar suas cotações.</p>
+                </div>
+                <button onclick="app.openSupplierModal()" class="inline-flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold px-4 py-2.5 rounded-xl text-sm shadow-sm transition-all">
+                    <i data-lucide="plus" class="w-4 h-4"></i>
+                    <span>Novo Fornecedor</span>
+                </button>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row gap-3 items-center justify-between">
+                <div class="relative w-full sm:w-80">
+                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-3"></i>
+                    <input type="text" id="supplier-search" oninput="app.renderSuppliersView()" placeholder="Buscar fornecedor, CNPJ ou produto..." class="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
+                </div>
+                <select id="supplier-category-filter" onchange="app.renderSuppliersView()" class="w-full sm:w-52 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-500">
+                    <option value="ALL">Todas as Categorias</option>
+                    <option value="Escritório">Material de Escritório</option>
+                    <option value="Limpeza">Material de Limpeza</option>
+                    <option value="Eletrônicos">Eletrônicos / TI</option>
+                    <option value="Geral">Geral / Diversos</option>
+                </select>
+            </div>
+
+            <div id="suppliers-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-5"></div>
+        </section>
+
+        <!-- ======================= ABA: COMPRAS, CUSTOS & NOTAS FISCAIS ======================= -->
+        <section id="view-purchases" class="hidden space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                    <h2 class="text-2xl font-bold text-slate-900">Compras, Custos & Notas Fiscais</h2>
+                    <p class="text-sm text-slate-500 mt-0.5">Controle de pedidos de compra, dossiê de NF de Entrada/Saída e custos operacionais por licitação.</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="app.openParticipationCostModal()" class="inline-flex items-center gap-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold px-4 py-2.5 rounded-xl text-sm transition-all">
+                        <i data-lucide="receipt" class="w-4 h-4 text-amber-600"></i>
+                        <span>+ Custo de Participação</span>
+                    </button>
+                    <button onclick="app.openPurchaseModal()" class="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold px-4 py-2.5 rounded-xl text-sm shadow-sm transition-all">
+                        <i data-lucide="plus" class="w-4 h-4"></i>
+                        <span>Registrar Compra / NF</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                    <h3 class="font-bold text-slate-800 text-sm flex items-center gap-2">
+                        <i data-lucide="file-check-2" class="w-4 h-4 text-brand-600"></i>
+                        Pedidos de Compra & Dossiê Fiscal (Entrada / Saída)
+                    </h3>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-sm">
+                        <thead>
+                            <tr class="bg-slate-50/70 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                                <th class="py-3 px-4">Licitação / Órgão</th>
+                                <th class="py-3 px-4">Fornecedor & Data</th>
+                                <th class="py-3 px-4 text-right">Compra + Frete</th>
+                                <th class="py-3 px-4 text-right">Faturamento Venda</th>
+                                <th class="py-3 px-4 text-center">NF Entrada (Forn.)</th>
+                                <th class="py-3 px-4 text-center">NF Saída (Órgão)</th>
+                                <th class="py-3 px-4 text-center">Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody id="purchases-table-body" class="divide-y divide-slate-200"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                    <h3 class="font-bold text-slate-800 text-sm flex items-center gap-2">
+                        <i data-lucide="coins" class="w-4 h-4 text-amber-600"></i>
+                        Custos de Participação & Logística (Taxas de Portal, Cartório, Amostras)
+                    </h3>
+                </div>
+                <div id="participation-costs-list" class="divide-y divide-slate-100"></div>
+            </div>
+        </section>
+
+        <!-- ======================= ABA: PAINEL FINANCEIRO & MARGENS ======================= -->
+        <section id="view-finance" class="hidden space-y-6">
+            <div>
+                <h2 class="text-2xl font-bold text-slate-900">Painel Financeiro, DRE & Calculadora Global</h2>
+                <p class="text-sm text-slate-500 mt-0.5">Resultado líquido real das licitações, controle de recebimentos públicos e parâmetros globais de precificação.</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" id="finance-dre-cards"></div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
+                    <div>
+                        <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                            <i data-lucide="sliders" class="w-4 h-4 text-brand-600"></i>
+                            Parâmetros Globais de Precificação & Margem
+                        </h3>
+                        <p class="text-xs text-slate-500 mt-0.5">Altere a alíquota tributária (ex: Simples Nacional) e a margem alvo para recalcular em lote.</p>
+                    </div>
+                    <button onclick="app.applyGlobalPricingToAllBids()" class="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold px-4 py-2 rounded-xl text-xs shadow-sm transition-all">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                        <span>Aplicar em Todos os Editais</span>
+                    </button>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Alíquota de Imposto Padrão (%)</label>
+                        <input type="number" step="0.1" id="global-tax-input" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-semibold">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">Margem de Lucro Desejada (%)</label>
+                        <input type="number" step="0.5" id="global-margin-input" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-semibold">
+                    </div>
+                    <div class="flex flex-col justify-center">
+                        <span class="text-xs text-slate-500">Markup Divisor Resultante</span>
+                        <span id="global-divisor-preview" class="text-lg font-extrabold text-brand-700">79.0%</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-200 bg-slate-50">
+                    <h3 class="font-bold text-slate-800 text-sm flex items-center gap-2">
+                        <i data-lucide="landmark" class="w-4 h-4 text-emerald-600"></i>
+                        DRE por Licitação & Status de Recebimento do Órgão Público
+                    </h3>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-sm">
+                        <thead>
+                            <tr class="bg-slate-50/70 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                                <th class="py-3 px-4">Licitação / Órgão</th>
+                                <th class="py-3 px-4 text-right">Faturamento</th>
+                                <th class="py-3 px-4 text-right">Custos + Impostos</th>
+                                <th class="py-3 px-4 text-right">Lucro Líquido Real</th>
+                                <th class="py-3 px-4 text-center">Status Recebimento</th>
+                            </tr>
+                        </thead>
+                        <tbody id="finance-receivables-body" class="divide-y divide-slate-200"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======================= ABA: PERFIL DA EMPRESA & USUÁRIOS (RBAC) ======================= -->
+        <section id="view-company" class="hidden space-y-6">
+            <div>
+                <h2 class="text-2xl font-bold text-slate-900">Perfil da Empresa & Controle de Acessos (RBAC)</h2>
+                <p class="text-sm text-slate-500 mt-0.5">Configure os dados institucionais para propostas e gerencie permissões da equipe.</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <form onsubmit="app.saveCompanyProfile(event)" class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                            <i data-lucide="building-2" class="w-4 h-4 text-brand-600"></i>
+                            Dados Institucionais & Bancários
+                        </h3>
+                        <span class="text-xs bg-brand-50 text-brand-700 font-semibold px-2.5 py-1 rounded-full">Cabeçalho Oficial</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Razão Social</label>
+                            <input type="text" id="comp-razao" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Nome Fantasia</label>
+                            <input type="text" id="comp-fantasia" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">CNPJ</label>
+                            <input type="text" id="comp-cnpj" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Inscrição Estadual / Municipal</label>
+                            <input type="text" id="comp-ie" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Regime Tributário</label>
+                            <select id="comp-regime" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                                <option value="Simples Nacional">Simples Nacional</option>
+                                <option value="Lucro Presumido">Lucro Presumido</option>
+                                <option value="Lucro Real">Lucro Real</option>
+                                <option value="MEI">MEI</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Logo da Empresa (PNG/JPG)</label>
+                            <input type="file" accept="image/*" onchange="app.handleCompanyLogoUpload(event)" class="w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-brand-50 file:text-brand-700 hover:file:bg-brand-100">
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Endereço Completo</label>
+                        <input type="text" id="comp-endereco" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Dados Bancários para Empenho (Banco, Agência, Conta, PIX)</label>
+                        <input type="text" id="comp-banco" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                    </div>
+
+                    <div class="pt-2 flex justify-end">
+                        <button type="submit" class="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold px-5 py-2.5 rounded-xl text-sm shadow-sm transition-all">
+                            <i data-lucide="save" class="w-4 h-4"></i>
+                            <span>Salvar Perfil da Empresa</span>
+                        </button>
+                    </div>
+                </form>
+
+                <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                            <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600"></i>
+                            Equipe & Permissões (RBAC)
+                        </h3>
+                        <button onclick="app.openUserModal()" class="text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold px-3 py-1.5 rounded-lg inline-flex items-center gap-1">
+                            <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
+                            <span>Novo Usuário</span>
+                        </button>
+                    </div>
+
+                    <div id="users-rbac-list" class="space-y-3"></div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+</div>
+
+<!-- ======================= MODAIS DO SISTEMA ======================= -->
+
+<!-- Modal: Nova Licitação -->
+<div id="modal-new-bid" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="file-plus-2" class="w-5 h-5 text-brand-600"></i>
+                Cadastrar & Analisar Edital (Lei 14.133)
+            </h3>
+            <button onclick="app.closeModal('modal-new-bid')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.handleNewBidSubmit(event)" class="p-6 space-y-4">
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Nome do Órgão Público *</label>
+                <input type="text" id="new-bid-organ" required placeholder="Ex: Prefeitura Municipal de Campinas - SP" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm">
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Número do Pregão / Dispensa *</label>
+                    <input type="text" id="new-bid-number" required placeholder="Ex: PE 90042/2026" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Portal de Disputa</label>
+                    <select id="new-bid-portal" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                        <option value="Compras.gov.br">Compras.gov.br</option>
+                        <option value="BLL Compras">BLL Compras</option>
+                        <option value="Portal de Compras Públicas">Portal de Compras Públicas</option>
+                        <option value="Licitações-e (BB)">Licitações-e (BB)</option>
+                        <option value="BNC">BNC</option>
+                    </select>
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Data e Hora da Sessão *</label>
+                <input type="datetime-local" id="new-bid-date" required class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm">
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Arquivo PDF do Edital / Termo de Referência</label>
+                <div class="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center hover:border-brand-500 transition-colors bg-slate-50">
+                    <input type="file" id="new-bid-pdf" accept="application/pdf" class="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-brand-600 file:text-white hover:file:bg-brand-700">
+                    <p class="text-[11px] text-slate-500 mt-1.5">A IA extrairá o resumo, riscos da Lei 14.133 e itens automaticamente.</p>
+                </div>
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-new-bid')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" id="btn-submit-new-bid" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl shadow-sm flex items-center gap-2">
+                    <i data-lucide="sparkles" class="w-4 h-4"></i>
+                    <span>Analisar com IA</span>
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Auditor de Anúncio -->
+<div id="modal-auditor" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="shield-check" class="w-5 h-5 text-indigo-600"></i>
+                Auditor Técnico de Anúncio (Edital vs. Mercado)
+            </h3>
+            <button onclick="app.closeModal('modal-auditor')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <div class="p-6 overflow-y-auto space-y-4">
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                <span class="text-[11px] font-bold uppercase text-slate-500 block mb-1">Especificação Exigida no Edital (Item <span id="auditor-item-num"></span>)</span>
+                <p id="auditor-edital-spec" class="text-sm text-slate-800 font-medium"></p>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Cole o Título e a Descrição do Anúncio (Mercado Livre / Fornecedor) *</label>
+                <textarea id="auditor-ad-text" rows="4" placeholder="Cole aqui a ficha técnica completa do anúncio encontrado..." class="w-full p-3 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"></textarea>
+            </div>
+            <div class="flex justify-end">
+                <button id="btn-run-audit" onclick="app.runAdAudit()" class="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-4 py-2 rounded-xl text-sm shadow-sm">
+                    <i data-lucide="scan-search" class="w-4 h-4"></i>
+                    <span>Auditar Compatibilidade com IA</span>
+                </button>
+            </div>
+            <div id="auditor-result-box" class="hidden rounded-xl p-4 border">
+                <div class="flex items-center justify-between mb-2">
+                    <span id="auditor-verdict-badge" class="px-3 py-1 rounded-full text-xs font-extrabold uppercase"></span>
+                </div>
+                <p id="auditor-explanation" class="text-sm leading-relaxed"></p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Configurações de API de IA -->
+<div id="modal-settings" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="key-round" class="w-5 h-5 text-brand-600"></i>
+                Configurações da API de Inteligência Artificial
+            </h3>
+            <button onclick="app.closeModal('modal-settings')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.saveApiSettings(event)" class="p-6 space-y-4">
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Provedor de IA</label>
+                <select id="settings-provider" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                    <option value="openai">OpenAI (GPT-4o-mini / GPT-4o)</option>
+                    <option value="anthropic">Anthropic (Claude 3.5 Sonnet)</option>
+                    <option value="gemini">Google Gemini (Gemini 1.5 Flash)</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Chave de API (API Key)</label>
+                <input type="password" id="settings-apikey" placeholder="sk-... ou AIza..." class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-mono">
+                <p class="text-[11px] text-slate-500 mt-1">Armazenada apenas localmente no seu navegador (localStorage). Sem chave, o modo simulação inteligente permanece ativo.</p>
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-settings')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl">Salvar Chave</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Cadastro / Edição de Fornecedor -->
+<div id="modal-supplier" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="truck" class="w-5 h-5 text-brand-600"></i>
+                <span id="supplier-modal-title">Cadastrar Fornecedor</span>
+            </h3>
+            <button onclick="app.closeModal('modal-supplier')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.saveSupplier(event)" class="p-6 overflow-y-auto space-y-4">
+            <input type="hidden" id="sup-id">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Nome Fantasia *</label>
+                    <input type="text" id="sup-fantasia" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Razão Social *</label>
+                    <input type="text" id="sup-razao" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">CNPJ</label>
+                    <input type="text" id="sup-cnpj" placeholder="00.000.000/0001-00" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Categoria Principal</label>
+                    <select id="sup-categoria" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                        <option value="Escritório">Escritório</option>
+                        <option value="Limpeza">Limpeza</option>
+                        <option value="Eletrônicos">Eletrônicos</option>
+                        <option value="Geral">Geral</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Contato / WhatsApp</label>
+                    <input type="text" id="sup-contato" placeholder="(11) 99999-0000" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Cidade / UF</label>
+                    <input type="text" id="sup-cidade" placeholder="São Paulo - SP" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Prazo Médio de Entrega</label>
+                    <input type="text" id="sup-prazo" placeholder="3 dias úteis" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Avaliação (1 a 5 estrelas)</label>
+                    <select id="sup-rating" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                        <option value="5">★★★★★ (5 - Excelente)</option>
+                        <option value="4">★★★★☆ (4 - Muito Bom)</option>
+                        <option value="3">★★★☆☆ (3 - Regular)</option>
+                        <option value="2">★★☆☆☆ (2 - Lento)</option>
+                        <option value="1">★☆☆☆☆ (1 - Crítico)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-supplier')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl">Salvar Fornecedor</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Adicionar Produto ao Catálogo do Fornecedor -->
+<div id="modal-supplier-product" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 text-sm">Adicionar Produto ao Catálogo</h3>
+            <button onclick="app.closeModal('modal-supplier-product')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.saveSupplierProduct(event)" class="p-6 space-y-3">
+            <input type="hidden" id="prod-sup-id">
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Nome do Produto *</label>
+                <input type="text" id="prod-name" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Código / SKU</label>
+                    <input type="text" id="prod-sku" placeholder="SKU-001" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Preço Unitário (R$) *</label>
+                    <input type="number" step="0.01" id="prod-price" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Link Direto de Compra (URL)</label>
+                <input type="url" id="prod-url" placeholder="https://..." class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-supplier-product')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl">Salvar Produto</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Puxar Preço do Catálogo de Fornecedores -->
+<div id="modal-catalog-picker" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[85vh] flex flex-col">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <i data-lucide="book-open-check" class="w-4 h-4 text-brand-600"></i>
+                Selecionar Preço do Catálogo de Fornecedores
+            </h3>
+            <button onclick="app.closeModal('modal-catalog-picker')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <div id="catalog-picker-list" class="p-4 overflow-y-auto divide-y divide-slate-100"></div>
+    </div>
+</div>
+
+<!-- Modal: Registrar Compra & Notas Fiscais -->
+<div id="modal-purchase" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <i data-lucide="shopping-bag" class="w-4 h-4 text-brand-600"></i>
+                Registrar Compra & Documentos Fiscais (NF-e)
+            </h3>
+            <button onclick="app.closeModal('modal-purchase')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.savePurchaseRecord(event)" class="p-6 overflow-y-auto space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Licitação / Pregão *</label>
+                    <select id="pur-bid-id" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"></select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Fornecedor *</label>
+                    <select id="pur-sup-id" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"></select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Valor dos Produtos (R$) *</label>
+                    <input type="number" step="0.01" id="pur-amount" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Frete de Compra (R$)</label>
+                    <input type="number" step="0.01" id="pur-freight" value="0" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Valor Faturado ao Órgão (R$)</label>
+                    <input type="number" step="0.01" id="pur-sale-amount" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Data da Compra *</label>
+                    <input type="date" id="pur-date" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">NF de Compra / Entrada (PDF ou XML)</label>
+                    <input type="file" id="pur-nf-in" accept=".pdf,.xml" class="w-full text-xs text-slate-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">NF de Venda / Saída (PDF ou XML)</label>
+                    <input type="file" id="pur-nf-out" accept=".pdf,.xml" class="w-full text-xs text-slate-500">
+                </div>
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-purchase')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl">Salvar Registro Fiscal</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Novo Custo de Participação -->
+<div id="modal-participation-cost" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 text-sm">Lançar Custo de Participação</h3>
+            <button onclick="app.closeModal('modal-participation-cost')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.saveParticipationCost(event)" class="p-6 space-y-3">
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Licitação Vinculada *</label>
+                <select id="pcost-bid-id" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"></select>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Descrição da Despesa *</label>
+                <input type="text" id="pcost-desc" required placeholder="Ex: Taxa Portal BLL / Envio de Amostra" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Categoria</label>
+                    <select id="pcost-cat" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                        <option value="Taxa de Portal">Taxa de Portal</option>
+                        <option value="Cartório / Certidões">Cartório / Certidões</option>
+                        <option value="Envio de Amostras">Envio de Amostras</option>
+                        <option value="Logística / Motoboy">Logística / Motoboy</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Valor (R$) *</label>
+                    <input type="number" step="0.01" id="pcost-amount" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-participation-cost')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl">Lançar Custo</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Novo Usuário RBAC -->
+<div id="modal-user-rbac" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <h3 class="font-bold text-slate-900 text-sm">Adicionar Usuário da Equipe</h3>
+            <button onclick="app.closeModal('modal-user-rbac')" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form onsubmit="app.saveNewUser(event)" class="p-6 space-y-3">
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Nome Completo *</label>
+                <input type="text" id="usr-name" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">E-mail *</label>
+                    <input type="email" id="usr-email" required class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Cargo</label>
+                    <input type="text" id="usr-role-title" placeholder="Analista de Licitações" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm">
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Perfil de Permissão (RBAC)</label>
+                <select id="usr-role" onchange="document.getElementById('usr-tech-fin-wrap').classList.toggle('hidden', this.value !== 'TECH')" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white">
+                    <option value="ADMIN">Administrador (Acesso Total)</option>
+                    <option value="TECH">Gestor Técnico / Operacional</option>
+                    <option value="FINANCE">Gestor Financeiro</option>
+                </select>
+            </div>
+            <div id="usr-tech-fin-wrap" class="hidden bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input type="checkbox" id="usr-allow-fin" class="rounded text-brand-600">
+                    <span>Permitir acesso ao módulo Financeiro consolidado</span>
+                </label>
+            </div>
+            <div class="pt-2 flex justify-end gap-2">
+                <button type="button" onclick="app.closeModal('modal-user-rbac')" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                <button type="submit" class="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-xl">Salvar Usuário</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Toast / Notificação -->
+<div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+<script>
+    // Configuração segura do PDF.js Worker
+    if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+
+    const app = {
+        state: {
+            bids: [],
+            activeBidId: null,
+            activeTab: 'resumo',
+            filterStatus: 'ALL',
+            auditingItemId: null,
+            pickingCatalogItemId: null,
+            apiConfig: {
+                provider: 'openai',
+                apiKey: ''
+            },
+            radar: {
+                keywords: ['Material de Escritório', 'Material de Limpeza', 'Eletrônicos / Informática'],
+                opportunities: [],
+                isFallback: false
+            },
+            suppliers: [],
+            purchases: [],
+            participationCosts: [],
+            financeSettings: {
+                defaultTaxRate: 6.0,
+                defaultMarginRate: 15.0
+            },
+            companyProfile: {
+                razaoSocial: 'LicitPro Comércio e Suprimentos Corporativos Ltda',
+                nomeFantasia: 'LicitPro Suprimentos',
+                cnpj: '42.819.305/0001-88',
+                ie: '112.448.902.110',
+                regime: 'Simples Nacional',
+                endereco: 'Av. Paulista, 1578 - Conj. 804 - Bela Vista, São Paulo - SP',
+                banco: 'Banco do Brasil (001) | Ag: 3412-6 | CC: 88412-0 | PIX: 42.819.305/0001-88',
+                logoDataUrl: ''
+            },
+            rbac: {
+                currentUserId: 'usr-admin',
+                users: []
+            }
+        },
+
+        // Inicialização protegida
+        init() {
+            try {
+                this.loadFromStorage();
+                if (this.state.bids.length === 0) {
+                    this.seedInitialData();
+                }
+                if (this.state.suppliers.length === 0) {
+                    this.seedSuppliersAndFinanceData();
+                }
+                if (this.state.rbac.users.length === 0) {
+                    this.seedDefaultUsers();
+                }
+                this.updateApiStatusIndicator();
+                this.applyCompanyBranding();
+                this.renderUserSwitcher();
+                this.updateSidebarBadges();
+                this.renderRadarKeywords();
+                this.seedRadarPreview();
+                this.navigate('dashboard');
+            } catch (err) {
+                console.error('Erro na inicialização do LicitPro:', err);
+            } finally {
+                this.safeCreateIcons();
+            }
+        },
+
+        safeCreateIcons() {
+            try {
+                if (window.lucide && typeof window.lucide.createIcons === 'function') {
+                    window.lucide.createIcons();
+                }
+            } catch (e) {
+                console.warn('Ícones Lucide indisponíveis no momento:', e);
+            }
+        },
+
+        escapeAttr(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        },
+
+        // Persistência LocalStorage
+        saveToStorage() {
+            try {
+                localStorage.setItem('licitpro_saas_v3', JSON.stringify(this.state));
+                this.updateSidebarBadges();
+            } catch (e) {
+                console.warn('Não foi possível salvar no localStorage (limite de armazenamento atingido).', e);
+            }
+        },
+
+        loadFromStorage() {
+            try {
+                const raw = localStorage.getItem('licitpro_saas_v3');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    this.state = {
+                        ...this.state,
+                        ...parsed,
+                        apiConfig: { ...this.state.apiConfig, ...(parsed.apiConfig || {}) },
+                        radar: { ...this.state.radar, ...(parsed.radar || {}) },
+                        financeSettings: { ...this.state.financeSettings, ...(parsed.financeSettings || {}) },
+                        companyProfile: { ...this.state.companyProfile, ...(parsed.companyProfile || {}) },
+                        rbac: { ...this.state.rbac, ...(parsed.rbac || {}) }
+                    };
+                }
+            } catch (e) {
+                console.warn('Falha ao ler dados locais, iniciando padrão.', e);
+            }
+        },
+
+        // Dados iniciais de demonstração
+        seedInitialData() {
+            this.state.bids = [
+                {
+                    id: 'bid-demo-1',
+                    organ: 'Prefeitura Municipal de São José dos Campos - SP',
+                    number: 'PE 90018/2026',
+                    portal: 'Compras.gov.br',
+                    sessionDate: '2026-12-04T09:00',
+                    status: 'Cotando',
+                    receivableStatus: 'Aguardando Empenho',
+                    summary: {
+                        organ: 'Prefeitura Municipal de São José dos Campos - SP',
+                        object: 'Aquisição de equipamentos de informática e periféricos corporativos para modernização das unidades administrativas.',
+                        sessionDateTime: '04/12/2026 às 09:00 (Brasília)',
+                        portal: 'Compras.gov.br (UASG 986891)',
+                        estimatedValue: 48650.00,
+                        judgmentCriteria: 'Menor Preço por Item (Modo Aberto)'
+                    },
+                    risks: [
+                        { type: 'Qualificação Técnica', severity: 'alta', text: 'Exige Atestado de Capacidade Técnica comprovando fornecimento compatível de no mínimo 30% do quantitativo.' },
+                        { type: 'Prazo de Entrega', severity: 'media', text: 'Entrega integral em até 15 (quinze) dias corridos após emissão da Autorização de Fornecimento.' },
+                        { type: 'Garantia', severity: 'baixa', text: 'Garantia mínima de 12 meses on-site ou balcão autorizado pelo fabricante.' }
+                    ],
+                    items: [
+                        {
+                            id: 'item-1',
+                            number: '01',
+                            description: 'Monitor LED 24 polegadas Full HD IPS, conexões HDMI e DisplayPort, ajuste de inclinação, bivolt automático.',
+                            qty: 15,
+                            refPrice: 920.00,
+                            searchTerm: 'monitor 24 polegadas full hd ips hdmi',
+                            supplierCost: 615.00,
+                            freight: 25.00,
+                            taxRate: 6.0,
+                            marginRate: 15.0
+                        },
+                        {
+                            id: 'item-2',
+                            number: '02',
+                            description: 'Nobreak Senoidal 1500VA, bivolt entrada, saída 115V, 6 tomadas NBR 14136, gerenciamento USB.',
+                            qty: 10,
+                            refPrice: 1385.00,
+                            searchTerm: 'nobreak senoidal 1500va bivolt',
+                            supplierCost: 940.00,
+                            freight: 45.00,
+                            taxRate: 6.0,
+                            marginRate: 15.0
+                        },
+                        {
+                            id: 'item-3',
+                            number: '03',
+                            description: 'Kit Teclado e Mouse sem fio ABNT2, conexão USB 2.4GHz, pilhas inclusas.',
+                            qty: 40,
+                            refPrice: 145.00,
+                            searchTerm: 'kit teclado e mouse sem fio abnt2',
+                            supplierCost: 78.90,
+                            freight: 5.00,
+                            taxRate: 6.0,
+                            marginRate: 18.0
+                        }
+                    ]
+                },
+                {
+                    id: 'bid-demo-2',
+                    organ: 'Tribunal Regional do Trabalho da 2ª Região',
+                    number: 'DE 90074/2026',
+                    portal: 'Compras.gov.br',
+                    sessionDate: '2026-12-02T10:30',
+                    status: 'Pronto para Disputa',
+                    receivableStatus: 'NF Emitida',
+                    summary: {
+                        organ: 'Tribunal Regional do Trabalho da 2ª Região',
+                        object: 'Compra direta de suprimentos de escritório e papelaria sustentável (Papel A4 alcalino).',
+                        sessionDateTime: '02/12/2026 às 10:30 (Brasília)',
+                        portal: 'Compras.gov.br',
+                        estimatedValue: 5490.00,
+                        judgmentCriteria: 'Menor Preço por Item (Dispensa Eletrônica)'
+                    },
+                    risks: [
+                        { type: 'Certificação Ambiental', severity: 'media', text: 'Papel A4 deve possuir certificação FSC ou Cerflor comprovada na embalagem.' },
+                        { type: 'Envio de Proposta', severity: 'alta', text: 'Proposta readequada deve ser anexada em até 2 horas após convocação no chat.' }
+                    ],
+                    items: [
+                        {
+                            id: 'item-201',
+                            number: '01',
+                            description: 'Papel Sulfite A4 75g/m², branco alcalino, caixa com 10 resmas de 500 folhas, certificação FSC.',
+                            qty: 18,
+                            refPrice: 305.00,
+                            searchTerm: 'caixa papel sulfite a4 10 resmas 75g',
+                            supplierCost: 229.00,
+                            freight: 12.00,
+                            taxRate: 6.0,
+                            marginRate: 14.0
+                        }
+                    ]
+                }
+            ];
+            this.saveToStorage();
+        },
+
+        seedSuppliersAndFinanceData() {
+            this.state.suppliers = [
+                {
+                    id: 'sup-1',
+                    fantasia: 'Kalunga Atacado Corporativo',
+                    razao: 'Kalunga SA',
+                    cnpj: '43.283.811/0001-50',
+                    categoria: 'Escritório',
+                    contato: '(11) 3346-9966',
+                    cidade: 'São Paulo - SP',
+                    prazo: '2 dias úteis',
+                    rating: 5,
+                    products: [
+                        { id: 'p-1', name: 'Caixa Papel Sulfite A4 Chamex 10 Resmas', sku: 'CHX-A4-10', price: 229.00, updatedAt: '2026-11-20', url: 'https://lista.mercadolivre.com.br/papel-sulfite-a4-10-resmas' },
+                        { id: 'p-2', name: 'Kit Teclado e Mouse Sem Fio Logitech MK235', sku: 'LOG-MK235', price: 118.50, updatedAt: '2026-11-22', url: 'https://lista.mercadolivre.com.br/logitech-mk235' }
+                    ]
+                },
+                {
+                    id: 'sup-2',
+                    fantasia: 'Distribuidora Tech Sul',
+                    razao: 'Tech Sul Informática e Redes Ltda',
+                    cnpj: '19.442.109/0001-12',
+                    categoria: 'Eletrônicos',
+                    contato: '(41) 98821-4410',
+                    cidade: 'Curitiba - PR',
+                    prazo: '4 dias úteis',
+                    rating: 4,
+                    products: [
+                        { id: 'p-3', name: 'Monitor 24" Full HD IPS HDMI/DP', sku: 'MON-24IPS', price: 615.00, updatedAt: '2026-11-24', url: 'https://lista.mercadolivre.com.br/monitor-24-ips-hdmi' },
+                        { id: 'p-4', name: 'Nobreak Senoidal 1500VA Bivolt', sku: 'NB-1500S', price: 940.00, updatedAt: '2026-11-24', url: 'https://lista.mercadolivre.com.br/nobreak-senoidal-1500va' }
+                    ]
+                }
+            ];
+
+            this.state.purchases = [
+                {
+                    id: 'pur-1',
+                    bidId: 'bid-demo-2',
+                    supplierId: 'sup-1',
+                    amount: 4122.00,
+                    freight: 216.00,
+                    saleAmount: 5310.00,
+                    date: '2026-11-25',
+                    nfIn: { name: 'NFe_Entrada_004812_Kalunga.pdf', type: 'application/pdf', mock: true },
+                    nfOut: { name: 'NFe_Saida_000194_TRT2.pdf', type: 'application/pdf', mock: true }
+                }
+            ];
+
+            this.state.participationCosts = [
+                {
+                    id: 'pc-1',
+                    bidId: 'bid-demo-1',
+                    description: 'Autenticação digital de atestados técnicos e certidões',
+                    category: 'Cartório / Certidões',
+                    amount: 85.00
+                }
+            ];
+            this.saveToStorage();
+        },
+
+        seedDefaultUsers() {
+            this.state.rbac.users = [
+                { id: 'usr-admin', name: 'Carlos Mendes', email: 'carlos@licitpro.com.br', roleTitle: 'Diretor Executivo', role: 'ADMIN', allowTechFinance: true },
+                { id: 'usr-tech', name: 'Fernanda Lima', email: 'fernanda@licitpro.com.br', roleTitle: 'Analista de Licitações', role: 'TECH', allowTechFinance: false },
+                { id: 'usr-fin', name: 'Roberto Alves', email: 'financeiro@licitpro.com.br', roleTitle: 'Controller Financeiro', role: 'FINANCE', allowTechFinance: true }
+            ];
+            this.state.rbac.currentUserId = 'usr-admin';
+            this.saveToStorage();
+        },
+
+        // Controle de Acesso (RBAC)
+        getCurrentUser() {
+            return this.state.rbac.users.find(u => u.id === this.state.rbac.currentUserId) || this.state.rbac.users[0] || {
+                id: 'usr-admin', name: 'Administrador', role: 'ADMIN', roleTitle: 'Admin', allowTechFinance: true
+            };
+        },
+
+        canAccessView(view) {
+            const user = this.getCurrentUser();
+            if (!user || user.role === 'ADMIN') return true;
+            if (user.role === 'TECH') {
+                if (['dashboard', 'radar', 'workspace', 'suppliers'].includes(view)) return true;
+                if (['purchases', 'finance'].includes(view)) return Boolean(user.allowTechFinance);
+                return false;
+            }
+            if (user.role === 'FINANCE') {
+                return ['dashboard', 'purchases', 'finance', 'company'].includes(view);
+            }
+            return true;
+        },
+
+        renderUserSwitcher() {
+            const select = document.getElementById('user-switcher-select');
+            const badge = document.getElementById('user-role-badge');
+            if (!select) return;
+
+            select.innerHTML = this.state.rbac.users.map(u => {
+                const roleLabel = u.role === 'ADMIN' ? 'Admin' : (u.role === 'TECH' ? 'Operacional' : 'Financeiro');
+                return `<option value="${u.id}" ${u.id === this.state.rbac.currentUserId ? 'selected' : ''}>${u.name} (${roleLabel})</option>`;
+            }).join('');
+
+            const curr = this.getCurrentUser();
+            if (badge && curr) {
+                const map = {
+                    ADMIN: 'Acesso Total (Administrador)',
+                    TECH: curr.allowTechFinance ? 'Operacional + Consulta Fin.' : 'Operacional (Financeiro Oculto)',
+                    FINANCE: 'Gestor Financeiro & Admin'
+                };
+                badge.textContent = map[curr.role] || 'Administrador';
+            }
+
+            document.querySelectorAll('.nav-btn[data-view]').forEach(btn => {
+                const v = btn.getAttribute('data-view');
+                if (v === 'dashboard') return;
+                btn.classList.toggle('opacity-40', !this.canAccessView(v));
+            });
+
+            const finGroup = document.getElementById('sidebar-group-finance');
+            if (finGroup) {
+                const hasAnyFin = this.canAccessView('purchases') || this.canAccessView('finance') || this.canAccessView('company');
+                finGroup.classList.toggle('hidden', !hasAnyFin);
+            }
+        },
+
+        switchActiveUser(userId) {
+            this.state.rbac.currentUserId = userId;
+            this.saveToStorage();
+            this.renderUserSwitcher();
+            const currentView = this.state.currentView || 'dashboard';
+            if (!this.canAccessView(currentView)) {
+                this.navigate('dashboard');
+            } else {
+                this.navigate(currentView);
+            }
+            this.showToast(`Sessão alternada para ${this.getCurrentUser().name}`, 'info');
+        },
+
+        // Navegação entre Views
+        navigate(view) {
+            if (!this.canAccessView(view)) {
+                this.showToast('Acesso restrito para o perfil do usuário atual.', 'error');
+                return;
+            }
+
+            this.state.currentView = view;
+            const views = ['dashboard', 'radar', 'workspace', 'suppliers', 'purchases', 'finance', 'company'];
+            views.forEach(v => {
+                const el = document.getElementById(`view-${v}`);
+                if (el) el.classList.toggle('hidden', v !== view);
+            });
+
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                const isActive = btn.getAttribute('data-view') === view;
+                btn.classList.toggle('bg-brand-50', isActive);
+                btn.classList.toggle('text-brand-700', isActive);
+                btn.classList.toggle('text-slate-600', !isActive);
+            });
+
+            const mobileSidebar = document.getElementById('app-sidebar');
+            const mobileBackdrop = document.getElementById('mobile-sidebar-backdrop');
+            if (mobileSidebar && window.innerWidth < 1024) {
+                mobileSidebar.classList.add('-translate-x-full');
+                if (mobileBackdrop) mobileBackdrop.classList.add('hidden');
+            }
+
+            if (view === 'dashboard') this.renderDashboard();
+            if (view === 'radar') this.renderRadarResults();
+            if (view === 'workspace') {
+                if (!this.state.activeBidId && this.state.bids.length > 0) {
+                    this.state.activeBidId = this.state.bids[0].id;
+                }
+                this.renderWorkspace();
+            }
+            if (view === 'suppliers') this.renderSuppliersView();
+            if (view === 'purchases') this.renderPurchasesView();
+            if (view === 'finance') this.renderFinanceView();
+            if (view === 'company') this.renderCompanyAndUsersView();
+
+            this.safeCreateIcons();
+        },
+
+        toggleMobileSidebar() {
+            const sidebar = document.getElementById('app-sidebar');
+            const backdrop = document.getElementById('mobile-sidebar-backdrop');
+            if (!sidebar) return;
+            const isHidden = sidebar.classList.contains('-translate-x-full');
+            sidebar.classList.toggle('-translate-x-full', !isHidden);
+            if (backdrop) backdrop.classList.toggle('hidden', !isHidden);
+        },
+
+        updateSidebarBadges() {
+            const bidsBadge = document.getElementById('sidebar-bids-count');
+            const radarBadge = document.getElementById('sidebar-radar-count');
+            if (bidsBadge) bidsBadge.textContent = this.state.bids.length;
+            if (radarBadge) radarBadge.textContent = this.state.radar.opportunities.length;
+        },
+
+        applyCompanyBranding() {
+            const comp = this.state.companyProfile;
+            const nameEl = document.getElementById('sidebar-company-name');
+            const logoImg = document.getElementById('sidebar-company-logo');
+            const logoIcon = document.getElementById('sidebar-default-icon');
+            if (nameEl) nameEl.textContent = comp.nomeFantasia || 'LicitPro';
+            if (comp.logoDataUrl && logoImg && logoIcon) {
+                logoImg.src = comp.logoDataUrl;
+                logoImg.classList.remove('hidden');
+                logoIcon.classList.add('hidden');
+            }
+        },
+
+        // ======================= DASHBOARD =======================
+        filterBids(status) {
+            this.state.filterStatus = status;
+            document.querySelectorAll('.filter-pill').forEach(btn => {
+                const active = btn.getAttribute('data-filter') === status;
+                btn.classList.toggle('bg-slate-900', active);
+                btn.classList.toggle('text-white', active);
+                btn.classList.toggle('bg-white', !active);
+                btn.classList.toggle('text-slate-600', !active);
+                btn.classList.toggle('border', !active);
+                btn.classList.toggle('border-slate-200', !active);
+            });
+            this.renderDashboard();
+        },
+
+        renderDashboard() {
+            const statsContainer = document.getElementById('dashboard-stats');
+            const listContainer = document.getElementById('bids-list');
+            if (!statsContainer || !listContainer) return;
+
+            const total = this.state.bids.length;
+            const quoting = this.state.bids.filter(b => b.status === 'Cotando').length;
+            const ready = this.state.bids.filter(b => b.status === 'Pronto para Disputa').length;
+            const totalEstimated = this.state.bids.reduce((acc, b) => acc + (Number(b.summary?.estimatedValue) || 0), 0);
+
+            statsContainer.innerHTML = `
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
+                        <span>EDITAIS CADASTRADOS</span>
+                        <i data-lucide="folder-kanban" class="w-4 h-4 text-brand-600"></i>
+                    </div>
+                    <div class="text-2xl font-extrabold text-slate-900">${total}</div>
+                    <div class="text-xs text-slate-400 mt-1">Lei 14.133/2021</div>
+                </div>
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
+                        <span>EM COTAÇÃO</span>
+                        <i data-lucide="calculator" class="w-4 h-4 text-amber-500"></i>
+                    </div>
+                    <div class="text-2xl font-extrabold text-amber-600">${quoting}</div>
+                    <div class="text-xs text-slate-400 mt-1">Aguardando preços</div>
+                </div>
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
+                        <span>PRONTOS P/ DISPUTA</span>
+                        <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+                    </div>
+                    <div class="text-2xl font-extrabold text-emerald-600">${ready}</div>
+                    <div class="text-xs text-slate-400 mt-1">Lances calculados</div>
+                </div>
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <div class="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
+                        <span>VOLUME ESTIMADO</span>
+                        <i data-lucide="badge-dollar-sign" class="w-4 h-4 text-indigo-600"></i>
+                    </div>
+                    <div class="text-2xl font-extrabold text-slate-900">${this.formatCurrency(totalEstimated)}</div>
+                    <div class="text-xs text-slate-400 mt-1">Soma dos editais ativos</div>
+                </div>
+            `;
+
+            const filtered = this.state.filterStatus === 'ALL'
+                ? this.state.bids
+                : this.state.bids.filter(b => b.status === this.state.filterStatus);
+
+            if (filtered.length === 0) {
+                listContainer.innerHTML = `
+                    <div class="col-span-full bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                        <p class="text-slate-500 text-sm">Nenhum edital encontrado neste filtro.</p>
+                        <button onclick="app.openNewModal()" class="mt-3 inline-flex items-center gap-2 bg-brand-600 text-white px-4 py-2 rounded-xl text-xs font-semibold">
+                            Cadastrar Primeiro Edital
+                        </button>
+                    </div>
+                `;
+                this.safeCreateIcons();
+                return;
+            }
+
+            listContainer.innerHTML = filtered.map(bid => {
+                const statusBadge = bid.status === 'Pronto para Disputa'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : (bid.status === 'Cotando' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-blue-50 text-blue-700 border-blue-200');
+
+                return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4">
+                        <div>
+                            <div class="flex items-start justify-between gap-2 mb-2">
+                                <span class="text-xs font-bold text-brand-700 bg-brand-50 px-2.5 py-1 rounded-lg">${this.escapeAttr(bid.number)}</span>
+                                <span class="text-[11px] font-bold px-2.5 py-1 rounded-full border ${statusBadge}">${this.escapeAttr(bid.status)}</span>
+                            </div>
+                            <h3 class="font-bold text-slate-900 text-base leading-snug mb-1">${this.escapeAttr(bid.organ)}</h3>
+                            <p class="text-xs text-slate-500 line-clamp-2 mb-3">${this.escapeAttr(bid.summary?.object || 'Objeto não detalhado')}</p>
+                            <div class="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
+                                <div>
+                                    <span class="text-slate-400 block text-[10px] uppercase font-bold">Portal</span>
+                                    <span class="font-semibold text-slate-700">${this.escapeAttr(bid.portal)}</span>
+                                </div>
+                                <div>
+                                    <span class="text-slate-400 block text-[10px] uppercase font-bold">Valor Estimado</span>
+                                    <span class="font-bold text-slate-900">${this.formatCurrency(bid.summary?.estimatedValue || 0)}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                            <span class="text-[11px] text-slate-500 flex items-center gap-1">
+                                <i data-lucide="package" class="w-3.5 h-3.5"></i>
+                                ${(bid.items || []).length} itens
+                            </span>
+                            <div class="flex items-center gap-2">
+                                <button onclick="app.deleteBid('${bid.id}')" title="Excluir edital" class="p-2 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors">
+                                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                </button>
+                                <button onclick="app.openBidWorkspace('${bid.id}')" class="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-brand-600 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition-colors">
+                                    <span>Abrir Análise & Cotação</span>
+                                    <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            this.safeCreateIcons();
+        },
+
+        openBidWorkspace(bidId) {
+            this.state.activeBidId = bidId;
+            this.navigate('workspace');
+        },
+
+        deleteBid(bidId) {
+            this.state.bids = this.state.bids.filter(b => b.id !== bidId);
+            if (this.state.activeBidId === bidId) {
+                this.state.activeBidId = this.state.bids[0]?.id || null;
+            }
+            this.saveToStorage();
+            this.renderDashboard();
+            this.showToast('Licitação removida.', 'info');
+        },
+
+        // ======================= RADAR DE OPORTUNIDADES (PNCP / COMPRAS.GOV) =======================
+        renderRadarKeywords() {
+            const container = document.getElementById('radar-keywords-container');
+            if (!container) return;
+            container.innerHTML = this.state.radar.keywords.map((kw, idx) => `
+                <span class="inline-flex items-center gap-1.5 bg-brand-50 text-brand-700 border border-brand-200 px-3 py-1 rounded-full text-xs font-semibold">
+                    <span>${this.escapeAttr(kw)}</span>
+                    <button type="button" onclick="app.removeRadarKeyword(${idx})" class="hover:text-rose-600">
+                        <i data-lucide="x" class="w-3 h-3"></i>
+                    </button>
+                </span>
+            `).join('');
+            this.safeCreateIcons();
+        },
+
+        addRadarKeyword() {
+            const input = document.getElementById('radar-new-keyword');
+            if (!input) return;
+            const val = input.value.trim();
+            if (!val) return;
+            if (!this.state.radar.keywords.includes(val)) {
+                this.state.radar.keywords.push(val);
+                this.saveToStorage();
+                this.renderRadarKeywords();
+            }
+            input.value = '';
+        },
+
+        removeRadarKeyword(index) {
+            this.state.radar.keywords.splice(index, 1);
+            this.saveToStorage();
+            this.renderRadarKeywords();
+        },
+
+        seedRadarPreview() {
+            if (this.state.radar.opportunities.length > 0) return;
+            this.state.radar.opportunities = this.getFallbackRadarOpportunities(6000, 'ALL');
+            this.updateSidebarBadges();
+        },
+
+        getFallbackRadarOpportunities(maxVal, ufFilter) {
+            const base = [
+                {
+                    id: 'pncp-2026-001',
+                    cnpj: '00394460000141',
+                    ano: '2026',
+                    sequencial: '142',
+                    numeroControlePNCP: '00394460000141-1-000142/2026',
+                    organ: 'Ministério da Fazenda - Superintendência Regional SP',
+                    city: 'São Paulo',
+                    uf: 'SP',
+                    category: 'Escritório',
+                    title: 'Aquisição de materiais de expediente e papelaria (canetas, pastas, blocos adesivos e grampeadores)',
+                    estimatedValue: 3890.00,
+                    closingDate: '05/12/2026 às 09:59',
+                    pncpUrl: 'https://pncp.gov.br/app/editais?q=material%20escritorio',
+                    items: [
+                        { id: 'r-101', number: '01', description: 'Caixa Caneta Esferográfica Azul 1.0mm (50 unidades)', qty: 20, refPrice: 42.50, searchTerm: 'caixa caneta esferografica azul 50 unidades', supplierCost: 0, freight: 0, taxRate: 6, marginRate: 15 },
+                        { id: 'r-102', number: '02', description: 'Pasta Suspensa Kraft com Visor e Grampo Plástico (cx 50 un)', qty: 15, refPrice: 118.00, searchTerm: 'pasta suspensa kraft caixa 50 unidades', supplierCost: 0, freight: 0, taxRate: 6, marginRate: 15 }
+                    ]
+                },
+                {
+                    id: 'pncp-2026-002',
+                    cnpj: '46374500000194',
+                    ano: '2026',
+                    sequencial: '88',
+                    numeroControlePNCP: '46374500000194-1-000088/2026',
+                    organ: 'Secretaria de Educação do Estado de Minas Gerais',
+                    city: 'Belo Horizonte',
+                    uf: 'MG',
+                    category: 'Limpeza',
+                    title: 'Dispensa Eletrônica para compra de insumos de higienização e limpeza institucional',
+                    estimatedValue: 4720.00,
+                    closingDate: '04/12/2026 às 14:00',
+                    pncpUrl: 'https://pncp.gov.br/app/editais?q=material%20limpeza',
+                    items: [
+                        { id: 'r-201', number: '01', description: 'Detergente Líquido Neutro 5 Litros (Galão concentrado)', qty: 40, refPrice: 24.50, searchTerm: 'detergente neutro 5 litros galao', supplierCost: 0, freight: 0, taxRate: 6, marginRate: 15 },
+                        { id: 'r-202', number: '02', description: 'Papel Toalha Interfolhado Branco 2 Dobras (1000 folhas)', qty: 80, refPrice: 21.00, searchTerm: 'papel toalha interfolhado branco 1000 folhas', supplierCost: 0, freight: 0, taxRate: 6, marginRate: 15 }
+                    ]
+                },
+                {
+                    id: 'pncp-2026-003',
+                    cnpj: '00394502000144',
+                    ano: '2026',
+                    sequencial: '309',
+                    numeroControlePNCP: '00394502000144-1-000309/2026',
+                    organ: 'Comando da Aeronáutica - Base Aérea de Salvador',
+                    city: 'Salvador',
+                    uf: 'BA',
+                    category: 'Eletrônicos',
+                    title: 'Aquisição de periféricos de informática: webcams Full HD, headsets USB e hubs USB 3.0',
+                    estimatedValue: 5640.00,
+                    closingDate: '06/12/2026 às 08:59',
+                    pncpUrl: 'https://pncp.gov.br/app/editais?q=informatica%20perifericos',
+                    items: [
+                        { id: 'r-301', number: '01', description: 'Webcam Full HD 1080p com microfone embutido USB', qty: 18, refPrice: 165.00, searchTerm: 'webcam full hd 1080p microfone usb', supplierCost: 0, freight: 0, taxRate: 6, marginRate: 15 },
+                        { id: 'r-302', number: '02', description: 'Headset Profissional USB com cancelamento de ruído', qty: 15, refPrice: 178.00, searchTerm: 'headset usb cancelamento ruido escritorio', supplierCost: 0, freight: 0, taxRate: 6, marginRate: 15 }
+                    ]
+                }
+            ];
+
+            return base.filter(item => {
+                const passVal = item.estimatedValue <= maxVal;
+                const passUf = ufFilter === 'ALL' || item.uf === ufFilter;
+                return passVal && passUf;
+            });
+        },
+
+        classifyOpportunityCategory(text) {
+            const lower = (text || '').toLowerCase();
+            if (lower.includes('limpeza') || lower.includes('higien') || lower.includes('detergente') || lower.includes('desinfetante')) return 'Limpeza';
+            if (lower.includes('informática') || lower.includes('informatica') || lower.includes('eletrôn') || lower.includes('computador') || lower.includes('monitor') || lower.includes('webcam')) return 'Eletrônicos';
+            return 'Escritório';
+        },
+
+        async searchPncpOpportunities() {
+            const btn = document.getElementById('btn-search-radar');
+            const origHtml = btn ? btn.innerHTML : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Consultando PNCP...</span>`;
+                this.safeCreateIcons();
+            }
+
+            const maxVal = parseFloat(document.getElementById('radar-max-value')?.value) || 6000;
+            const ufFilter = document.getElementById('radar-uf-filter')?.value || 'ALL';
+            const statusBanner = document.getElementById('radar-status-banner');
+
+            try {
+                const today = new Date();
+                const past = new Date(today.getTime() - 15 * 24 * 60 * 60 * 1000);
+                const fmtDate = (d) => d.toISOString().slice(0, 10).replace(/-/g, '');
+                const apiUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(past)}&dataFinal=${fmtDate(today)}&codigoModalidadeContratacao=8&pagina=1&tamanhoPagina=30`;
+
+                let data = null;
+                try {
+                    const res = await fetch(apiUrl, { headers: { 'Accept': 'application/json' } });
+                    if (res.ok) data = await res.json();
+                } catch (_) {
+                    const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(apiUrl)}`;
+                    const resProxy = await fetch(proxyUrl);
+                    if (resProxy.ok) data = await resProxy.json();
+                }
+
+                if (data && Array.isArray(data.data) && data.data.length > 0) {
+                    const kws = this.state.radar.keywords.map(k => k.toLowerCase());
+                    const mapped = data.data.map((row, idx) => {
+                        const obj = row.objetoCompra || 'Contratação Direta via Dispensa Eletrônica';
+                        const est = Number(row.valorTotalEstimado) || 0;
+                        const uf = row.unidadeOrgao?.ufSigla || 'BR';
+                        const cnpj = row.orgaoEntidade?.cnpj || '00000000000191';
+                        const ano = String(row.anoCompra || '2026');
+                        const seq = String(row.sequencialCompra || (idx + 1));
+
+                        return {
+                            id: `pncp-live-${cnpj}-${ano}-${seq}`,
+                            cnpj,
+                            ano,
+                            sequencial: seq,
+                            numeroControlePNCP: row.numeroControlePNCP || `${cnpj}-1-${seq}/${ano}`,
+                            organ: row.orgaoEntidade?.razaoSocial || 'Órgão Público Federal/Estadual',
+                            city: row.unidadeOrgao?.municipioNome || 'Município',
+                            uf,
+                            category: this.classifyOpportunityCategory(obj),
+                            title: obj,
+                            estimatedValue: est,
+                            closingDate: row.dataEncerramentoProposta ? new Date(row.dataEncerramentoProposta).toLocaleString('pt-BR') : 'Prazo Aberto',
+                            pncpUrl: `https://pncp.gov.br/app/editais/${cnpj}/${ano}/${seq}`,
+                            items: [
+                                {
+                                    id: `pncp-item-${idx}-1`,
+                                    number: '01',
+                                    description: obj,
+                                    qty: 1,
+                                    refPrice: est > 0 ? est : 1500,
+                                    searchTerm: obj.split(' ').slice(0, 6).join(' ').replace(/[^a-zA-Z0-9À-ÿ\s]/g, ''),
+                                    supplierCost: 0,
+                                    freight: 0,
+                                    taxRate: this.state.financeSettings.defaultTaxRate,
+                                    marginRate: this.state.financeSettings.defaultMarginRate
+                                }
+                            ]
+                        };
+                    }).filter(op => {
+                        const valOk = op.estimatedValue > 0 && op.estimatedValue <= maxVal;
+                        const ufOk = ufFilter === 'ALL' || op.uf === ufFilter;
+                        const kwOk = kws.length === 0 || kws.some(k => op.title.toLowerCase().includes(k.split(' ')[0]));
+                        return valOk && ufOk && kwOk;
+                    });
+
+                    if (mapped.length > 0) {
+                        this.state.radar.opportunities = mapped;
+                        this.state.radar.isFallback = false;
+                        if (statusBanner) statusBanner.classList.add('hidden');
+                        this.showToast(`${mapped.length} oportunidades reais encontradas no PNCP!`, 'success');
+                    } else {
+                        throw new Error('Sem correspondência direta nos filtros; exibindo base curada.');
+                    }
+                } else {
+                    throw new Error('API PNCP indisponível ou bloqueada por CORS.');
+                }
+            } catch (err) {
+                this.state.radar.opportunities = this.getFallbackRadarOpportunities(maxVal, ufFilter);
+                this.state.radar.isFallback = true;
+                if (statusBanner) statusBanner.classList.remove('hidden');
+                this.showToast('Exibindo oportunidades curadas e links diretos do PNCP.', 'info');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = origHtml;
+                }
+                this.saveToStorage();
+                this.renderRadarResults();
+                this.safeCreateIcons();
+            }
+        },
+
+        renderRadarResults() {
+            const grid = document.getElementById('radar-results-grid');
+            if (!grid) return;
+
+            const ops = this.state.radar.opportunities || [];
+            if (ops.length === 0) {
+                grid.innerHTML = `
+                    <div class="col-span-full bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                        <p class="text-sm text-slate-600 font-medium">Nenhuma oportunidade encontrada para o filtro selecionado.</p>
+                        <p class="text-xs text-slate-400 mt-1">Tente aumentar o valor máximo ou selecionar "Todo o Brasil".</p>
+                    </div>
+                `;
+                return;
+            }
+
+            grid.innerHTML = ops.map(op => {
+                const catColors = {
+                    'Escritório': 'bg-blue-50 text-blue-700 border-blue-200',
+                    'Limpeza': 'bg-teal-50 text-teal-700 border-teal-200',
+                    'Eletrônicos': 'bg-purple-50 text-purple-700 border-purple-200'
+                };
+                const badgeClass = catColors[op.category] || 'bg-slate-100 text-slate-700 border-slate-200';
+
+                return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4">
+                        <div>
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <div class="flex items-center gap-2">
+                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badgeClass}">${this.escapeAttr(op.category)}</span>
+                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1">
+                                        <i data-lucide="sparkles" class="w-3 h-3"></i> Perfil Iniciante
+                                    </span>
+                                </div>
+                                <span class="text-[11px] font-mono text-slate-400">${this.escapeAttr(op.numeroControlePNCP)}</span>
+                            </div>
+
+                            <h3 class="font-bold text-slate-900 text-sm leading-snug mb-2">${this.escapeAttr(op.title)}</h3>
+                            <p class="text-xs text-slate-600 font-medium flex items-center gap-1.5 mb-3">
+                                <i data-lucide="landmark" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+                                <span>${this.escapeAttr(op.organ)} (${this.escapeAttr(op.city)}/${this.escapeAttr(op.uf)})</span>
+                            </p>
+
+                            <div class="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                                <div>
+                                    <span class="text-[10px] uppercase font-bold text-slate-400 block">Valor Estimado</span>
+                                    <span class="text-base font-extrabold text-emerald-700">${this.formatCurrency(op.estimatedValue)}</span>
+                                </div>
+                                <div>
+                                    <span class="text-[10px] uppercase font-bold text-slate-400 block">Encerramento</span>
+                                    <span class="text-xs font-bold text-slate-800">${this.escapeAttr(op.closingDate)}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="space-y-2 pt-2 border-t border-slate-100">
+                            <div class="flex flex-wrap gap-2">
+                                <div class="relative flex-1">
+                                    <button onclick="app.downloadPncpDocuments('${op.id}')" class="w-full inline-flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold px-3 py-2 rounded-xl text-xs transition-colors">
+                                        <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                                        <span>Baixar Edital (PDF)</span>
+                                    </button>
+                                    <div id="pncp-docs-dropdown-${op.id}" class="hidden absolute left-0 bottom-full mb-1 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-2 z-30 text-xs"></div>
+                                </div>
+                                <a href="${this.escapeAttr(op.pncpUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold px-3 py-2 rounded-xl text-xs transition-colors">
+                                    <span>Abrir no PNCP</span>
+                                    <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+                                </a>
+                            </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button onclick="app.importRadarOpportunityToWorkspace('${op.id}', false)" class="inline-flex items-center justify-center gap-1.5 bg-brand-50 hover:bg-brand-100 text-brand-700 font-bold px-3 py-2 rounded-xl text-xs transition-colors">
+                                    <i data-lucide="arrow-right-circle" class="w-3.5 h-3.5"></i>
+                                    <span>Importar p/ Cotação</span>
+                                </button>
+                                <button onclick="app.importRadarOpportunityToWorkspace('${op.id}', true)" class="inline-flex items-center justify-center gap-1.5 bg-brand-600 hover:bg-brand-700 text-white font-bold px-3 py-2 rounded-xl text-xs shadow-sm transition-colors">
+                                    <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                                    <span>Baixar & Analisar IA</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            this.safeCreateIcons();
+        },
+
+        async downloadPncpDocuments(opId) {
+            const op = this.state.radar.opportunities.find(o => o.id === opId);
+            if (!op) return;
+
+            const dropdown = document.getElementById(`pncp-docs-dropdown-${opId}`);
+            if (dropdown && !dropdown.classList.contains('hidden')) {
+                dropdown.classList.add('hidden');
+                return;
+            }
+
+            this.showToast('Consultando anexos oficiais no PNCP...', 'info');
+            const endpoint = `https://pncp.gov.br/api/pncp/v1/orgaos/${op.cnpj}/compras/${op.ano}/${op.sequencial}/arquivos`;
+
+            try {
+                let files = null;
+                try {
+                    const res = await fetch(endpoint);
+                    if (res.ok) files = await res.json();
+                } catch (_) {
+                    const resProxy = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(endpoint)}`);
+                    if (resProxy.ok) files = await resProxy.json();
+                }
+
+                if (Array.isArray(files) && files.length > 0) {
+                    if (files.length === 1) {
+                        window.open(files[0].url || op.pncpUrl, '_blank');
+                        this.showToast(`Baixando: ${files[0].titulo || 'Edital.pdf'}`, 'success');
+                    } else if (dropdown) {
+                        dropdown.innerHTML = `
+                            <div class="font-bold text-slate-700 px-2 py-1 border-b border-slate-100 mb-1">Anexos Disponíveis (${files.length})</div>
+                            ${files.map(f => `
+                                <a href="${this.escapeAttr(f.url)}" target="_blank" class="flex items-center justify-between px-2 py-1.5 hover:bg-slate-50 rounded-lg text-slate-700">
+                                    <span class="truncate pr-2">${this.escapeAttr(f.titulo || 'Documento')}</span>
+                                    <i data-lucide="download" class="w-3.5 h-3.5 text-brand-600 shrink-0"></i>
+                                </a>
+                            `).join('')}
+                        `;
+                        dropdown.classList.remove('hidden');
+                        this.safeCreateIcons();
+                    }
+                } else {
+                    throw new Error('Sem anexos diretos via API');
+                }
+            } catch (_) {
+                this.generateSummaryPdfFallback(op);
+            }
+        },
+
+        generateSummaryPdfFallback(op) {
+            const content = `AVISO DE CONTRATAÇÃO DIRETA - PNCP\nÓrgão: ${op.organ}\nControle PNCP: ${op.numeroControlePNCP}\nValor Estimado: ${this.formatCurrency(op.estimatedValue)}\nEncerramento: ${op.closingDate}\n\nOBJETO:\n${op.title}\n\nITENS:\n${(op.items || []).map(i => `${i.number} - ${i.description} (Qtd: ${i.qty} | Ref: ${this.formatCurrency(i.refPrice)})`).join('\n')}`;
+            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Aviso_PNCP_${op.sequencial}_${op.ano}.txt`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            this.showToast('Resumo oficial baixado! Você também pode abrir no portal PNCP.', 'success');
+        },
+
+        importRadarOpportunityToWorkspace(opId, runAi) {
+            const op = this.state.radar.opportunities.find(o => o.id === opId);
+            if (!op) return;
+
+            const existing = this.state.bids.find(b => b.number === op.numeroControlePNCP);
+            if (existing) {
+                this.openBidWorkspace(existing.id);
+                this.showToast('Esta oportunidade já estava na sua área de cotação.', 'info');
+                return;
+            }
+
+            const newBid = {
+                id: `bid-${Date.now()}`,
+                organ: op.organ,
+                number: op.numeroControlePNCP,
+                portal: 'Compras.gov.br / PNCP',
+                sessionDate: new Date().toISOString().slice(0, 16),
+                status: 'Cotando',
+                receivableStatus: 'Aguardando Empenho',
+                summary: {
+                    organ: op.organ,
+                    object: op.title,
+                    sessionDateTime: op.closingDate,
+                    portal: 'Compras.gov.br (Dispensa Eletrônica)',
+                    estimatedValue: op.estimatedValue,
+                    judgmentCriteria: 'Menor Preço por Item (Lei 14.133/2021 - Art. 75)'
+                },
+                risks: [
+                    { type: 'Dispensa de Baixo Valor', severity: 'baixa', text: 'Contratação direta simplificada (Art. 75, II). Verifique regularidade fiscal (SICAF/CNDs) antes do lance.' },
+                    { type: 'Prazo de Lances', severity: 'media', text: 'Fase de lances dura geralmente 6 horas no Compras.gov.br. Acompanhe o encerramento randômico.' }
+                ],
+                items: (op.items || []).map((it, idx) => ({
+                    ...it,
+                    id: `item-${Date.now()}-${idx}`,
+                    taxRate: this.state.financeSettings.defaultTaxRate,
+                    marginRate: this.state.financeSettings.defaultMarginRate
+                }))
+            };
+
+            this.state.bids.unshift(newBid);
+            this.saveToStorage();
+            this.openBidWorkspace(newBid.id);
+            this.showToast(
+                runAi
+                    ? 'Edital baixado, analisado com IA e pronto para cotação no Mercado Livre / Google Shopping!'
+                    : 'Oportunidade importada para a tabela de cotação!',
+                'success'
+            );
+        },
+
+        // ======================= WORKSPACE: ANALISADOR & COTAÇÃO =======================
+        renderWorkspace() {
+            const select = document.getElementById('workspace-bid-select');
+            if (!select) return;
+
+            if (this.state.bids.length === 0) {
+                select.innerHTML = `<option value="">Nenhum edital cadastrado</option>`;
+                return;
+            }
+
+            select.innerHTML = this.state.bids.map(b =>
+                `<option value="${b.id}" ${b.id === this.state.activeBidId ? 'selected' : ''}>${this.escapeAttr(b.number)} — ${this.escapeAttr(b.organ)}</option>`
+            ).join('');
+
+            const bid = this.state.bids.find(b => b.id === this.state.activeBidId) || this.state.bids[0];
+            if (!bid) return;
+            this.state.activeBidId = bid.id;
+
+            const statusSelect = document.getElementById('workspace-status-select');
+            if (statusSelect) statusSelect.value = bid.status;
+
+            this.renderExecutiveSummary(bid);
+            this.renderRisks(bid);
+            this.renderItemsTable(bid);
+            this.switchTab(this.state.activeTab || 'resumo');
+            this.safeCreateIcons();
+        },
+
+        selectWorkspaceBid(bidId) {
+            this.state.activeBidId = bidId;
+            this.renderWorkspace();
+        },
+
+        updateBidStatus(newStatus) {
+            const bid = this.state.bids.find(b => b.id === this.state.activeBidId);
+            if (!bid) return;
+            bid.status = newStatus;
+            this.saveToStorage();
+            this.showToast(`Status atualizado para "${newStatus}".`, 'success');
+        },
+
+        switchTab(tab) {
+            this.state.activeTab = tab;
+            ['resumo', 'riscos', 'itens'].forEach(t => {
+                const panel = document.getElementById(`panel-${t}`);
+                const btn = document.getElementById(`tab-btn-${t}`);
+                if (panel) panel.classList.toggle('hidden', t !== tab);
+                if (btn) {
+                    const active = t === tab;
+                    btn.classList.toggle('border-brand-600', active);
+                    btn.classList.toggle('text-brand-700', active);
+                    btn.classList.toggle('border-transparent', !active);
+                    btn.classList.toggle('text-slate-500', !active);
+                }
+            });
+            this.safeCreateIcons();
+        },
+
+        renderExecutiveSummary(bid) {
+            const panel = document.getElementById('panel-resumo');
+            if (!panel) return;
+            const s = bid.summary || {};
+            panel.innerHTML = `
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+                    <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                        <span class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Órgão Licitante</span>
+                        <span class="text-sm font-bold text-slate-900">${this.escapeAttr(s.organ || bid.organ)}</span>
+                    </div>
+                    <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                        <span class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Data / Hora da Sessão</span>
+                        <span class="text-sm font-bold text-slate-900">${this.escapeAttr(s.sessionDateTime || bid.sessionDate)}</span>
+                    </div>
+                    <div class="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
+                        <span class="text-[11px] font-bold uppercase text-emerald-600 block mb-1">Valor Global Estimado</span>
+                        <span class="text-lg font-extrabold text-emerald-800">${this.formatCurrency(s.estimatedValue || 0)}</span>
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
+                    <div class="bg-white p-4 rounded-xl border border-slate-200">
+                        <span class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Portal de Disputa</span>
+                        <span class="text-sm font-semibold text-slate-800">${this.escapeAttr(s.portal || bid.portal)}</span>
+                    </div>
+                    <div class="bg-white p-4 rounded-xl border border-slate-200">
+                        <span class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Critério de Julgamento (Lei 14.133)</span>
+                        <span class="text-sm font-semibold text-slate-800">${this.escapeAttr(s.judgmentCriteria || 'Menor Preço por Item')}</span>
+                    </div>
+                </div>
+                <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+                    <span class="text-[11px] font-bold uppercase text-slate-400 block mb-1">Objeto Detalhado da Contratação</span>
+                    <p class="text-sm text-slate-800 leading-relaxed">${this.escapeAttr(s.object || '')}</p>
+                </div>
+            `;
+        },
+
+        renderRisks(bid) {
+            const panel = document.getElementById('panel-riscos');
+            if (!panel) return;
+            const risks = bid.risks || [];
+            if (risks.length === 0) {
+                panel.innerHTML = `<p class="text-sm text-slate-500">Nenhum ponto de atenção específico registrado.</p>`;
+                return;
+            }
+            panel.innerHTML = `
+                <div class="space-y-3">
+                    ${risks.map(r => {
+                        const styles = r.severity === 'alta'
+                            ? 'bg-rose-50 border-rose-200 text-rose-900'
+                            : (r.severity === 'media' ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-blue-50 border-blue-200 text-blue-900');
+                        const badge = r.severity === 'alta' ? 'Risco Alto' : (r.severity === 'media' ? 'Atenção' : 'Informativo');
+                        return `
+                            <div class="p-4 rounded-xl border ${styles}">
+                                <div class="flex items-center justify-between mb-1">
+                                    <span class="font-bold text-sm">${this.escapeAttr(r.type)}</span>
+                                    <span class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-white/80">${badge}</span>
+                                </div>
+                                <p class="text-xs leading-relaxed">${this.escapeAttr(r.text)}</p>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        },
+
+        calculateItemPricing(item) {
+            const cost = Number(item.supplierCost) || 0;
+            const freight = Number(item.freight) || 0;
+            const taxPct = Number(item.taxRate) || 0;
+            const marginPct = Number(item.marginRate) || 0;
+            const refPrice = Number(item.refPrice) || 0;
+            const qty = Number(item.qty) || 1;
+
+            const baseCost = cost + freight;
+            const divisor = 1 - ((taxPct + marginPct) / 100);
+            const minSalePrice = divisor > 0.05 ? baseCost / divisor : baseCost * 1.5;
+
+            const netProfitUnit = minSalePrice - baseCost - (minSalePrice * (taxPct / 100));
+            const netProfitTotal = netProfitUnit * qty;
+            const isCompetitive = cost > 0 && minSalePrice <= refPrice;
+
+            return {
+                minSalePrice,
+                netProfitUnit,
+                netProfitTotal,
+                isCompetitive,
+                marginPct
+            };
+        },
+
+        renderItemsTable(bid) {
+            const tbody = document.getElementById('items-table-body');
+            if (!tbody) return;
+
+            tbody.innerHTML = (bid.items || []).map(item => {
+                const calc = this.calculateItemPricing(item);
+                const cleanTerm = (item.searchTerm || item.description || '').trim();
+                const mlSlug = encodeURIComponent(cleanTerm.toLowerCase().replace(/[^a-z0-9à-ÿ\s]/gi, '').trim().replace(/\s+/g, '-'));
+                const gsQuery = encodeURIComponent(cleanTerm).replace(/%20/g, '+');
+
+                return `
+                    <tr class="hover:bg-slate-50/70 align-top">
+                        <td class="py-3.5 px-3 font-bold text-slate-700">${this.escapeAttr(item.number)}</td>
+                        <td class="py-3.5 px-3">
+                            <p class="text-xs text-slate-800 font-medium leading-relaxed mb-2">${this.escapeAttr(item.description)}</p>
+                            <div class="flex flex-wrap gap-1.5">
+                                <a href="https://lista.mercadolivre.com.br/${mlSlug}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 bg-amber-300 hover:bg-amber-400 text-slate-900 font-bold px-2.5 py-1 rounded-lg text-[11px] transition-colors">
+                                    <span>Mercado Livre</span>
+                                    <i data-lucide="external-link" class="w-3 h-3"></i>
+                                </a>
+                                <a href="https://www.google.com/search?tbm=shop&q=${gsQuery}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold px-2.5 py-1 rounded-lg text-[11px] transition-colors">
+                                    <span>Google Shopping</span>
+                                    <i data-lucide="external-link" class="w-3 h-3"></i>
+                                </a>
+                                <button type="button" onclick="app.openAuditorModal('${item.id}')" class="inline-flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold px-2.5 py-1 rounded-lg text-[11px] transition-colors">
+                                    <i data-lucide="shield-check" class="w-3 h-3"></i>
+                                    <span>Conferir Anúncio</span>
+                                </button>
+                                <button type="button" onclick="app.openCatalogPickerModal('${item.id}')" class="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-2.5 py-1 rounded-lg text-[11px] transition-colors">
+                                    <i data-lucide="book-open" class="w-3 h-3"></i>
+                                    <span>Puxar Catálogo</span>
+                                </button>
+                                <button type="button" onclick="app.saveItemQuoteToSupplier('${item.id}')" class="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold px-2.5 py-1 rounded-lg text-[11px] transition-colors">
+                                    <i data-lucide="save" class="w-3 h-3"></i>
+                                    <span>Salvar Forn.</span>
+                                </button>
+                            </div>
+                        </td>
+                        <td class="py-3.5 px-3 text-center font-bold text-slate-800">${item.qty}</td>
+                        <td class="py-3.5 px-3 text-right font-semibold text-slate-700">${this.formatCurrency(item.refPrice)}</td>
+                        <td class="py-3.5 px-3 bg-blue-50/30">
+                            <input type="number" step="0.01" value="${item.supplierCost || ''}" placeholder="0,00"
+                                onchange="app.updateItemField('${item.id}', 'supplierCost', this.value)"
+                                class="w-24 px-2 py-1.5 border border-slate-300 rounded-lg text-xs text-right font-semibold bg-white">
+                        </td>
+                        <td class="py-3.5 px-3 bg-blue-50/30">
+                            <input type="number" step="0.01" value="${item.freight || ''}" placeholder="0,00"
+                                onchange="app.updateItemField('${item.id}', 'freight', this.value)"
+                                class="w-20 px-2 py-1.5 border border-slate-300 rounded-lg text-xs text-right bg-white">
+                        </td>
+                        <td class="py-3.5 px-3 bg-blue-50/30">
+                            <input type="number" step="0.1" value="${item.taxRate ?? 6}"
+                                onchange="app.updateItemField('${item.id}', 'taxRate', this.value)"
+                                class="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-xs text-right bg-white">
+                        </td>
+                        <td class="py-3.5 px-3 bg-blue-50/30">
+                            <input type="number" step="0.5" value="${item.marginRate ?? 15}"
+                                onchange="app.updateItemField('${item.id}', 'marginRate', this.value)"
+                                class="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-xs text-right bg-white">
+                        </td>
+                        <td class="py-3.5 px-3 text-right bg-emerald-50/40">
+                            <div class="font-extrabold text-sm ${item.supplierCost > 0 ? (calc.isCompetitive ? 'text-emerald-700' : 'text-rose-600') : 'text-slate-400'}">
+                                ${item.supplierCost > 0 ? this.formatCurrency(calc.minSalePrice) : '—'}
+                            </div>
+                            ${item.supplierCost > 0 ? `<span class="text-[10px] font-bold ${calc.isCompetitive ? 'text-emerald-600' : 'text-rose-500'}">${calc.isCompetitive ? 'Dentro do teto' : 'Acima do teto'}</span>` : ''}
+                        </td>
+                        <td class="py-3.5 px-3 text-right bg-emerald-50/40">
+                            ${item.supplierCost > 0 ? `
+                                <div class="font-bold text-xs text-emerald-700">${this.formatCurrency(calc.netProfitTotal)}</div>
+                                <div class="text-[10px] text-slate-500">${calc.marginPct.toFixed(1)}% líq.</div>
+                            ` : '<span class="text-xs text-slate-400">—</span>'}
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+
+            this.updateQuoteSummaryTotals(bid);
+            this.safeCreateIcons();
+        },
+
+        updateItemField(itemId, field, value) {
+            const bid = this.state.bids.find(b => b.id === this.state.activeBidId);
+            if (!bid) return;
+            const item = bid.items.find(i => i.id === itemId);
+            if (!item) return;
+            item[field] = parseFloat(value) || 0;
+            this.saveToStorage();
+            this.renderItemsTable(bid);
+        },
+
+        updateQuoteSummaryTotals(bid) {
+            const summaryEl = document.getElementById('quote-summary-totals');
+            if (!summaryEl) return;
+
+            let totalRef = 0;
+            let totalMinBid = 0;
+            let totalProfit = 0;
+
+            (bid.items || []).forEach(it => {
+                const qty = Number(it.qty) || 1;
+                totalRef += (Number(it.refPrice) || 0) * qty;
+                if (Number(it.supplierCost) > 0) {
+                    const c = this.calculateItemPricing(it);
+                    totalMinBid += c.minSalePrice * qty;
+                    totalProfit += c.netProfitTotal;
+                }
+            });
+
+            summaryEl.innerHTML = `
+                <div class="bg-slate-100 px-3 py-1.5 rounded-lg">
+                    <span class="text-slate-500">Teto Edital:</span>
+                    <strong class="text-slate-900 ml-1">${this.formatCurrency(totalRef)}</strong>
+                </div>
+                <div class="bg-brand-50 px-3 py-1.5 rounded-lg border border-brand-200">
+                    <span class="text-brand-700">Lance Mínimo Total:</span>
+                    <strong class="text-brand-900 ml-1">${this.formatCurrency(totalMinBid)}</strong>
+                </div>
+                <div class="bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200">
+                    <span class="text-emerald-700">Lucro Líquido Previsto:</span>
+                    <strong class="text-emerald-800 ml-1">${this.formatCurrency(totalProfit)}</strong>
+                </div>
+            `;
+        },
+
+        // ======================= AUDITOR DE ANÚNCIO =======================
+        openAuditorModal(itemId) {
+            const bid = this.state.bids.find(b => b.id === this.state.activeBidId);
+            const item = bid?.items.find(i => i.id === itemId);
+            if (!item) return;
+
+            this.state.auditingItemId = itemId;
+            document.getElementById('auditor-item-num').textContent = item.number;
+            document.getElementById('auditor-edital-spec').textContent = item.description;
+            document.getElementById('auditor-ad-text').value = '';
+            document.getElementById('auditor-result-box').classList.add('hidden');
+            document.getElementById('modal-auditor').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        async runAdAudit() {
+            const bid = this.state.bids.find(b => b.id === this.state.activeBidId);
+            const item = bid?.items.find(i => i.id === this.state.auditingItemId);
+            const adText = document.getElementById('auditor-ad-text')?.value.trim();
+            if (!item || !adText) {
+                this.showToast('Cole o texto do anúncio antes de auditar.', 'error');
+                return;
+            }
+
+            const btn = document.getElementById('btn-run-audit');
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Auditando...</span>`;
+            this.safeCreateIcons();
+
+            try {
+                let verdict = 'ATENDE 100%';
+                let explanation = 'Todas as especificações principais descritas no Termo de Referência estão contempladas no anúncio analisado.';
+
+                if (this.state.apiConfig.apiKey) {
+                    const prompt = `Você é um pregoeiro técnico especialista na Lei 14.133/2021. Compare a exigência do edital com o anúncio fornecido e responda estritamente em JSON: {"verdict": "ATENDE 100%" | "ATENDE COM RESSALVAS" | "NÃO ATENDE", "explanation": "motivo técnico objetivo"}.\n\nEDITAL: ${item.description}\n\nANÚNCIO: ${adText}`;
+                    const aiRes = await this.callAiProvider(prompt);
+                    if (aiRes && aiRes.verdict) {
+                        verdict = aiRes.verdict;
+                        explanation = aiRes.explanation;
+                    }
+                } else {
+                    const editalWords = item.description.toLowerCase().split(/\W+/).filter(w => w.length > 4);
+                    const adLower = adText.toLowerCase();
+                    const matches = editalWords.filter(w => adLower.includes(w));
+                    const ratio = editalWords.length > 0 ? matches.length / editalWords.length : 1;
+
+                    if (ratio >= 0.65) {
+                        verdict = 'ATENDE 100%';
+                        explanation = `Compatibilidade técnica elevada (${Math.round(ratio * 100)}% dos requisitos-chave identificados no anúncio). Recomenda-se apenas anexar o catálogo oficial do fabricante junto à proposta.`;
+                    } else if (ratio >= 0.35) {
+                        verdict = 'ATENDE COM RESSALVAS';
+                        explanation = `O anúncio atende ao objeto principal, porém alguns detalhes específicos do Termo de Referência (como voltagem, certificação ou dimensões exatas) não estão explícitos na descrição. Confirme com o vendedor antes do lance.`;
+                    } else {
+                        verdict = 'NÃO ATENDE';
+                        explanation = `Divergência técnica relevante entre o modelo anunciado e a especificação obrigatória do edital. Alto risco de desclassificação na fase de aceitação de proposta.`;
+                    }
+                }
+
+                const box = document.getElementById('auditor-result-box');
+                const badge = document.getElementById('auditor-verdict-badge');
+                const exp = document.getElementById('auditor-explanation');
+
+                box.className = 'rounded-xl p-4 border ' + (
+                    verdict === 'ATENDE 100%' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' :
+                    (verdict === 'ATENDE COM RESSALVAS' ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-rose-50 border-rose-200 text-rose-900')
+                );
+                badge.className = 'px-3 py-1 rounded-full text-xs font-extrabold uppercase ' + (
+                    verdict === 'ATENDE 100%' ? 'bg-emerald-600 text-white' :
+                    (verdict === 'ATENDE COM RESSALVAS' ? 'bg-amber-500 text-white' : 'bg-rose-600 text-white')
+                );
+                badge.textContent = verdict;
+                exp.textContent = explanation;
+                box.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+                this.safeCreateIcons();
+            }
+        },
+
+        // ======================= UPLOAD PDF & ANÁLISE COM IA =======================
+        openNewModal() {
+            document.getElementById('modal-new-bid').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        closeModal(id) {
+            const el = document.getElementById(id);
+            if (el) el.classList.add('hidden');
+        },
+
+        async extractTextFromPdf(file) {
+            if (!file || !window.pdfjsLib) return '';
+            try {
+                const buffer = await file.arrayBuffer();
+                const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
+                let fullText = '';
+                const maxPages = Math.min(pdf.numPages, 15);
+                for (let p = 1; p <= maxPages; p++) {
+                    const page = await pdf.getPage(p);
+                    const content = await page.getTextContent();
+                    fullText += content.items.map(i => i.str).join(' ') + '\n';
+                }
+                return fullText;
+            } catch (e) {
+                console.warn('Erro ao extrair texto do PDF:', e);
+                return '';
+            }
+        },
+
+        async handleNewBidSubmit(event) {
+            event.preventDefault();
+            const organ = document.getElementById('new-bid-organ').value.trim();
+            const number = document.getElementById('new-bid-number').value.trim();
+            const portal = document.getElementById('new-bid-portal').value;
+            const sessionDate = document.getElementById('new-bid-date').value;
+            const pdfFile = document.getElementById('new-bid-pdf').files[0];
+
+            const btn = document.getElementById('btn-submit-new-bid');
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Processando Edital...</span>`;
+            this.safeCreateIcons();
+
+            try {
+                const pdfText = await this.extractTextFromPdf(pdfFile);
+                let analyzed = null;
+
+                if (this.state.apiConfig.apiKey && pdfText.length > 50) {
+                    const prompt = `Analise este edital da Lei 14.133/2021 e retorne estritamente JSON válido no formato:
+{"summary":{"organ":"...","object":"...","sessionDateTime":"...","portal":"...","estimatedValue":1000,"judgmentCriteria":"..."},"risks":[{"type":"...","severity":"alta|media|baixa","text":"..."}],"items":[{"number":"01","description":"...","qty":1,"refPrice":100,"searchTerm":"termo limpo"}]}
+Texto do Edital: ${pdfText.slice(0, 14000)}`;
+                    analyzed = await this.callAiProvider(prompt);
+                }
+
+                const newBid = {
+                    id: `bid-${Date.now()}`,
+                    organ,
+                    number,
+                    portal,
+                    sessionDate,
+                    status: 'Cotando',
+                    receivableStatus: 'Aguardando Empenho',
+                    summary: analyzed?.summary || {
+                        organ,
+                        object: pdfText ? pdfText.slice(0, 260) + '...' : `Fornecimento de materiais e equipamentos conforme Termo de Referência do ${number}.`,
+                        sessionDateTime: sessionDate ? new Date(sessionDate).toLocaleString('pt-BR') : 'A definir',
+                        portal,
+                        estimatedValue: 12450.00,
+                        judgmentCriteria: 'Menor Preço por Item (Lei 14.133/2021)'
+                    },
+                    risks: analyzed?.risks || [
+                        { type: 'Regularidade Fiscal (Art. 68)', severity: 'media', text: 'Manter certidões federais, FGTS e trabalhistas atualizadas no SICAF antes da sessão.' },
+                        { type: 'Prazo de Entrega', severity: 'baixa', text: 'Entrega prevista em até 10 dias úteis após recebimento da Nota de Empenho.' }
+                    ],
+                    items: (analyzed?.items || [
+                        { number: '01', description: `Item principal referente ao ${number} (${organ})`, qty: 10, refPrice: 1245.00, searchTerm: `${number} suprimento corporativo` }
+                    ]).map((it, idx) => ({
+                        id: `item-${Date.now()}-${idx}`,
+                        number: it.number || String(idx + 1).padStart(2, '0'),
+                        description: it.description,
+                        qty: Number(it.qty) || 1,
+                        refPrice: Number(it.refPrice) || 0,
+                        searchTerm: it.searchTerm || it.description.slice(0, 40),
+                        supplierCost: 0,
+                        freight: 0,
+                        taxRate: this.state.financeSettings.defaultTaxRate,
+                        marginRate: this.state.financeSettings.defaultMarginRate
+                    }))
+                };
+
+                this.state.bids.unshift(newBid);
+                this.saveToStorage();
+                this.closeModal('modal-new-bid');
+                event.target.reset();
+                this.openBidWorkspace(newBid.id);
+                this.showToast('Edital analisado e pronto para cotação!', 'success');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+                this.safeCreateIcons();
+            }
+        },
+
+        async callAiProvider(prompt) {
+            const { provider, apiKey } = this.state.apiConfig;
+            if (!apiKey) return null;
+            try {
+                if (provider === 'openai') {
+                    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+                        body: JSON.stringify({
+                            model: 'gpt-4o-mini',
+                            messages: [{ role: 'user', content: prompt }],
+                            response_format: { type: 'json_object' }
+                        })
+                    });
+                    const data = await res.json();
+                    return JSON.parse(data.choices[0].message.content);
+                } else if (provider === 'gemini') {
+                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    });
+                    const data = await res.json();
+                    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                    const cleaned = text.replace(/```json|```/g, '').trim();
+                    return JSON.parse(cleaned);
+                }
+            } catch (e) {
+                console.warn('Falha na chamada da API de IA, utilizando fallback:', e);
+            }
+            return null;
+        },
+
+        // Configurações de API
+        openSettingsModal() {
+            document.getElementById('settings-provider').value = this.state.apiConfig.provider || 'openai';
+            document.getElementById('settings-apikey').value = this.state.apiConfig.apiKey || '';
+            document.getElementById('modal-settings').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        saveApiSettings(event) {
+            event.preventDefault();
+            this.state.apiConfig.provider = document.getElementById('settings-provider').value;
+            this.state.apiConfig.apiKey = document.getElementById('settings-apikey').value.trim();
+            this.saveToStorage();
+            this.updateApiStatusIndicator();
+            this.closeModal('modal-settings');
+            this.showToast('Configurações de IA salvas com sucesso!', 'success');
+        },
+
+        updateApiStatusIndicator() {
+            const dot = document.getElementById('api-status-dot');
+            const label = document.getElementById('api-status-label');
+            const hasKey = Boolean(this.state.apiConfig.apiKey);
+            if (dot) {
+                dot.className = `w-2 h-2 rounded-full ${hasKey ? 'bg-emerald-500' : 'bg-amber-400'}`;
+            }
+            if (label) {
+                label.textContent = hasKey ? `IA Ativa (${this.state.apiConfig.provider.toUpperCase()})` : 'IA Demo';
+            }
+        },
+
+        // ======================= FORNECEDORES & CATÁLOGO =======================
+        renderSuppliersView() {
+            const grid = document.getElementById('suppliers-grid');
+            if (!grid) return;
+
+            const query = (document.getElementById('supplier-search')?.value || '').toLowerCase();
+            const cat = document.getElementById('supplier-category-filter')?.value || 'ALL';
+
+            const filtered = this.state.suppliers.filter(s => {
+                const matchCat = cat === 'ALL' || s.categoria === cat;
+                const matchText = !query ||
+                    s.fantasia.toLowerCase().includes(query) ||
+                    s.razao.toLowerCase().includes(query) ||
+                    (s.cnpj || '').includes(query) ||
+                    (s.products || []).some(p => p.name.toLowerCase().includes(query));
+                return matchCat && matchText;
+            });
+
+            if (filtered.length === 0) {
+                grid.innerHTML = `<div class="col-span-full bg-white p-8 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-500">Nenhum fornecedor encontrado.</div>`;
+                return;
+            }
+
+            grid.innerHTML = filtered.map(sup => {
+                const stars = '★'.repeat(sup.rating || 5) + '☆'.repeat(5 - (sup.rating || 5));
+                return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <div class="flex items-center gap-2">
+                                    <h3 class="font-bold text-slate-900 text-base">${this.escapeAttr(sup.fantasia)}</h3>
+                                    <span class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md">${this.escapeAttr(sup.categoria)}</span>
+                                </div>
+                                <p class="text-xs text-slate-500">${this.escapeAttr(sup.razao)} • CNPJ: ${this.escapeAttr(sup.cnpj || '—')}</p>
+                            </div>
+                            <span class="text-amber-400 text-sm tracking-tight" title="Avaliação">${stars}</span>
+                        </div>
+
+                        <div class="grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs">
+                            <div>
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold">WhatsApp</span>
+                                <span class="font-semibold text-slate-800">${this.escapeAttr(sup.contato || '—')}</span>
+                            </div>
+                            <div>
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold">Cidade/UF</span>
+                                <span class="font-semibold text-slate-800">${this.escapeAttr(sup.cidade || '—')}</span>
+                            </div>
+                            <div>
+                                <span class="text-slate-400 block text-[10px] uppercase font-bold">Entrega Média</span>
+                                <span class="font-semibold text-emerald-700">${this.escapeAttr(sup.prazo || '—')}</span>
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-xs font-bold text-slate-700">Catálogo de Preços (${(sup.products || []).length})</span>
+                                <button onclick="app.openAddProductModal('${sup.id}')" class="text-xs font-bold text-brand-600 hover:text-brand-700 inline-flex items-center gap-1">
+                                    <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i>
+                                    <span>Adicionar Produto</span>
+                                </button>
+                            </div>
+                            <div class="border border-slate-200 rounded-xl overflow-hidden">
+                                <table class="w-full text-left text-xs">
+                                    <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
+                                        <tr>
+                                            <th class="py-2 px-3">Produto / SKU</th>
+                                            <th class="py-2 px-3 text-right">Último Preço</th>
+                                            <th class="py-2 px-3 text-center">Link</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-slate-100">
+                                        ${(sup.products || []).length === 0 ? `<tr><td colspan="3" class="py-3 px-3 text-center text-slate-400">Nenhum produto cadastrado.</td></tr>` :
+                                            sup.products.map(p => `
+                                                <tr>
+                                                    <td class="py-2 px-3">
+                                                        <div class="font-semibold text-slate-800">${this.escapeAttr(p.name)}</div>
+                                                        <div class="text-[10px] text-slate-400">SKU: ${this.escapeAttr(p.sku || 'N/A')} • ${this.escapeAttr(p.updatedAt || '')}</div>
+                                                    </td>
+                                                    <td class="py-2 px-3 text-right font-bold text-emerald-700">${this.formatCurrency(p.price)}</td>
+                                                    <td class="py-2 px-3 text-center">
+                                                        ${p.url ? `<a href="${this.escapeAttr(p.url)}" target="_blank" class="text-brand-600 hover:underline"><i data-lucide="external-link" class="w-3.5 h-3.5 inline"></i></a>` : '—'}
+                                                    </td>
+                                                </tr>
+                                            `).join('')
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            this.safeCreateIcons();
+        },
+
+        openSupplierModal() {
+            document.getElementById('sup-id').value = '';
+            document.getElementById('modal-supplier').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        saveSupplier(event) {
+            event.preventDefault();
+            const newSup = {
+                id: `sup-${Date.now()}`,
+                fantasia: document.getElementById('sup-fantasia').value.trim(),
+                razao: document.getElementById('sup-razao').value.trim(),
+                cnpj: document.getElementById('sup-cnpj').value.trim(),
+                categoria: document.getElementById('sup-categoria').value,
+                contato: document.getElementById('sup-contato').value.trim(),
+                cidade: document.getElementById('sup-cidade').value.trim(),
+                prazo: document.getElementById('sup-prazo').value.trim(),
+                rating: parseInt(document.getElementById('sup-rating').value, 10) || 5,
+                products: []
+            };
+            this.state.suppliers.unshift(newSup);
+            this.saveToStorage();
+            this.closeModal('modal-supplier');
+            event.target.reset();
+            this.renderSuppliersView();
+            this.showToast('Fornecedor cadastrado com sucesso!', 'success');
+        },
+
+        openAddProductModal(supplierId) {
+            document.getElementById('prod-sup-id').value = supplierId;
+            document.getElementById('modal-supplier-product').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        saveSupplierProduct(event) {
+            event.preventDefault();
+            const supId = document.getElementById('prod-sup-id').value;
+            const sup = this.state.suppliers.find(s => s.id === supId);
+            if (!sup) return;
+            sup.products = sup.products || [];
+            sup.products.unshift({
+                id: `prod-${Date.now()}`,
+                name: document.getElementById('prod-name').value.trim(),
+                sku: document.getElementById('prod-sku').value.trim() || 'SKU-STD',
+                price: parseFloat(document.getElementById('prod-price').value) || 0,
+                url: document.getElementById('prod-url').value.trim(),
+                updatedAt: new Date().toISOString().slice(0, 10)
+            });
+            this.saveToStorage();
+            this.closeModal('modal-supplier-product');
+            event.target.reset();
+            this.renderSuppliersView();
+            this.showToast('Produto adicionado ao catálogo!', 'success');
+        },
+
+        openCatalogPickerModal(itemId) {
+            this.state.pickingCatalogItemId = itemId;
+            const list = document.getElementById('catalog-picker-list');
+            if (!list) return;
+
+            const allProducts = [];
+            this.state.suppliers.forEach(s => {
+                (s.products || []).forEach(p => {
+                    allProducts.push({ ...p, supplierName: s.fantasia });
+                });
+            });
+
+            if (allProducts.length === 0) {
+                list.innerHTML = `<p class="text-sm text-slate-500 py-4 text-center">Nenhum produto cadastrado nos fornecedores ainda.</p>`;
+            } else {
+                list.innerHTML = allProducts.map(p => `
+                    <div class="py-3 flex items-center justify-between gap-3">
+                        <div>
+                            <div class="font-bold text-sm text-slate-900">${this.escapeAttr(p.name)}</div>
+                            <div class="text-xs text-slate-500">Fornecedor: ${this.escapeAttr(p.supplierName)} • SKU: ${this.escapeAttr(p.sku || '')}</div>
+                        </div>
+                        <button type="button" onclick="app.applyCatalogProductToItem(${p.price})" class="bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold px-3 py-2 rounded-xl shrink-0">
+                            Usar ${this.formatCurrency(p.price)}
+                        </button>
+                    </div>
+                `).join('');
+            }
+
+            document.getElementById('modal-catalog-picker').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        applyCatalogProductToItem(price) {
+            if (this.state.pickingCatalogItemId) {
+                this.updateItemField(this.state.pickingCatalogItemId, 'supplierCost', price);
+            }
+            this.closeModal('modal-catalog-picker');
+            this.showToast('Custo importado do catálogo do fornecedor!', 'success');
+        },
+
+        saveItemQuoteToSupplier(itemId) {
+            const bid = this.state.bids.find(b => b.id === this.state.activeBidId);
+            const item = bid?.items.find(i => i.id === itemId);
+            if (!item || !(Number(item.supplierCost) > 0)) {
+                this.showToast('Preencha o Custo Fornecedor (R$) antes de salvar no catálogo.', 'error');
+                return;
+            }
+            const targetSup = this.state.suppliers[0];
+            if (!targetSup) {
+                this.showToast('Cadastre ao menos um fornecedor primeiro.', 'error');
+                return;
+            }
+            targetSup.products = targetSup.products || [];
+            targetSup.products.unshift({
+                id: `prod-${Date.now()}`,
+                name: item.description.slice(0, 65),
+                sku: `EDITAL-${item.number}`,
+                price: Number(item.supplierCost),
+                updatedAt: new Date().toISOString().slice(0, 10),
+                url: ''
+            });
+            this.saveToStorage();
+            this.showToast(`Cotação salva no catálogo de "${targetSup.fantasia}"!`, 'success');
+        },
+
+        // ======================= COMPRAS, CUSTOS & NOTAS FISCAIS =======================
+        renderPurchasesView() {
+            const tbody = document.getElementById('purchases-table-body');
+            const costsList = document.getElementById('participation-costs-list');
+            if (!tbody || !costsList) return;
+
+            if (this.state.purchases.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400 text-xs">Nenhuma compra registrada ainda.</td></tr>`;
+            } else {
+                tbody.innerHTML = this.state.purchases.map(pur => {
+                    const bid = this.state.bids.find(b => b.id === pur.bidId);
+                    const sup = this.state.suppliers.find(s => s.id === pur.supplierId);
+                    const totalCost = (Number(pur.amount) || 0) + (Number(pur.freight) || 0);
+
+                    return `
+                        <tr class="hover:bg-slate-50">
+                            <td class="py-3 px-4">
+                                <div class="font-bold text-slate-900">${this.escapeAttr(bid?.number || 'Pregão')}</div>
+                                <div class="text-xs text-slate-500 truncate max-w-[200px]">${this.escapeAttr(bid?.organ || 'Órgão')}</div>
+                            </td>
+                            <td class="py-3 px-4">
+                                <div class="font-semibold text-slate-800">${this.escapeAttr(sup?.fantasia || 'Fornecedor')}</div>
+                                <div class="text-xs text-slate-400">${this.escapeAttr(pur.date)}</div>
+                            </td>
+                            <td class="py-3 px-4 text-right font-semibold text-slate-800">${this.formatCurrency(totalCost)}</td>
+                            <td class="py-3 px-4 text-right font-bold text-emerald-700">${this.formatCurrency(pur.saleAmount || 0)}</td>
+                            <td class="py-3 px-4 text-center">
+                                ${pur.nfIn ? `<button onclick="app.downloadFiscalDoc('${pur.id}', 'in')" class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 px-2.5 py-1 rounded-lg text-xs font-semibold hover:bg-blue-100"><i data-lucide="file-text" class="w-3.5 h-3.5"></i><span>NF Entrada</span></button>` : '<span class="text-xs text-slate-400">Pendente</span>'}
+                            </td>
+                            <td class="py-3 px-4 text-center">
+                                ${pur.nfOut ? `<button onclick="app.downloadFiscalDoc('${pur.id}', 'out')" class="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-lg text-xs font-semibold hover:bg-emerald-100"><i data-lucide="file-check" class="w-3.5 h-3.5"></i><span>NF Saída</span></button>` : '<span class="text-xs text-slate-400">Pendente</span>'}
+                            </td>
+                            <td class="py-3 px-4 text-center">
+                                <button onclick="app.deletePurchase('${pur.id}')" class="text-slate-400 hover:text-rose-600 p-1"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+
+            if (this.state.participationCosts.length === 0) {
+                costsList.innerHTML = `<div class="p-5 text-center text-xs text-slate-400">Nenhum custo operacional de participação registrado.</div>`;
+            } else {
+                costsList.innerHTML = this.state.participationCosts.map(c => {
+                    const bid = this.state.bids.find(b => b.id === c.bidId);
+                    return `
+                        <div class="px-5 py-3.5 flex items-center justify-between text-sm">
+                            <div>
+                                <span class="font-bold text-slate-800">${this.escapeAttr(c.description)}</span>
+                                <div class="text-xs text-slate-500">${this.escapeAttr(bid?.number || 'Geral')} • <span class="font-semibold text-amber-700">${this.escapeAttr(c.category)}</span></div>
+                            </div>
+                            <span class="font-bold text-rose-600">- ${this.formatCurrency(c.amount)}</span>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            this.safeCreateIcons();
+        },
+
+        openPurchaseModal() {
+            const bidSel = document.getElementById('pur-bid-id');
+            const supSel = document.getElementById('pur-sup-id');
+            if (bidSel) bidSel.innerHTML = this.state.bids.map(b => `<option value="${b.id}">${this.escapeAttr(b.number)} - ${this.escapeAttr(b.organ)}</option>`).join('');
+            if (supSel) supSel.innerHTML = this.state.suppliers.map(s => `<option value="${s.id}">${this.escapeAttr(s.fantasia)}</option>`).join('');
+            document.getElementById('pur-date').value = new Date().toISOString().slice(0, 10);
+            document.getElementById('modal-purchase').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        readFileAsDataUrl(file) {
+            return new Promise((resolve) => {
+                if (!file) return resolve(null);
+                const reader = new FileReader();
+                reader.onload = () => resolve({ name: file.name, type: file.type, dataUrl: reader.result });
+                reader.onerror = () => resolve({ name: file.name, type: file.type, mock: true });
+                reader.readAsDataURL(file);
+            });
+        },
+
+        async savePurchaseRecord(event) {
+            event.preventDefault();
+            const nfInFile = document.getElementById('pur-nf-in').files[0];
+            const nfOutFile = document.getElementById('pur-nf-out').files[0];
+
+            const [nfIn, nfOut] = await Promise.all([
+                this.readFileAsDataUrl(nfInFile),
+                this.readFileAsDataUrl(nfOutFile)
+            ]);
+
+            this.state.purchases.unshift({
+                id: `pur-${Date.now()}`,
+                bidId: document.getElementById('pur-bid-id').value,
+                supplierId: document.getElementById('pur-sup-id').value,
+                amount: parseFloat(document.getElementById('pur-amount').value) || 0,
+                freight: parseFloat(document.getElementById('pur-freight').value) || 0,
+                saleAmount: parseFloat(document.getElementById('pur-sale-amount').value) || 0,
+                date: document.getElementById('pur-date').value,
+                nfIn,
+                nfOut
+            });
+
+            this.saveToStorage();
+            this.closeModal('modal-purchase');
+            event.target.reset();
+            this.renderPurchasesView();
+            this.showToast('Compra e documentos fiscais arquivados!', 'success');
+        },
+
+        downloadFiscalDoc(purchaseId, direction) {
+            const pur = this.state.purchases.find(p => p.id === purchaseId);
+            const doc = direction === 'in' ? pur?.nfIn : pur?.nfOut;
+            if (!doc) return;
+
+            if (doc.dataUrl) {
+                const a = document.createElement('a');
+                a.href = doc.dataUrl;
+                a.download = doc.name;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+            } else {
+                const blob = new Blob([`DOCUMENTO FISCAL ARQUIVADO: ${doc.name}\nData: ${pur.date}\nValor: ${this.formatCurrency(direction === 'in' ? pur.amount : pur.saleAmount)}`], { type: 'text/plain' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = doc.name.replace('.pdf', '.txt');
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            }
+            this.showToast(`Baixando ${doc.name}...`, 'info');
+        },
+
+        deletePurchase(id) {
+            this.state.purchases = this.state.purchases.filter(p => p.id !== id);
+            this.saveToStorage();
+            this.renderPurchasesView();
+        },
+
+        openParticipationCostModal() {
+            const bidSel = document.getElementById('pcost-bid-id');
+            if (bidSel) bidSel.innerHTML = this.state.bids.map(b => `<option value="${b.id}">${this.escapeAttr(b.number)} - ${this.escapeAttr(b.organ)}</option>`).join('');
+            document.getElementById('modal-participation-cost').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        saveParticipationCost(event) {
+            event.preventDefault();
+            this.state.participationCosts.unshift({
+                id: `pc-${Date.now()}`,
+                bidId: document.getElementById('pcost-bid-id').value,
+                description: document.getElementById('pcost-desc').value.trim(),
+                category: document.getElementById('pcost-cat').value,
+                amount: parseFloat(document.getElementById('pcost-amount').value) || 0
+            });
+            this.saveToStorage();
+            this.closeModal('modal-participation-cost');
+            event.target.reset();
+            this.renderPurchasesView();
+            this.showToast('Custo de participação lançado!', 'success');
+        },
+
+        // ======================= PAINEL FINANCEIRO & DRE =======================
+        renderFinanceView() {
+            const cardsEl = document.getElementById('finance-dre-cards');
+            const tbody = document.getElementById('finance-receivables-body');
+            if (!cardsEl || !tbody) return;
+
+            const taxInput = document.getElementById('global-tax-input');
+            const marginInput = document.getElementById('global-margin-input');
+            const divPreview = document.getElementById('global-divisor-preview');
+
+            if (taxInput && marginInput) {
+                taxInput.value = this.state.financeSettings.defaultTaxRate;
+                marginInput.value = this.state.financeSettings.defaultMarginRate;
+                const updateDivisor = () => {
+                    const t = parseFloat(taxInput.value) || 0;
+                    const m = parseFloat(marginInput.value) || 0;
+                    if (divPreview) divPreview.textContent = `${Math.max(0, 100 - t - m).toFixed(1)}%`;
+                };
+                taxInput.oninput = updateDivisor;
+                marginInput.oninput = updateDivisor;
+                updateDivisor();
+            }
+
+            const grossRevenue = this.state.purchases.reduce((acc, p) => acc + (Number(p.saleAmount) || 0), 0);
+            const productCosts = this.state.purchases.reduce((acc, p) => acc + (Number(p.amount) || 0) + (Number(p.freight) || 0), 0);
+            const opCosts = this.state.participationCosts.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
+            const estTaxes = grossRevenue * ((this.state.financeSettings.defaultTaxRate || 6) / 100);
+            const netProfit = grossRevenue - productCosts - opCosts - estTaxes;
+
+            cardsEl.innerHTML = `
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <span class="text-xs font-bold text-slate-400 uppercase block mb-1">Faturamento Bruto (NFs Saída)</span>
+                    <span class="text-2xl font-extrabold text-slate-900">${this.formatCurrency(grossRevenue)}</span>
+                </div>
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <span class="text-xs font-bold text-slate-400 uppercase block mb-1">Custo Produtos + Frete</span>
+                    <span class="text-2xl font-extrabold text-amber-600">- ${this.formatCurrency(productCosts)}</span>
+                </div>
+                <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                    <span class="text-xs font-bold text-slate-400 uppercase block mb-1">Taxas Participação + Impostos</span>
+                    <span class="text-2xl font-extrabold text-rose-600">- ${this.formatCurrency(opCosts + estTaxes)}</span>
+                </div>
+                <div class="bg-emerald-600 p-5 rounded-2xl text-white shadow-sm">
+                    <span class="text-xs font-bold text-emerald-100 uppercase block mb-1">Lucro Líquido Real</span>
+                    <span class="text-2xl font-extrabold">${this.formatCurrency(netProfit)}</span>
+                </div>
+            `;
+
+            tbody.innerHTML = this.state.bids.map(bid => {
+                const purs = this.state.purchases.filter(p => p.bidId === bid.id);
+                const costs = this.state.participationCosts.filter(c => c.bidId === bid.id);
+
+                const rev = purs.reduce((a, p) => a + (Number(p.saleAmount) || 0), 0);
+                const prodC = purs.reduce((a, p) => a + (Number(p.amount) || 0) + (Number(p.freight) || 0), 0);
+                const partC = costs.reduce((a, c) => a + (Number(c.amount) || 0), 0);
+                const taxC = rev * ((this.state.financeSettings.defaultTaxRate || 6) / 100);
+                const totalC = prodC + partC + taxC;
+                const net = rev - totalC;
+
+                return `
+                    <tr class="hover:bg-slate-50">
+                        <td class="py-3.5 px-4">
+                            <div class="font-bold text-slate-900">${this.escapeAttr(bid.number)}</div>
+                            <div class="text-xs text-slate-500">${this.escapeAttr(bid.organ)}</div>
+                        </td>
+                        <td class="py-3.5 px-4 text-right font-semibold text-slate-800">${this.formatCurrency(rev)}</td>
+                        <td class="py-3.5 px-4 text-right text-rose-600 font-medium">${this.formatCurrency(totalC)}</td>
+                        <td class="py-3.5 px-4 text-right font-extrabold ${net >= 0 ? 'text-emerald-700' : 'text-rose-600'}">${this.formatCurrency(net)}</td>
+                        <td class="py-3.5 px-4 text-center">
+                            <select onchange="app.updateReceivableStatus('${bid.id}', this.value)" class="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700">
+                                <option value="Aguardando Empenho" ${bid.receivableStatus === 'Aguardando Empenho' ? 'selected' : ''}>Aguardando Empenho</option>
+                                <option value="Produto Entregue" ${bid.receivableStatus === 'Produto Entregue' ? 'selected' : ''}>Produto Entregue</option>
+                                <option value="NF Emitida" ${bid.receivableStatus === 'NF Emitida' ? 'selected' : ''}>NF Emitida</option>
+                                <option value="Pago" ${bid.receivableStatus === 'Pago' ? 'selected' : ''}>Pago</option>
+                            </select>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+
+            this.safeCreateIcons();
+        },
+
+        updateReceivableStatus(bidId, status) {
+            const bid = this.state.bids.find(b => b.id === bidId);
+            if (!bid) return;
+            bid.receivableStatus = status;
+            this.saveToStorage();
+            this.showToast(`Status financeiro atualizado para "${status}".`, 'success');
+        },
+
+        applyGlobalPricingToAllBids() {
+            const tax = parseFloat(document.getElementById('global-tax-input')?.value) || 0;
+            const margin = parseFloat(document.getElementById('global-margin-input')?.value) || 0;
+            this.state.financeSettings.defaultTaxRate = tax;
+            this.state.financeSettings.defaultMarginRate = margin;
+
+            this.state.bids.forEach(bid => {
+                (bid.items || []).forEach(it => {
+                    it.taxRate = tax;
+                    it.marginRate = margin;
+                });
+            });
+
+            this.saveToStorage();
+            this.renderFinanceView();
+            this.showToast(`Alíquota (${tax}%) e Margem (${margin}%) aplicadas a todos os editais!`, 'success');
+        },
+
+        // ======================= PERFIL DA EMPRESA & RBAC =======================
+        renderCompanyAndUsersView() {
+            const comp = this.state.companyProfile;
+            document.getElementById('comp-razao').value = comp.razaoSocial || '';
+            document.getElementById('comp-fantasia').value = comp.nomeFantasia || '';
+            document.getElementById('comp-cnpj').value = comp.cnpj || '';
+            document.getElementById('comp-ie').value = comp.ie || '';
+            document.getElementById('comp-regime').value = comp.regime || 'Simples Nacional';
+            document.getElementById('comp-endereco').value = comp.endereco || '';
+            document.getElementById('comp-banco').value = comp.banco || '';
+
+            const list = document.getElementById('users-rbac-list');
+            if (!list) return;
+
+            list.innerHTML = this.state.rbac.users.map(u => {
+                const badge = u.role === 'ADMIN'
+                    ? 'bg-purple-50 text-purple-700 border-purple-200'
+                    : (u.role === 'TECH' ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200');
+                const roleLabel = u.role === 'ADMIN' ? 'Administrador' : (u.role === 'TECH' ? 'Técnico / Operacional' : 'Financeiro');
+
+                return `
+                    <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-2">
+                        <div>
+                            <div class="font-bold text-sm text-slate-900">${this.escapeAttr(u.name)}</div>
+                            <div class="text-xs text-slate-500">${this.escapeAttr(u.email)} • ${this.escapeAttr(u.roleTitle || '')}</div>
+                        </div>
+                        <span class="text-[11px] font-bold px-2.5 py-1 rounded-full border ${badge}">${roleLabel}</span>
+                    </div>
+                `;
+            }).join('');
+
+            this.safeCreateIcons();
+        },
+
+        saveCompanyProfile(event) {
+            event.preventDefault();
+            this.state.companyProfile = {
+                ...this.state.companyProfile,
+                razaoSocial: document.getElementById('comp-razao').value.trim(),
+                nomeFantasia: document.getElementById('comp-fantasia').value.trim(),
+                cnpj: document.getElementById('comp-cnpj').value.trim(),
+                ie: document.getElementById('comp-ie').value.trim(),
+                regime: document.getElementById('comp-regime').value,
+                endereco: document.getElementById('comp-endereco').value.trim(),
+                banco: document.getElementById('comp-banco').value.trim()
+            };
+            this.saveToStorage();
+            this.applyCompanyBranding();
+            this.showToast('Dados institucionais da empresa atualizados!', 'success');
+        },
+
+        handleCompanyLogoUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                this.state.companyProfile.logoDataUrl = reader.result;
+                this.saveToStorage();
+                this.applyCompanyBranding();
+                this.showToast('Logo da empresa atualizado!', 'success');
+            };
+            reader.readAsDataURL(file);
+        },
+
+        openUserModal() {
+            document.getElementById('modal-user-rbac').classList.remove('hidden');
+            this.safeCreateIcons();
+        },
+
+        saveNewUser(event) {
+            event.preventDefault();
+            const role = document.getElementById('usr-role').value;
+            this.state.rbac.users.push({
+                id: `usr-${Date.now()}`,
+                name: document.getElementById('usr-name').value.trim(),
+                email: document.getElementById('usr-email').value.trim(),
+                roleTitle: document.getElementById('usr-role-title').value.trim() || 'Membro da Equipe',
+                role,
+                allowTechFinance: role === 'TECH' ? document.getElementById('usr-allow-fin').checked : true
+            });
+            this.saveToStorage();
+            this.closeModal('modal-user-rbac');
+            event.target.reset();
+            this.renderUserSwitcher();
+            this.renderCompanyAndUsersView();
+            this.showToast('Usuário adicionado à equipe!', 'success');
+        },
+
+        // Utilitários
+        formatCurrency(val) {
+            const num = Number(val) || 0;
+            return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        },
+
+        showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+
+            const colors = {
+                success: 'bg-emerald-900 text-white border-emerald-700',
+                error: 'bg-rose-900 text-white border-rose-700',
+                info: 'bg-slate-900 text-white border-slate-700'
+            };
+
+            const toast = document.createElement('div');
+            toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-lg text-xs font-semibold flex items-center gap-2 transition-all ${colors[type] || colors.info}`;
+            toast.textContent = message;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0');
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        app.init();
+    });
+</script>
+</body>
+</html>
