@@ -17,7 +17,9 @@ import {
   WhatsappApprovalModal,
   type LegalDocType,
 } from "./components/Modals";
-import { PurchasesView } from "./components/PurchasesView";
+import { NfeBillingView } from "./components/NfeBillingView";
+import { PurchasesView, type SupplierAutoRegisterInfo } from "./components/PurchasesView";
+import { PinModal } from "./components/PinModal";
 import { RadarView } from "./components/RadarView";
 import { Sidebar, TopHeader } from "./components/Sidebar";
 import { SuppliersView } from "./components/SuppliersView";
@@ -42,12 +44,15 @@ import type {
   AuditLog,
   CompanyProfile,
   ComplianceDoc,
+  DigitalCertificateInfo,
   FinancialRecord,
   GlobalParams,
   HomologatedAta,
+  IssuedNfe,
   PortalFee,
   RadarOpportunity,
   RbacUser,
+  ReceitaCnpjData,
   Supplier,
   TabId,
   Tender,
@@ -67,10 +72,10 @@ function readStorage<T>(key: string, fallback: T): T {
 
 export default function App() {
   // Auth session state (token held strictly in React memory)
-  const [authInitialized, setAuthInitialized] = useState(false);
   const [authStatusLoading, setAuthStatusLoading] = useState(true);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<RbacUser | null>(null);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
 
   const [activeRole, setActiveRole] = useState<ActiveRole>("admin");
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
@@ -82,22 +87,15 @@ export default function App() {
     setTimeout(() => setToast(null), 4500);
   };
 
-  // Check if initial admin setup is already completed on server
+  // Verify server readiness on mount
   useEffect(() => {
     let active = true;
     fetch("/api/auth/status")
-      .then((r) => r.json())
-      .then((data: { initialized?: boolean }) => {
-        if (active) {
-          setAuthInitialized(Boolean(data.initialized));
-          setAuthStatusLoading(false);
-        }
+      .then(() => {
+        if (active) setAuthStatusLoading(false);
       })
       .catch(() => {
-        if (active) {
-          setAuthInitialized(false);
-          setAuthStatusLoading(false);
-        }
+        if (active) setAuthStatusLoading(false);
       });
     return () => {
       active = false;
@@ -116,7 +114,7 @@ export default function App() {
     readStorage("lp_v2_docs", INITIAL_COMPLIANCE_DOCS)
   );
   const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
-    readStorage("lp_v2_suppliers", INITIAL_SUPPLIERS)
+    readStorage("lp_v3_suppliers", INITIAL_SUPPLIERS)
   );
   const [tenders, setTenders] = useState<Tender[]>(() =>
     readStorage("lp_v2_tenders", INITIAL_TENDERS)
@@ -124,6 +122,13 @@ export default function App() {
   const [financialRecords, setFinancialRecords] = useState<FinancialRecord[]>(() =>
     readStorage("lp_v2_financial", INITIAL_FINANCIAL_RECORDS)
   );
+  const [issuedNfes, setIssuedNfes] = useState<IssuedNfe[]>(() =>
+    readStorage("lp_v3_issued_nfes", [])
+  );
+  const [monthlyBillingGoal, setMonthlyBillingGoal] = useState<number>(() =>
+    readStorage("lp_v3_billing_goal", 50000)
+  );
+  const [certificate, setCertificate] = useState<DigitalCertificateInfo | null>(null);
   const [homologatedAtas] = useState<HomologatedAta[]>(() =>
     readStorage("lp_v2_atas", INITIAL_HOMOLOGATED_ATAS)
   );
@@ -144,7 +149,7 @@ export default function App() {
     try { localStorage.setItem("lp_v2_docs", JSON.stringify(complianceDocs)); } catch {}
   }, [complianceDocs]);
   useEffect(() => {
-    try { localStorage.setItem("lp_v2_suppliers", JSON.stringify(suppliers)); } catch {}
+    try { localStorage.setItem("lp_v3_suppliers", JSON.stringify(suppliers)); } catch {}
   }, [suppliers]);
   useEffect(() => {
     try { localStorage.setItem("lp_v2_tenders", JSON.stringify(tenders)); } catch {}
@@ -152,6 +157,12 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem("lp_v2_financial", JSON.stringify(financialRecords)); } catch {}
   }, [financialRecords]);
+  useEffect(() => {
+    try { localStorage.setItem("lp_v3_issued_nfes", JSON.stringify(issuedNfes)); } catch {}
+  }, [issuedNfes]);
+  useEffect(() => {
+    try { localStorage.setItem("lp_v3_billing_goal", JSON.stringify(monthlyBillingGoal)); } catch {}
+  }, [monthlyBillingGoal]);
   useEffect(() => {
     try { localStorage.setItem("lp_v2_atas", JSON.stringify(homologatedAtas)); } catch {}
   }, [homologatedAtas]);
@@ -162,19 +173,25 @@ export default function App() {
     try { localStorage.setItem("lp_v2_params", JSON.stringify(globalParams)); } catch {}
   }, [globalParams]);
 
-  // Load server-side users list when authenticated as admin/financeiro
+  // Load server-side users & digital certificate status when authenticated as admin/financeiro
   const refreshServerUsers = async (token: string, role: ActiveRole) => {
     if (role === "tecnico") {
       setUsers([]);
+      setCertificate(null);
       return;
     }
     try {
-      const res = await fetch("/api/auth/users", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { users?: RbacUser[] };
+      const [usersRes, certRes] = await Promise.all([
+        fetch("/api/auth/users", { headers: { Authorization: `Bearer ${token}` } }),
+        fetch("/api/certificate/status", { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
+      if (usersRes.ok) {
+        const data = (await usersRes.json()) as { users?: RbacUser[] };
         setUsers(Array.isArray(data.users) ? data.users : []);
+      }
+      if (certRes.ok) {
+        const certData = (await certRes.json()) as { certificate?: DigitalCertificateInfo | null };
+        setCertificate(certData.certificate ?? null);
       }
     } catch {
       // Ignore network hiccup
@@ -184,11 +201,10 @@ export default function App() {
   const handleAuthenticated = (token: string, user: RbacUser) => {
     setAuthToken(token);
     setAuthUser(user);
-    setAuthInitialized(true);
     setActiveRole(user.role);
     setActiveTab("dashboard");
     void refreshServerUsers(token, user.role);
-    showToast(`Bem-vindo(a), ${user.nome}!`);
+    showToast(`Acesso liberado: ${user.nome}`);
   };
 
   const handleLogout = async () => {
@@ -222,7 +238,12 @@ export default function App() {
 
   // RBAC Route Guard
   useEffect(() => {
-    const financialTabs: TabId[] = ["compras-nfs", "painel-financeiro", "perfil-usuarios"];
+    const financialTabs: TabId[] = [
+      "compras-nfs",
+      "faturamento-nfe",
+      "painel-financeiro",
+      "perfil-usuarios",
+    ];
     if (activeRole === "tecnico" && (financialTabs.includes(activeTab) || activeTab === "auditoria")) {
       setActiveTab("dashboard");
       showToast("Acesso redirecionado: módulo restrito pelo controle de permissões (RBAC).", "info");
@@ -798,10 +819,192 @@ export default function App() {
     showToast("Relatório de auditoria exportado em CSV!");
   };
 
+  const handleUpdateProfilePin = async (payload: {
+    targetRole: ActiveRole;
+    currentPin?: string;
+    newPin: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!authToken) return { ok: false, error: "Sessão expirada." };
+    try {
+      const res = await fetch("/api/auth/pin", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || "Não foi possível atualizar o PIN." };
+      }
+      logAudit("Segurança", `Atualizou o PIN de acesso do perfil ${payload.targetRole}.`);
+      showToast(`PIN do perfil ${payload.targetRole.toUpperCase()} atualizado com sucesso!`);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Erro de comunicação ao atualizar PIN." };
+    }
+  };
+
+  const handleLookupReceitaCnpj = async (cnpj: string): Promise<ReceitaCnpjData | null> => {
+    if (!authToken) return null;
+    const clean = cnpj.replace(/\D/g, "");
+    if (clean.length !== 14) {
+      showToast("Informe um CNPJ com 14 dígitos para consultar a Receita Federal.", "error");
+      return null;
+    }
+    try {
+      const res = await fetch(`/api/receita/cnpj/${clean}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as ReceitaCnpjData & { error?: string };
+      if (!res.ok) {
+        showToast(data.error || "Não foi possível consultar o CNPJ na Receita Federal.", "error");
+        return null;
+      }
+      showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
+      return data;
+    } catch {
+      showToast("Falha de conexão com o serviço da Receita Federal.", "error");
+      return null;
+    }
+  };
+
+  const handleAttachAndReadComplianceDoc = async (docId: string | null, file: File): Promise<void> => {
+    if (!authToken) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showToast("Arquivo muito grande. Selecione um documento de até 10 MB.", "error");
+      return;
+    }
+
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Falha ao ler arquivo."));
+      reader.readAsDataURL(file);
+    });
+
+    const targetDoc = docId ? complianceDocs.find((d) => d.id === docId) : undefined;
+    const mimeType = file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/png");
+
+    try {
+      const res = await fetch("/api/read-compliance-doc", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          fileBase64: dataUrl,
+          mimeType,
+          fileName: file.name,
+          docName: targetDoc?.nome,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        nome?: string;
+        orgaoEmissor?: string;
+        emissao?: string;
+        validade?: string;
+        codigoAutenticacao?: string;
+        observacao?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(data.error || "Não foi possível ler a validade do documento.");
+      }
+
+      if (docId) {
+        setComplianceDocs((prev) =>
+          prev.map((d) =>
+            d.id === docId
+              ? {
+                  ...d,
+                  emissao: data.emissao || d.emissao,
+                  validade: data.validade || d.validade,
+                  orgaoEmissor: data.orgaoEmissor || d.orgaoEmissor,
+                  arquivoNome: file.name,
+                  arquivoDataUrl: dataUrl,
+                  codigoAutenticacao: data.codigoAutenticacao || d.codigoAutenticacao,
+                  observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
+                }
+              : d
+          )
+        );
+        logAudit("Documentos", `Anexou ${file.name} em "${targetDoc?.nome}". Validade detectada: ${data.validade}.`);
+      } else {
+        const newDoc: ComplianceDoc = {
+          id: `doc-${Date.now()}`,
+          nome: data.nome || file.name,
+          orgaoEmissor: data.orgaoEmissor || "Órgão Emissor",
+          emissao: data.emissao || new Date().toISOString().slice(0, 10),
+          validade: data.validade || new Date().toISOString().slice(0, 10),
+          arquivoNome: file.name,
+          arquivoDataUrl: dataUrl,
+          codigoAutenticacao: data.codigoAutenticacao || "",
+          observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
+        };
+        setComplianceDocs((prev) => [newDoc, ...prev]);
+        logAudit("Documentos", `Adicionou documento "${newDoc.nome}" com validade ${newDoc.validade}.`);
+      }
+
+      showToast(`Documento lido! Validade identificada: ${data.validade}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Erro ao ler documento.", "error");
+    }
+  };
+
+  const handleInspectCertificate = async (
+    pfxBase64: string,
+    password: string,
+    fileName: string
+  ): Promise<boolean> => {
+    if (!authToken) return false;
+    try {
+      const res = await fetch("/api/certificate/inspect", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ pfxBase64, password, fileName }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        certificate?: DigitalCertificateInfo;
+        error?: string;
+      };
+      if (!res.ok || !data.certificate) {
+        showToast(data.error || "Erro ao validar certificado A1.", "error");
+        return false;
+      }
+      setCertificate(data.certificate);
+      logAudit(
+        "Certificado Digital",
+        `Validou certificado A1 de ${data.certificate.titular} (${data.certificate.cnpjTitular}).`
+      );
+      showToast(`Certificado Digital validado: ${data.certificate.titular}`);
+      return true;
+    } catch {
+      showToast("Erro de comunicação ao validar certificado.", "error");
+      return false;
+    }
+  };
+
+  const handleRemoveCertificate = async (): Promise<void> => {
+    if (!authToken) return;
+    await fetch("/api/certificate", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${authToken}` },
+    }).catch(() => {});
+    setCertificate(null);
+    showToast("Certificado Digital removido.", "info");
+  };
+
   const handleCreateServerUser = async (payload: {
     nome: string;
     email: string;
-    password: string;
     whatsapp: string;
     cargo: string;
     role: ActiveRole;
@@ -818,15 +1021,15 @@ export default function App() {
       });
       const data = (await res.json().catch(() => ({}))) as { user?: RbacUser; error?: string };
       if (!res.ok || !data.user) {
-        showToast(data.error || "Erro ao cadastrar usuário.", "error");
+        showToast(data.error || "Erro ao cadastrar membro.", "error");
         return false;
       }
       setUsers((prev) => [...prev, data.user!]);
-      logAudit("Usuários", `Adicionou usuário ${data.user.nome} (${data.user.role}).`);
-      showToast(`Usuário ${data.user.nome} cadastrado com sucesso!`);
+      logAudit("Equipe", `Adicionou membro ${data.user.nome} (${data.user.role}).`);
+      showToast(`Membro ${data.user.nome} adicionado com sucesso!`);
       return true;
     } catch {
-      showToast("Erro de comunicação ao cadastrar usuário.", "error");
+      showToast("Erro de comunicação ao cadastrar membro.", "error");
       return false;
     }
   };
@@ -840,22 +1043,21 @@ export default function App() {
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        showToast(data.error || "Erro ao remover usuário.", "error");
+        showToast(data.error || "Erro ao remover membro.", "error");
         return;
       }
       setUsers((prev) => prev.filter((u) => u.id !== userId));
-      logAudit("Usuários", `Removeu acesso do usuário ${userId}.`);
-      showToast("Usuário removido com sucesso.", "info");
+      logAudit("Equipe", `Removeu membro ${userId}.`);
+      showToast("Membro removido com sucesso.", "info");
     } catch {
-      showToast("Erro ao remover usuário.", "error");
+      showToast("Erro ao remover membro.", "error");
     }
   };
 
-  // Show Login / First-Run Setup screen if not authenticated
+  // Show PIN login screen if not authenticated
   if (!authToken || !authUser) {
     return (
       <AuthScreen
-        initialized={authInitialized}
         loadingStatus={authStatusLoading}
         onAuthenticated={handleAuthenticated}
       />
@@ -891,6 +1093,7 @@ export default function App() {
         onGoToPending={() => setActiveTab("painel-financeiro")}
         mobileMenuOpen={mobileMenuOpen}
         onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+        onOpenPinSettings={() => setPinModalOpen(true)}
         onLogout={() => void handleLogout()}
       />
 
@@ -1052,6 +1255,12 @@ export default function App() {
                 logAudit("Fornecedores", `Cadastrou fornecedor ${sup.nomeFantasia}.`);
                 showToast("Fornecedor cadastrado!");
               }}
+              onDeleteSupplier={(supId) => {
+                setSuppliers((prev) => prev.filter((s) => s.id !== supId));
+                logAudit("Fornecedores", `Removeu fornecedor ${supId}.`);
+                showToast("Fornecedor excluído.", "info");
+              }}
+              onLookupCnpj={handleLookupReceitaCnpj}
               onAddProduct={(supId, nome, preco) => {
                 setSuppliers((prev) =>
                   prev.map((s) =>
@@ -1106,6 +1315,11 @@ export default function App() {
                   prev.map((d) => (d.id === docId ? { ...d, validade } : d))
                 )
               }
+              onAttachAndReadDoc={handleAttachAndReadComplianceDoc}
+              onDeleteDoc={(docId) => {
+                setComplianceDocs((prev) => prev.filter((d) => d.id !== docId));
+                showToast("Documento removido.", "info");
+              }}
             />
           )}
 
@@ -1116,13 +1330,76 @@ export default function App() {
               tenders={tenders}
               financialRecords={financialRecords}
               defaultImposto={globalParams.defaultImposto}
-              onAddFinancialRecord={(record) => {
+              onLookupCnpj={handleLookupReceitaCnpj}
+              onAddFinancialRecord={(record, supplierInfo?: SupplierAutoRegisterInfo) => {
                 setFinancialRecords((prev) => [record, ...prev]);
+
+                // Auto-register supplier if not yet in suppliers list
+                let autoCreated = false;
+                if (supplierInfo?.nome?.trim()) {
+                  const normCnpj = (supplierInfo.cnpj || "").replace(/\D/g, "");
+                  const normName = supplierInfo.nome.trim().toLowerCase();
+
+                  setSuppliers((prev) => {
+                    const existingIdx = prev.findIndex((s) => {
+                      const sCnpj = (s.cnpj || "").replace(/\D/g, "");
+                      if (normCnpj && sCnpj && sCnpj === normCnpj) return true;
+                      return (
+                        s.nomeFantasia.trim().toLowerCase() === normName ||
+                        s.razaoSocial.trim().toLowerCase() === normName
+                      );
+                    });
+
+                    const newProd =
+                      record.itensCobertos && record.valorCompra > 0
+                        ? {
+                            id: `p-${Date.now()}`,
+                            nome: `${record.itensCobertos.slice(0, 70)} (NF #${record.numeroNfCompra})`,
+                            preco: record.valorCompra,
+                            dataCotacao: record.dataRegistro,
+                          }
+                        : null;
+
+                    if (existingIdx >= 0) {
+                      return prev.map((s, idx) =>
+                        idx === existingIdx
+                          ? {
+                              ...s,
+                              cnpj: s.cnpj || supplierInfo.cnpj || "",
+                              cidadeUf: s.cidadeUf || supplierInfo.cidadeUf || "",
+                              produtos: newProd ? [newProd, ...s.produtos] : s.produtos,
+                            }
+                          : s
+                      );
+                    }
+
+                    autoCreated = true;
+                    const created: Supplier = {
+                      id: `sup-${Date.now()}`,
+                      razaoSocial: supplierInfo.nome.trim(),
+                      nomeFantasia: supplierInfo.nome.trim(),
+                      cnpj: supplierInfo.cnpj || "",
+                      categoria: supplierInfo.categoria || "Geral / Suprimentos",
+                      whatsapp: supplierInfo.telefone || "",
+                      cidadeUf: supplierInfo.cidadeUf || "Brasil",
+                      prazoEntrega: "Conforme NF",
+                      avaliacao: 5,
+                      produtos: newProd ? [newProd] : [],
+                      ocorrencias: [],
+                    };
+                    return [created, ...prev];
+                  });
+                }
+
                 logAudit(
                   record.numeroPregao,
                   `Registrou NF Compra #${record.numeroNfCompra} (${record.fornecedor}) e NF Venda #${record.numeroNfVenda}.`
                 );
-                showToast("Notas Fiscais de Entrada/Saída e custos registrados no cofre!");
+                showToast(
+                  autoCreated
+                    ? `NF salva e fornecedor "${record.fornecedor}" cadastrado automaticamente!`
+                    : "Notas Fiscais de Entrada/Saída e custos registrados!"
+                );
               }}
               onUpdateRecordStatus={(recordId, status) =>
                 setFinancialRecords((prev) =>
@@ -1134,12 +1411,75 @@ export default function App() {
             />
           )}
 
+          {activeTab === "faturamento-nfe" && activeRole !== "tecnico" && (
+            <NfeBillingView
+              company={company}
+              tenders={tenders}
+              certificate={certificate}
+              issuedNfes={issuedNfes}
+              onInspectCertificate={handleInspectCertificate}
+              onRemoveCertificate={handleRemoveCertificate}
+              onLookupCnpj={handleLookupReceitaCnpj}
+              onIssueNfe={(nfe) => {
+                setIssuedNfes((prev) => [nfe, ...prev]);
+                const finRec: FinancialRecord = {
+                  id: `fin-nfe-${Date.now()}`,
+                  licitacaoId: nfe.licitacaoId,
+                  numeroPregao: nfe.numeroPregao || `NF-e ${nfe.numero}`,
+                  orgao: nfe.destinatarioNome,
+                  fornecedor: company.nomeFantasia,
+                  itensCobertos: nfe.itens.map((i) => `${i.qtd}x ${i.descricao}`).join(", "),
+                  garantiaMeses: 12,
+                  numeroNfCompra: "-",
+                  nfCompraNome: "Emissão Própria",
+                  numeroNfVenda: nfe.numero,
+                  nfVendaNome: `NFe_${nfe.numero}_Serie${nfe.serie}.xml`,
+                  numeroEmpenho: nfe.numeroEmpenho,
+                  valorVenda: nfe.valorTotal,
+                  valorCompra: 0,
+                  freteTotal: nfe.valorFrete,
+                  custoParticipacao: 0,
+                  impostosValor: nfe.valorImpostosEstimados,
+                  statusRecebimento: "NF Emitida",
+                  dataRegistro: nfe.dataEmissao.slice(0, 10),
+                };
+                setFinancialRecords((prev) => [finRec, ...prev]);
+                logAudit(
+                  nfe.numeroPregao || `NF-e ${nfe.numero}`,
+                  `Emitiu NF-e #${nfe.numero} (${nfe.destinatarioNome}) no valor de ${formatCurrency(
+                    nfe.valorTotal
+                  )}.`
+                );
+                showToast(`NF-e #${nfe.numero} emitida e lançada no Faturamento!`);
+              }}
+              onCancelNfe={(nfeId) => {
+                setIssuedNfes((prev) =>
+                  prev.map((n) => (n.id === nfeId ? { ...n, status: "Cancelada" } : n))
+                );
+                logAudit("NF-e", `Cancelou NF-e ${nfeId}.`);
+                showToast("NF-e marcada como Cancelada.", "info");
+              }}
+              onAddCorrectionLetter={(nfeId, texto) => {
+                setIssuedNfes((prev) =>
+                  prev.map((n) => (n.id === nfeId ? { ...n, cartaCorrecao: texto } : n))
+                );
+                logAudit("NF-e", `Registrou CC-e na NF-e ${nfeId}.`);
+                showToast("Carta de Correção (CC-e) registrada!");
+              }}
+            />
+          )}
+
           {activeTab === "painel-financeiro" && activeRole !== "tecnico" && (
             <FinanceView
               pendingApprovals={pendingApprovals}
               portalFees={portalFees}
               globalParams={globalParams}
               financialRecords={financialRecords}
+              issuedNfes={issuedNfes}
+              certificate={certificate}
+              monthlyBillingGoal={monthlyBillingGoal}
+              onUpdateBillingGoal={setMonthlyBillingGoal}
+              onGoToNfeBilling={() => setActiveTab("faturamento-nfe")}
               onBatchApprove={handleBatchApproveTenders}
               onOpenQuotation={(id) => {
                 setSelectedTenderId(id);
@@ -1161,6 +1501,7 @@ export default function App() {
               users={users}
               currentAuthUser={authUser}
               onUpdateCompany={(patch) => setCompany((prev) => ({ ...prev, ...patch }))}
+              onUpdatePin={handleUpdateProfilePin}
               onCreateUser={handleCreateServerUser}
               onDeleteUser={handleDeleteServerUser}
             />
@@ -1272,6 +1613,12 @@ export default function App() {
           updateTenderItem(tenderId, itemId, "marcaModelo", marcaModelo)
         }
         onClose={() => setProposalModal({ open: false, validadeDias: 60 })}
+      />
+      <PinModal
+        open={pinModalOpen}
+        currentUserRole={authUser.role}
+        onUpdatePin={handleUpdateProfilePin}
+        onClose={() => setPinModalOpen(false)}
       />
     </div>
   );

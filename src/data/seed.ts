@@ -72,58 +72,7 @@ export const INITIAL_COMPLIANCE_DOCS: ComplianceDoc[] = [
   { id: "doc-6", nome: "Contrato Social Consolidado & Cartão CNPJ", emissao: "2025-02-10", validade: "2030-12-31", orgaoEmissor: "Junta Comercial" },
 ];
 
-export const INITIAL_SUPPLIERS: Supplier[] = [
-  {
-    id: "sup1",
-    razaoSocial: "Kalunga Comércio e Indústria Gráfica S.A.",
-    nomeFantasia: "Kalunga Atacado B2B",
-    cnpj: "43.283.811/0001-50",
-    categoria: "Material de Escritório",
-    whatsapp: "5511988881111",
-    cidadeUf: "São Paulo/SP",
-    prazoEntrega: "3 dias úteis",
-    avaliacao: 5,
-    produtos: [
-      { id: "p1", nome: "Papel Sulfite A4 75g Caixa c/ 10 Resmas (5000 fls)", sku: "PAP-A4-CX10", preco: 248.9, dataCotacao: "2026-11-20", link: "https://lista.mercadolivre.com.br/caixa-papel-sulfite-a4-10-resmas" },
-      { id: "p2", nome: "Caneta Esferográfica Azul Caixa c/ 50 Unidades", sku: "CAN-AZ-50", preco: 36.5, dataCotacao: "2026-11-22", link: "https://lista.mercadolivre.com.br/caixa-caneta-esferografica-azul-50" },
-    ],
-    ocorrencias: [],
-  },
-  {
-    id: "sup2",
-    razaoSocial: "Distribuidora Bahia Clean Produtos de Higiene Ltda",
-    nomeFantasia: "Bahia Clean Atacado",
-    cnpj: "29.441.220/0001-12",
-    categoria: "Material de Limpeza",
-    whatsapp: "5575991234567",
-    cidadeUf: "Feira de Santana/BA",
-    prazoEntrega: "1 dia útil",
-    avaliacao: 5,
-    produtos: [
-      { id: "p3", nome: "Água Sanitária 5 Litros Galão Concentrado", sku: "LMP-AS5L", preco: 13.8, dataCotacao: "2026-11-25", link: "https://lista.mercadolivre.com.br/agua-sanitaria-5-litros-galao" },
-      { id: "p4", nome: "Detergente Líquido Neutro 500ml Caixa c/ 24 un", sku: "LMP-DET24", preco: 44.9, dataCotacao: "2026-11-25", link: "https://lista.mercadolivre.com.br/caixa-detergente-neutro-24-unidades" },
-    ],
-    ocorrencias: [],
-  },
-  {
-    id: "sup3",
-    razaoSocial: "TechDistribuidora Informática Ltda",
-    nomeFantasia: "TechDistri B2B",
-    cnpj: "05.570.714/0001-59",
-    categoria: "Eletrônicos / Informática",
-    whatsapp: "5519992223344",
-    cidadeUf: "Campinas/SP",
-    prazoEntrega: "4 dias úteis",
-    avaliacao: 4,
-    produtos: [
-      { id: "p5", nome: "SSD 480GB SATA III Leitura 500MB/s", sku: "INF-SSD480", preco: 189.0, dataCotacao: "2026-11-18", link: "https://lista.mercadolivre.com.br/ssd-480gb-sata" },
-      { id: "p6", nome: "Kit Teclado e Mouse Sem Fio ABNT2 USB", sku: "INF-KITSM", preco: 84.9, dataCotacao: "2026-11-21", link: "https://lista.mercadolivre.com.br/kit-teclado-mouse-sem-fio-abnt2" },
-    ],
-    ocorrencias: [
-      { id: "oc-1", tipo: "Atraso na entrega", data: "2026-10-14", edital: "Dispensa 019/2026", observacao: "Atrasou 2 dias úteis na transportadora, mas entregou sem avarias." },
-    ],
-  },
-];
+export const INITIAL_SUPPLIERS: Supplier[] = [];
 
 export const INITIAL_RADAR_OPPORTUNITIES: RadarOpportunity[] = [
   {

@@ -9,6 +9,7 @@ export type TabId =
   | "documentos"
   | "atas"
   | "compras-nfs"
+  | "faturamento-nfe"
   | "painel-financeiro"
   | "perfil-usuarios"
   | "auditoria";
@@ -74,6 +75,104 @@ export interface ComplianceDoc {
   emissao: string;
   validade: string;
   orgaoEmissor: string;
+  arquivoNome?: string;
+  arquivoDataUrl?: string;
+  codigoAutenticacao?: string;
+  observacaoLeitura?: string;
+}
+
+export interface DigitalCertificateInfo {
+  id: string;
+  fileName: string;
+  titular: string;
+  cnpjTitular: string;
+  emissor: string;
+  serialNumber: string;
+  validadeInicio: string;
+  validadeFim: string;
+  valido: boolean;
+  diasRestantes: number;
+  icpBrasil: boolean;
+  uploadedAt: string;
+}
+
+export interface ReceitaCnpjData {
+  cnpj: string;
+  razaoSocial: string;
+  nomeFantasia: string;
+  situacaoCadastral: string;
+  dataAbertura: string;
+  cnaePrincipal: string;
+  naturezaJuridica: string;
+  porte: string;
+  simplesNacional: boolean | null;
+  mei: boolean | null;
+  logradouro: string;
+  numero: string;
+  bairro: string;
+  municipio: string;
+  uf: string;
+  cep: string;
+  telefone: string;
+  email: string;
+  fonte: string;
+}
+
+export interface NfeItemDraft {
+  id: string;
+  codigo: string;
+  descricao: string;
+  ncm: string;
+  cfop: string;
+  cstCsosn: string;
+  unidade: string;
+  qtd: number;
+  valorUnitario: number;
+  desconto: number;
+  aliqIcms: number;
+  aliqIpi: number;
+  aliqPis: number;
+  aliqCofins: number;
+}
+
+export interface IssuedNfe {
+  id: string;
+  numero: string;
+  serie: string;
+  modelo: "55" | "NFS-e";
+  ambiente: "Homologação" | "Produção";
+  finalidade: "1 - Normal" | "2 - Complementar" | "3 - Ajuste" | "4 - Devolução";
+  naturezaOperacao: string;
+  cfopPrincipal: string;
+  dataEmissao: string;
+  chaveAcesso: string;
+  protocolo: string;
+  status: "Autorizada (Homologação)" | "Emitida (Pronta p/ SEFAZ)" | "Cancelada";
+  licitacaoId: string;
+  numeroPregao: string;
+  numeroEmpenho: string;
+  destinatarioNome: string;
+  destinatarioCnpj: string;
+  destinatarioIe: string;
+  destinatarioEndereco: string;
+  destinatarioMunicipio: string;
+  destinatarioUf: string;
+  destinatarioCep: string;
+  modalidadeFrete: string;
+  transportadoraNome: string;
+  transportadoraCnpj: string;
+  volumes: number;
+  pesoBrutoKg: number;
+  formaPagamento: string;
+  valorProdutos: number;
+  valorFrete: number;
+  valorDesconto: number;
+  valorImpostosEstimados: number;
+  valorTotal: number;
+  informacoesComplementares: string;
+  itens: NfeItemDraft[];
+  xmlContent: string;
+  cartaCorrecao?: string;
 }
 
 export interface SupplierProduct {

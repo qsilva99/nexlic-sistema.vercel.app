@@ -5,6 +5,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, Type } from "@google/genai";
+import forge from "node-forge";
 
 dotenv.config();
 
@@ -14,6 +15,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, ".data");
 const USERS_FILE = path.resolve(DATA_DIR, "users.json");
+const PINS_FILE = path.resolve(DATA_DIR, "pins.json");
+const CERT_META_FILE = path.resolve(DATA_DIR, "certificate.json");
 const SESSION_SIGNING_KEY =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
@@ -28,7 +31,6 @@ interface StoredUser {
   whatsapp: string;
   cargo: string;
   role: UserRole;
-  passwordHash: string;
   createdAt: string;
 }
 
@@ -40,6 +42,12 @@ interface PublicUser {
   cargo: string;
   role: UserRole;
   isDefaultApprover: boolean;
+}
+
+interface StoredPinRecord {
+  role: UserRole;
+  pinHash: string;
+  updatedAt: string;
 }
 
 interface TokenPayload {
@@ -55,6 +63,48 @@ interface AuthenticatedRequest extends Request {
   authUser?: TokenPayload;
 }
 
+const DEFAULT_TEAM_DIRECTORY: StoredUser[] = [
+  {
+    id: "u-admin",
+    nome: "Administrador Geral",
+    email: "admin@licitpro.com.br",
+    whatsapp: "5575999998888",
+    cargo: "Diretor / Administrador",
+    role: "admin",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  },
+  {
+    id: "u-financeiro",
+    nome: "Gestor Financeiro",
+    email: "financeiro@licitpro.com.br",
+    whatsapp: "5575999114455",
+    cargo: "Gestora Financeira",
+    role: "financeiro",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  },
+  {
+    id: "u-tecnico",
+    nome: "Gestor Técnico",
+    email: "tecnico@licitpro.com.br",
+    whatsapp: "5575988112233",
+    cargo: "Analista de Licitações",
+    role: "tecnico",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  },
+];
+
+const INITIAL_PROFILE_PINS: Record<UserRole, string> = {
+  admin: "102030",
+  financeiro: "102031",
+  tecnico: "102032",
+};
+
+const ENV_PIN_VARS: Record<UserRole, string> = {
+  admin: "ADMIN_ACCESS_PIN",
+  financeiro: "FINANCEIRO_ACCESS_PIN",
+  tecnico: "TECNICO_ACCESS_PIN",
+};
+
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -67,14 +117,19 @@ function readStoredUsers(): StoredUser[] {
     throw new Error("Caminho inválido para armazenamento de usuários.");
   }
   if (!fs.existsSync(USERS_FILE)) {
-    return [];
+    writeStoredUsers(DEFAULT_TEAM_DIRECTORY);
+    return DEFAULT_TEAM_DIRECTORY;
   }
   try {
     const raw = fs.readFileSync(USERS_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as StoredUser[]) : [];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed as StoredUser[];
+    }
+    writeStoredUsers(DEFAULT_TEAM_DIRECTORY);
+    return DEFAULT_TEAM_DIRECTORY;
   } catch {
-    return [];
+    return DEFAULT_TEAM_DIRECTORY;
   }
 }
 
@@ -91,6 +146,111 @@ function writeStoredUsers(users: StoredUser[]): void {
   fs.renameSync(tmpFile, USERS_FILE);
 }
 
+function readStoredPins(): StoredPinRecord[] {
+  ensureDataDir();
+  if (!PINS_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para armazenamento de PINs.");
+  }
+  let records: StoredPinRecord[] = [];
+  if (fs.existsSync(PINS_FILE)) {
+    try {
+      const raw = fs.readFileSync(PINS_FILE, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        records = parsed as StoredPinRecord[];
+      }
+    } catch {
+      records = [];
+    }
+  }
+
+  let changed = false;
+  const roles: UserRole[] = ["admin", "financeiro", "tecnico"];
+  for (const role of roles) {
+    if (!records.some((r) => r.role === role && typeof r.pinHash === "string" && r.pinHash.includes(":"))) {
+      records = records.filter((r) => r.role !== role);
+      records.push({
+        role,
+        pinHash: hashPassword(INITIAL_PROFILE_PINS[role]),
+        updatedAt: new Date().toISOString(),
+      });
+      changed = true;
+    }
+  }
+
+  if (changed || !fs.existsSync(PINS_FILE)) {
+    writeStoredPins(records);
+  }
+  return records;
+}
+
+function writeStoredPins(records: StoredPinRecord[]): void {
+  ensureDataDir();
+  if (!PINS_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para armazenamento de PINs.");
+  }
+  const tmpFile = path.resolve(DATA_DIR, `pins.${process.pid}.tmp`);
+  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho temporário inválido.");
+  }
+  fs.writeFileSync(tmpFile, JSON.stringify(records, null, 2), "utf8");
+  fs.renameSync(tmpFile, PINS_FILE);
+}
+
+interface StoredCertificateMeta {
+  id: string;
+  fileName: string;
+  titular: string;
+  cnpjTitular: string;
+  emissor: string;
+  serialNumber: string;
+  validadeInicio: string;
+  validadeFim: string;
+  valido: boolean;
+  diasRestantes: number;
+  icpBrasil: boolean;
+  uploadedAt: string;
+}
+
+function readStoredCertMeta(): StoredCertificateMeta | null {
+  ensureDataDir();
+  if (!CERT_META_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para metadados do certificado.");
+  }
+  if (!fs.existsSync(CERT_META_FILE)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CERT_META_FILE, "utf8")) as StoredCertificateMeta;
+    if (!parsed || !parsed.validadeFim) return null;
+    const now = Date.now();
+    const endMs = new Date(parsed.validadeFim).getTime();
+    const startMs = new Date(parsed.validadeInicio).getTime();
+    return {
+      ...parsed,
+      valido: now >= startMs && now <= endMs,
+      diasRestantes: Math.ceil((endMs - now) / 86400000),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCertMeta(meta: StoredCertificateMeta | null): void {
+  ensureDataDir();
+  if (!CERT_META_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para metadados do certificado.");
+  }
+  if (!meta) {
+    if (fs.existsSync(CERT_META_FILE)) fs.unlinkSync(CERT_META_FILE);
+    return;
+  }
+  const tmpFile = path.resolve(DATA_DIR, `certificate.${process.pid}.tmp`);
+  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho temporário inválido.");
+  }
+  fs.writeFileSync(tmpFile, JSON.stringify(meta, null, 2), "utf8");
+  fs.renameSync(tmpFile, CERT_META_FILE);
+}
+
 function toPublicUser(user: StoredUser): PublicUser {
   return {
     id: user.id,
@@ -103,18 +263,18 @@ function toPublicUser(user: StoredUser): PublicUser {
   };
 }
 
-function hashPassword(password: string): string {
+function hashPassword(secret: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  const derived = crypto.scryptSync(secret, salt, 64).toString("hex");
   return `${salt}:${derived}`;
 }
 
-function verifyPassword(password: string, storedHash: string): boolean {
+function verifyPassword(secret: string, storedHash: string): boolean {
   const parts = storedHash.split(":");
   if (parts.length !== 2) return false;
   const [salt, expectedHex] = parts;
   if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
+  const derived = crypto.scryptSync(secret, salt, 64);
   const expected = Buffer.from(expectedHex, "hex");
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
@@ -124,6 +284,24 @@ function verifyConstantTimeString(a: string, b: string): boolean {
   const ha = crypto.createHash("sha256").update(a).digest();
   const hb = crypto.createHash("sha256").update(b).digest();
   return crypto.timingSafeEqual(ha, hb);
+}
+
+function verifyRolePin(role: UserRole, pin: string, records: StoredPinRecord[]): boolean {
+  const envPin = (process.env[ENV_PIN_VARS[role]] || "").trim();
+  if (envPin) {
+    return verifyConstantTimeString(pin, envPin);
+  }
+  const record = records.find((r) => r.role === role);
+  if (!record) return false;
+  return verifyPassword(pin, record.pinHash);
+}
+
+function getProfileUser(role: UserRole): PublicUser {
+  const users = readStoredUsers();
+  const matched = users.find((u) => u.role === role);
+  if (matched) return toPublicUser(matched);
+  const fallback = DEFAULT_TEAM_DIRECTORY.find((u) => u.role === role)!;
+  return toPublicUser(fallback);
 }
 
 function signAuthToken(user: PublicUser): string {
@@ -178,13 +356,13 @@ function verifyAuthToken(token: string): TokenPayload | null {
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    res.status(401).json({ error: "Autenticação necessária. Faça login para continuar." });
+    res.status(401).json({ error: "Autenticação necessária. Informe seu PIN de acesso." });
     return;
   }
   const token = authHeader.slice("Bearer ".length).trim();
   const payload = verifyAuthToken(token);
   if (!payload) {
-    res.status(401).json({ error: "Sessão inválida ou expirada. Faça login novamente." });
+    res.status(401).json({ error: "Sessão inválida ou expirada. Informe o PIN novamente." });
     return;
   }
   req.authUser = payload;
@@ -193,7 +371,7 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   if (!req.authUser || req.authUser.role !== "admin") {
-    res.status(403).json({ error: "Acesso restrito a administradores." });
+    res.status(403).json({ error: "Acesso restrito ao perfil Administrador." });
     return;
   }
   next();
@@ -201,6 +379,10 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isValidPin(pin: string): boolean {
+  return /^\d{4,12}$/.test(pin);
 }
 
 function getAiClient(): GoogleGenAI | null {
@@ -266,181 +448,128 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
 
+  // Initialize default scrypt-hashed PINs and team directory on boot
+  readStoredPins();
+  readStoredUsers();
+
   // Healthcheck
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY) });
   });
 
   // =========================================================================
-  // AUTHENTICATION & USER MANAGEMENT ROUTES
+  // PIN AUTHENTICATION & PROFILE MANAGEMENT ROUTES
   // =========================================================================
 
   app.get("/api/auth/status", (_req, res) => {
-    const users = readStoredUsers();
-    const hasEnvAdmin = Boolean((process.env.ADMIN_ACCESS_PASSWORD || "").trim());
+    readStoredPins();
     res.json({
-      initialized: users.length > 0 || hasEnvAdmin,
-      hasEnvAdmin,
+      mode: "pin",
+      initialized: true,
     });
   });
 
-  // First-run atomic admin setup (only when no users exist and ADMIN_ACCESS_PASSWORD is unset)
-  app.post("/api/auth/setup-admin", (req, res) => {
-    const envAdminPassword = (process.env.ADMIN_ACCESS_PASSWORD || "").trim();
-    const users = readStoredUsers();
+  // Authenticate with profile PIN (auto-detects role or validates selected role)
+  app.post("/api/auth/login-pin", (req, res) => {
+    const pin = String(req.body?.pin || "").trim();
+    const requestedRoleRaw = req.body?.role ? String(req.body.role) : "";
+    const requestedRole: UserRole | null =
+      requestedRoleRaw === "admin" ||
+      requestedRoleRaw === "financeiro" ||
+      requestedRoleRaw === "tecnico"
+        ? requestedRoleRaw
+        : null;
 
-    if (envAdminPassword || users.length > 0) {
-      res.status(409).json({
-        error: "O administrador inicial já foi configurado. Use a tela de login.",
-      });
+    if (!isValidPin(pin)) {
+      res.status(400).json({ error: "Informe um PIN numérico válido (4 a 12 dígitos)." });
       return;
     }
 
-    const nome = String(req.body?.nome || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
-    const whatsapp = String(req.body?.whatsapp || "").trim();
-    const cargo = String(req.body?.cargo || "Diretor / Administrador").trim();
+    const records = readStoredPins();
+    const candidateRoles: UserRole[] = requestedRole
+      ? [requestedRole]
+      : ["admin", "financeiro", "tecnico"];
 
-    if (!nome || !isValidEmail(email) || password.length < 6) {
-      res.status(400).json({
-        error: "Informe nome, e-mail válido e senha com pelo menos 6 caracteres.",
-      });
+    const matchedRole = candidateRoles.find((role) => verifyRolePin(role, pin, records));
+    if (!matchedRole) {
+      res.status(401).json({ error: "PIN inválido. Verifique o código do seu perfil." });
       return;
     }
 
-    const adminUser: StoredUser = {
-      id: `u-${crypto.randomUUID().slice(0, 8)}`,
-      nome,
-      email,
-      whatsapp,
-      cargo,
-      role: "admin",
-      passwordHash: hashPassword(password),
-      createdAt: new Date().toISOString(),
-    };
-
-    writeStoredUsers([adminUser]);
-    const publicUser = toPublicUser(adminUser);
-    const token = signAuthToken(publicUser);
-    res.status(201).json({ token, user: publicUser });
-  });
-
-  // Login with email and password
-  app.post("/api/auth/login", (req, res) => {
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
-
-    if (!isValidEmail(email) || !password) {
-      res.status(400).json({ error: "Informe e-mail e senha." });
-      return;
-    }
-
-    const envAdminPassword = (process.env.ADMIN_ACCESS_PASSWORD || "").trim();
-    const users = readStoredUsers();
-    const matched = users.find((u) => u.email.toLowerCase() === email);
-
-    // Configured process.env.ADMIN_ACCESS_PASSWORD overrides fallback hash for admin login
-    if (envAdminPassword) {
-      const isPrimaryEnvAdmin =
-        matched?.role === "admin" ||
-        (users.filter((u) => u.role === "admin").length === 0 &&
-          verifyConstantTimeString(password, envAdminPassword));
-
-      if (isPrimaryEnvAdmin && verifyConstantTimeString(password, envAdminPassword)) {
-        const publicUser: PublicUser = matched
-          ? toPublicUser(matched)
-          : {
-              id: "u-env-admin",
-              nome: "Administrador",
-              email,
-              whatsapp: "",
-              cargo: "Administrador Principal",
-              role: "admin",
-              isDefaultApprover: false,
-            };
-        const token = signAuthToken(publicUser);
-        res.json({ token, user: publicUser });
-        return;
-      }
-    }
-
-    if (!matched || !verifyPassword(password, matched.passwordHash)) {
-      res.status(401).json({ error: "E-mail ou senha inválidos." });
-      return;
-    }
-
-    const publicUser = toPublicUser(matched);
+    const publicUser = getProfileUser(matchedRole);
     const token = signAuthToken(publicUser);
     res.json({ token, user: publicUser });
   });
 
-  // Self-registration for a new operational user (role: 'tecnico')
-  app.post("/api/auth/register", (req, res) => {
-    const envAdminPassword = (process.env.ADMIN_ACCESS_PASSWORD || "").trim();
-    const users = readStoredUsers();
+  // Update PIN inside logged-in profile (Admin can also update Financeiro / Técnico PINs)
+  app.put("/api/auth/pin", requireAuth, (req: AuthenticatedRequest, res) => {
+    const caller = req.authUser!;
+    const targetRoleRaw = req.body?.targetRole ? String(req.body.targetRole) : caller.role;
+    const targetRole: UserRole | null =
+      targetRoleRaw === "admin" || targetRoleRaw === "financeiro" || targetRoleRaw === "tecnico"
+        ? targetRoleRaw
+        : null;
 
-    if (users.length === 0 && !envAdminPassword) {
-      res.status(400).json({
-        error: "Configure primeiro o usuário Administrador antes de criar novos usuários.",
+    if (!targetRole) {
+      res.status(400).json({ error: "Perfil inválido." });
+      return;
+    }
+
+    if (caller.role !== "admin" && targetRole !== caller.role) {
+      res.status(403).json({ error: "Você só pode alterar o PIN do seu próprio perfil." });
+      return;
+    }
+
+    const currentPin = String(req.body?.currentPin || "").trim();
+    const newPin = String(req.body?.newPin || "").trim();
+
+    if (!isValidPin(newPin)) {
+      res.status(400).json({ error: "O novo PIN deve conter entre 4 e 12 dígitos numéricos." });
+      return;
+    }
+
+    if (process.env[ENV_PIN_VARS[targetRole]]?.trim()) {
+      res.status(409).json({
+        error: "Este perfil usa um PIN fixo definido nas variáveis de ambiente do servidor.",
       });
       return;
     }
 
-    const nome = String(req.body?.nome || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
-    const whatsapp = String(req.body?.whatsapp || "").trim();
-    const cargo = String(req.body?.cargo || "Analista de Licitações").trim();
+    const records = readStoredPins();
 
-    if (!nome || !isValidEmail(email) || password.length < 6) {
-      res.status(400).json({
-        error: "Informe nome completo, e-mail válido e senha com pelo menos 6 caracteres.",
+    // Always verify currentPin when editing own PIN (Admin editing another role can override directly)
+    if (targetRole === caller.role || caller.role !== "admin") {
+      if (!currentPin || !verifyRolePin(targetRole, currentPin, records)) {
+        res.status(401).json({ error: "PIN atual incorreto." });
+        return;
+      }
+    }
+
+    // Ensure new PIN does not collide with another profile's PIN
+    const otherRoles = (["admin", "financeiro", "tecnico"] as UserRole[]).filter(
+      (r) => r !== targetRole
+    );
+    if (otherRoles.some((r) => verifyRolePin(r, newPin, records))) {
+      res.status(409).json({
+        error: "Este PIN já está em uso por outro perfil. Escolha um PIN exclusivo.",
       });
       return;
     }
 
-    if (users.some((u) => u.email.toLowerCase() === email)) {
-      res.status(409).json({ error: "Já existe um usuário cadastrado com este e-mail." });
-      return;
-    }
+    const updatedAt = new Date().toISOString();
+    const updatedRecords = records.map((r) =>
+      r.role === targetRole
+        ? { ...r, pinHash: hashPassword(newPin), updatedAt }
+        : r
+    );
+    writeStoredPins(updatedRecords);
 
-    const newUser: StoredUser = {
-      id: `u-${crypto.randomUUID().slice(0, 8)}`,
-      nome,
-      email,
-      whatsapp,
-      cargo,
-      role: "tecnico",
-      passwordHash: hashPassword(password),
-      createdAt: new Date().toISOString(),
-    };
-
-    writeStoredUsers([...users, newUser]);
-    const publicUser = toPublicUser(newUser);
-    const token = signAuthToken(publicUser);
-    res.status(201).json({ token, user: publicUser });
+    res.json({ ok: true, role: targetRole, updatedAt });
   });
 
   app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
     const auth = req.authUser!;
-    const users = readStoredUsers();
-    const found = users.find((u) => u.id === auth.sub);
-    if (found) {
-      res.json({ user: toPublicUser(found) });
-      return;
-    }
-    res.json({
-      user: {
-        id: auth.sub,
-        nome: auth.nome,
-        email: auth.email,
-        whatsapp: "",
-        cargo: "Administrador Principal",
-        role: auth.role,
-        isDefaultApprover: auth.role === "financeiro",
-      },
-    });
+    res.json({ user: getProfileUser(auth.role) });
   });
 
   app.post("/api/auth/logout", requireAuth, (req: AuthenticatedRequest, res) => {
@@ -450,7 +579,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // List team users (Admin or Financeiro)
+  // List team directory (Admin or Financeiro)
   app.get("/api/auth/users", requireAuth, (req: AuthenticatedRequest, res) => {
     if (req.authUser?.role === "tecnico") {
       res.status(403).json({ error: "Acesso restrito ao Gestor Financeiro e Administrador." });
@@ -460,11 +589,10 @@ async function startServer() {
     res.json({ users });
   });
 
-  // Admin creates a new user with explicit role & password
+  // Admin creates a team member entry in directory
   app.post("/api/auth/users", requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
     const nome = String(req.body?.nome || "").trim();
     const email = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
     const whatsapp = String(req.body?.whatsapp || "").trim();
     const cargo = String(req.body?.cargo || "").trim();
     const roleRaw = String(req.body?.role || "tecnico");
@@ -473,16 +601,16 @@ async function startServer() {
         ? roleRaw
         : "tecnico";
 
-    if (!nome || !isValidEmail(email) || password.length < 6) {
+    if (!nome || !isValidEmail(email)) {
       res.status(400).json({
-        error: "Informe nome, e-mail válido e senha com no mínimo 6 caracteres.",
+        error: "Informe nome completo e e-mail válido.",
       });
       return;
     }
 
     const users = readStoredUsers();
     if (users.some((u) => u.email.toLowerCase() === email)) {
-      res.status(409).json({ error: "Já existe um usuário com este e-mail." });
+      res.status(409).json({ error: "Já existe um membro cadastrado com este e-mail." });
       return;
     }
 
@@ -499,7 +627,6 @@ async function startServer() {
             ? "Gestor Financeiro"
             : "Analista de Licitações"),
       role,
-      passwordHash: hashPassword(password),
       createdAt: new Date().toISOString(),
     };
 
@@ -507,11 +634,11 @@ async function startServer() {
     res.status(201).json({ user: toPublicUser(newUser) });
   });
 
-  // Admin removes a user
+  // Admin removes a team member
   app.delete("/api/auth/users/:id", requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
     const targetId = String(req.params.id || "");
     if (req.authUser?.sub === targetId) {
-      res.status(400).json({ error: "Não é possível remover o próprio usuário ativo." });
+      res.status(400).json({ error: "Não é possível remover o perfil principal ativo." });
       return;
     }
     const users = readStoredUsers();
@@ -867,6 +994,292 @@ ${String(adText)}`,
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Erro ao consultar anexos do PNCP";
       res.status(502).json({ error: msg, files: [] });
+    }
+  });
+
+  // Read compliance certificate/document with Gemini AI and extract expiration date
+  app.post("/api/read-compliance-doc", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const { fileBase64, mimeType, fileName, docName } = req.body ?? {};
+    const allowedMime = [
+      "application/pdf",
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "text/plain",
+    ];
+    const normalizedMime = String(mimeType || "").toLowerCase();
+
+    if (typeof fileBase64 !== "string" || !fileBase64.length || !allowedMime.includes(normalizedMime)) {
+      res.status(400).json({
+        error: "Envie um documento válido em PDF, PNG, JPG, WEBP ou TXT.",
+      });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: "Chave GEMINI_API_KEY não configurada no painel Settings > Secrets.",
+      });
+      return;
+    }
+
+    try {
+      const cleanBase64 = fileBase64.includes(",") ? fileBase64.split(",")[1] : fileBase64;
+      const promptText = `Você é um analista jurídico e fiscal especialista em habilitação documental de licitações públicas (Lei 14.133/2021).
+Leia o documento/certidão anexado e extraia com precisão:
+- nome: nome oficial da certidão ou documento (ex: Certidão Negativa de Débitos Federais, CRF FGTS, CNDT, Contrato Social).
+- orgaoEmissor: órgão ou instituição emissora.
+- emissao: data de emissão no formato exato YYYY-MM-DD (se não constar, use a data atual).
+- validade: data de validade/vencimento no formato exato YYYY-MM-DD. Se o documento for indeterminado (ex: Contrato Social ou Cartão CNPJ sem validade), retorne "2030-12-31" e explique em observacao.
+- codigoAutenticacao: código de controle/autenticidade/chave se houver, senão "".
+- observacao: resumo curto da situação encontrada (ex: "Certidão Negativa válida", "Positiva com efeitos de negativa", "Prazo indeterminado").
+
+Contexto do arquivo:
+- Arquivo: ${String(fileName || "documento")}
+${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
+
+      const parts =
+        normalizedMime === "text/plain"
+          ? [{ text: `${promptText}\n\nCONTEÚDO:\n${Buffer.from(cleanBase64, "base64").toString("utf8")}` }]
+          : [
+              { inlineData: { mimeType: normalizedMime, data: cleanBase64 } },
+              { text: promptText },
+            ];
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: { parts },
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              nome: { type: Type.STRING },
+              orgaoEmissor: { type: Type.STRING },
+              emissao: { type: Type.STRING },
+              validade: { type: Type.STRING },
+              codigoAutenticacao: { type: Type.STRING },
+              observacao: { type: Type.STRING },
+            },
+            required: ["nome", "orgaoEmissor", "emissao", "validade", "codigoAutenticacao", "observacao"],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      const validIso = (val: unknown, fallback: string) => {
+        const s = String(val || "").trim();
+        return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : fallback;
+      };
+      const todayIso = new Date().toISOString().slice(0, 10);
+
+      res.json({
+        nome: String(parsed.nome || docName || fileName || "Documento Anexado"),
+        orgaoEmissor: String(parsed.orgaoEmissor || "Órgão Emissor"),
+        emissao: validIso(parsed.emissao, todayIso),
+        validade: validIso(parsed.validade, todayIso),
+        codigoAutenticacao: String(parsed.codigoAutenticacao || ""),
+        observacao: String(parsed.observacao || "Leitura concluída via IA."),
+      });
+    } catch (error) {
+      console.error("Erro ao ler validade de documento com Gemini:", error);
+      const message = error instanceof Error ? error.message : "Erro ao processar documento.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Digital Certificate A1 (.pfx / .p12) inspection & metadata status (Financeiro / Admin)
+  app.get("/api/certificate/status", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role === "tecnico") {
+      res.status(403).json({ error: "Acesso restrito ao Financeiro e Administrador." });
+      return;
+    }
+    res.json({ certificate: readStoredCertMeta() });
+  });
+
+  app.post("/api/certificate/inspect", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role === "tecnico") {
+      res.status(403).json({ error: "Acesso restrito ao Financeiro e Administrador." });
+      return;
+    }
+
+    const pfxBase64 = String(req.body?.pfxBase64 || "");
+    const password = String(req.body?.password || "");
+    const fileName = String(req.body?.fileName || "certificado.pfx").trim();
+
+    if (!pfxBase64 || !password) {
+      res.status(400).json({ error: "Selecione o arquivo .pfx/.p12 e informe a senha do certificado." });
+      return;
+    }
+
+    try {
+      const cleanB64 = pfxBase64.includes(",") ? pfxBase64.split(",")[1] : pfxBase64;
+      const derBytes = forge.util.decode64(cleanB64);
+      if (derBytes.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: "Arquivo de certificado excede o limite de 5 MB." });
+        return;
+      }
+
+      const p12Asn1 = forge.asn1.fromDer(derBytes);
+      const p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, password);
+      const certBags = p12.getBags({ bagType: forge.pki.oids.certBag });
+      const bags = certBags[forge.pki.oids.certBag] || [];
+      const primaryBag = bags.find((b) => Boolean(b.cert));
+
+      if (!primaryBag?.cert) {
+        res.status(400).json({ error: "Nenhum certificado X.509 válido encontrado no arquivo." });
+        return;
+      }
+
+      const cert = primaryBag.cert;
+      const getAttr = (attrs: forge.pki.CertificateField[], name: string) =>
+        String(attrs.find((a) => a.shortName === name || a.name === name)?.value || "");
+
+      const cn = getAttr(cert.subject.attributes, "CN") || "Titular não identificado";
+      const issuerCn =
+        getAttr(cert.issuer.attributes, "CN") ||
+        getAttr(cert.issuer.attributes, "O") ||
+        "Autoridade Certificadora";
+      const issuerText = cert.issuer.attributes.map((a) => String(a.value || "")).join(" ");
+      const subjectText = cert.subject.attributes.map((a) => String(a.value || "")).join(" ");
+
+      const cnpjMatch = `${cn} ${subjectText}`.match(/\d{14}/);
+      const formattedCnpj = cnpjMatch
+        ? cnpjMatch[0].replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")
+        : "";
+
+      const notBefore = cert.validity.notBefore.toISOString();
+      const notAfter = cert.validity.notAfter.toISOString();
+      const now = Date.now();
+      const endMs = cert.validity.notAfter.getTime();
+      const startMs = cert.validity.notBefore.getTime();
+
+      const meta: StoredCertificateMeta = {
+        id: `cert-${crypto.randomUUID().slice(0, 8)}`,
+        fileName,
+        titular: cn.split(":")[0].trim(),
+        cnpjTitular: formattedCnpj,
+        emissor: issuerCn,
+        serialNumber: cert.serialNumber || "-",
+        validadeInicio: notBefore,
+        validadeFim: notAfter,
+        valido: now >= startMs && now <= endMs,
+        diasRestantes: Math.ceil((endMs - now) / 86400000),
+        icpBrasil: /icp-brasil|receita federal|rfb|ac /i.test(`${issuerText} ${issuerCn}`),
+        uploadedAt: new Date().toISOString(),
+      };
+
+      writeStoredCertMeta(meta);
+      res.json({ certificate: meta });
+    } catch {
+      res.status(400).json({
+        error: "Não foi possível abrir o certificado .pfx/.p12. Verifique se o arquivo e a senha estão corretos.",
+      });
+    }
+  });
+
+  app.delete("/api/certificate", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role === "tecnico") {
+      res.status(403).json({ error: "Acesso restrito ao Financeiro e Administrador." });
+      return;
+    }
+    writeStoredCertMeta(null);
+    res.json({ ok: true });
+  });
+
+  // Live Receita Federal CNPJ lookup via allowlisted public endpoints (SSRF-safe)
+  app.get("/api/receita/cnpj/:cnpj", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const cnpj = String(req.params.cnpj || "").replace(/\D/g, "");
+    if (!/^\d{14}$/.test(cnpj)) {
+      res.status(400).json({ error: "Informe um CNPJ válido com 14 dígitos numéricos." });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const brasilApiRes = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, {
+        headers: { Accept: "application/json", "User-Agent": "LicitPro-SaaS/1.0" },
+        signal: controller.signal,
+      });
+
+      if (brasilApiRes.ok) {
+        const d = (await brasilApiRes.json()) as Record<string, unknown>;
+        clearTimeout(timeout);
+        res.json({
+          cnpj: cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5"),
+          razaoSocial: String(d.razao_social || ""),
+          nomeFantasia: String(d.nome_fantasia || d.razao_social || ""),
+          situacaoCadastral: String(d.descricao_situacao_cadastral || "DESCONHECIDA"),
+          dataAbertura: String(d.data_inicio_atividade || ""),
+          cnaePrincipal: `${String(d.cnae_fiscal || "")} - ${String(d.cnae_fiscal_descricao || "")}`.trim(),
+          naturezaJuridica: String(d.natureza_juridica || ""),
+          porte: String(d.porte || ""),
+          simplesNacional: typeof d.opcao_pelo_simples === "boolean" ? d.opcao_pelo_simples : null,
+          mei: typeof d.opcao_pelo_mei === "boolean" ? d.opcao_pelo_mei : null,
+          logradouro: String(d.logradouro || ""),
+          numero: String(d.numero || ""),
+          bairro: String(d.bairro || ""),
+          municipio: String(d.municipio || ""),
+          uf: String(d.uf || ""),
+          cep: String(d.cep || ""),
+          telefone: String(d.ddd_telefone_1 || ""),
+          email: String(d.email || ""),
+          fonte: "Receita Federal (via BrasilAPI)",
+        });
+        return;
+      }
+
+      const receitaWsRes = await fetch(`https://receitaws.com.br/v1/cnpj/${cnpj}`, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!receitaWsRes.ok) {
+        res.status(404).json({ error: "CNPJ não encontrado na base pública da Receita Federal." });
+        return;
+      }
+
+      const rw = (await receitaWsRes.json()) as Record<string, unknown>;
+      if (rw.status === "ERROR") {
+        res.status(404).json({ error: String(rw.message || "CNPJ não localizado na Receita Federal.") });
+        return;
+      }
+
+      const atividades = Array.isArray(rw.atividade_principal)
+        ? (rw.atividade_principal[0] as Record<string, unknown>)
+        : undefined;
+      const simples = rw.simples as Record<string, unknown> | undefined;
+      const simei = rw.simei as Record<string, unknown> | undefined;
+
+      res.json({
+        cnpj: String(rw.cnpj || cnpj),
+        razaoSocial: String(rw.nome || ""),
+        nomeFantasia: String(rw.fantasia || rw.nome || ""),
+        situacaoCadastral: String(rw.situacao || "ATIVA"),
+        dataAbertura: String(rw.abertura || ""),
+        cnaePrincipal: atividades ? `${String(atividades.code || "")} - ${String(atividades.text || "")}` : "",
+        naturezaJuridica: String(rw.natureza_juridica || ""),
+        porte: String(rw.porte || ""),
+        simplesNacional: typeof simples?.optante === "boolean" ? simples.optante : null,
+        mei: typeof simei?.optante === "boolean" ? simei.optante : null,
+        logradouro: String(rw.logradouro || ""),
+        numero: String(rw.numero || ""),
+        bairro: String(rw.bairro || ""),
+        municipio: String(rw.municipio || ""),
+        uf: String(rw.uf || ""),
+        cep: String(rw.cep || ""),
+        telefone: String(rw.telefone || ""),
+        email: String(rw.email || ""),
+        fonte: "Receita Federal (via ReceitaWS)",
+      });
+    } catch (error) {
+      clearTimeout(timeout);
+      const msg = error instanceof Error ? error.message : "Falha na consulta à Receita Federal.";
+      res.status(502).json({ error: msg });
     }
   });
 

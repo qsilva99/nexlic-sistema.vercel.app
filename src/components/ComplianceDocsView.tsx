@@ -1,34 +1,96 @@
+import { useState, type ChangeEvent } from "react";
+import { Download, FileCheck, Loader2, Sparkles, Trash2, Upload } from "lucide-react";
 import type { ComplianceDoc } from "../types";
 
 interface ComplianceDocsViewProps {
   docs: ComplianceDoc[];
   onUpdateValidity: (docId: string, validade: string) => void;
+  onAttachAndReadDoc: (
+    docId: string | null,
+    file: File
+  ) => Promise<void>;
+  onDeleteDoc: (docId: string) => void;
 }
 
-export function ComplianceDocsView({ docs, onUpdateValidity }: ComplianceDocsViewProps) {
+function isSafeDataUrl(url?: string): boolean {
+  if (!url) return false;
+  return (
+    url.startsWith("data:application/pdf;") ||
+    url.startsWith("data:image/png;") ||
+    url.startsWith("data:image/jpeg;") ||
+    url.startsWith("data:image/webp;") ||
+    url.startsWith("data:text/plain;")
+  );
+}
+
+export function ComplianceDocsView({
+  docs,
+  onUpdateValidity,
+  onAttachAndReadDoc,
+  onDeleteDoc,
+}: ComplianceDocsViewProps) {
+  const [readingTarget, setReadingTarget] = useState<string | null>(null);
+
+  const handleFileChange = async (docId: string | null, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setReadingTarget(docId ?? "new");
+    try {
+      await onAttachAndReadDoc(docId, file);
+    } finally {
+      setReadingTarget(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-700">
-          Compliance Lei 14.133/2021
-        </span>
-        <h1 className="text-2xl font-bold text-slate-900 mt-1">
-          Documentos & Certidões de Habilitação
-        </h1>
-        <p className="text-sm text-slate-600">
-          Controle automático de vencimento de certidões para evitar inabilitação na fase de
-          habilitação.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-700">
+            Compliance Lei 14.133/2021
+          </span>
+          <h1 className="text-2xl font-bold text-slate-900 mt-1">
+            Documentos & Certidões de Habilitação
+          </h1>
+          <p className="text-sm text-slate-600">
+            Anexe certidões em PDF ou imagem para leitura automática da data de emissão e validade
+            com Inteligência Artificial.
+          </p>
+        </div>
+
+        <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm cursor-pointer transition shrink-0">
+          {readingTarget === "new" ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Sparkles className="w-4 h-4" />
+          )}
+          <span>
+            {readingTarget === "new"
+              ? "Lendo validade com IA..."
+              : "+ Anexar Novo Documento & Ler Validade"}
+          </span>
+          <input
+            type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"
+            disabled={readingTarget !== null}
+            onChange={(e) => void handleFileChange(null, e)}
+            className="hidden"
+          />
+        </label>
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-        <table className="w-full text-left text-xs min-w-[600px]">
+        <table className="w-full text-left text-xs min-w-[820px]">
           <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
             <tr>
               <th className="p-3.5">Documento / Certidão</th>
               <th className="p-3.5">Órgão Emissor</th>
+              <th className="p-3.5">Emissão</th>
               <th className="p-3.5">Validade</th>
               <th className="p-3.5">Status</th>
+              <th className="p-3.5">Anexo & Leitura IA</th>
+              <th className="p-3.5 text-right">Ações</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -38,10 +100,26 @@ export function ComplianceDocsView({ docs, onUpdateValidity }: ComplianceDocsVie
               );
               const isExpired = diffDays < 0;
               const isWarning = diffDays >= 0 && diffDays <= 15;
+              const isReadingThis = readingTarget === doc.id;
+              const safeUrl = isSafeDataUrl(doc.arquivoDataUrl) ? doc.arquivoDataUrl : undefined;
+
               return (
-                <tr key={doc.id}>
-                  <td className="p-3.5 font-bold text-slate-900">{doc.nome}</td>
+                <tr key={doc.id} className="hover:bg-slate-50/70">
+                  <td className="p-3.5">
+                    <span className="font-bold text-slate-900 block">{doc.nome}</span>
+                    {doc.codigoAutenticacao && (
+                      <span className="text-[11px] text-slate-500 block">
+                        Autenticação: {doc.codigoAutenticacao}
+                      </span>
+                    )}
+                    {doc.observacaoLeitura && (
+                      <span className="text-[11px] text-indigo-700 block">
+                        {doc.observacaoLeitura}
+                      </span>
+                    )}
+                  </td>
                   <td className="p-3.5 text-slate-600">{doc.orgaoEmissor}</td>
+                  <td className="p-3.5 text-slate-600 tabular-nums">{doc.emissao || "-"}</td>
                   <td className="p-3.5">
                     <input
                       type="date"
@@ -52,18 +130,60 @@ export function ComplianceDocsView({ docs, onUpdateValidity }: ComplianceDocsVie
                   </td>
                   <td className="p-3.5">
                     {isExpired ? (
-                      <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-bold tabular-nums">
+                      <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-bold tabular-nums whitespace-nowrap">
                         Vencido ({Math.abs(diffDays)}d)
                       </span>
                     ) : isWarning ? (
-                      <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold tabular-nums">
+                      <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-bold tabular-nums whitespace-nowrap">
                         Vence em {diffDays} dias
                       </span>
                     ) : (
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold tabular-nums">
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold tabular-nums whitespace-nowrap">
                         Válido ({diffDays}d)
                       </span>
                     )}
+                  </td>
+                  <td className="p-3.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold cursor-pointer border border-indigo-200">
+                        {isReadingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isReadingThis ? "Lendo..." : "Anexar & Ler"}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"
+                          disabled={readingTarget !== null}
+                          onChange={(e) => void handleFileChange(doc.id, e)}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {doc.arquivoNome && safeUrl && (
+                        <a
+                          href={safeUrl}
+                          download={doc.arquivoNome}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold hover:bg-emerald-100"
+                          title={`Baixar ${doc.arquivoNome}`}
+                        >
+                          <FileCheck className="w-3.5 h-3.5" />
+                          <span className="max-w-[120px] truncate">{doc.arquivoNome}</span>
+                          <Download className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </td>
+                  <td className="p-3.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onDeleteDoc(doc.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-700 hover:bg-rose-50 font-bold"
+                      title="Remover documento"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </td>
                 </tr>
               );

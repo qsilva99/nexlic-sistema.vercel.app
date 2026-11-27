@@ -4,8 +4,10 @@ import {
   Building2,
   ClipboardCheck,
   FileCheck,
+  FileText,
   Gavel,
   History,
+  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -30,6 +32,7 @@ interface TopHeaderProps {
   onGoToPending: () => void;
   mobileMenuOpen: boolean;
   onToggleMobileMenu: () => void;
+  onOpenPinSettings: () => void;
   onLogout: () => void;
 }
 
@@ -42,6 +45,7 @@ export function TopHeader({
   onGoToPending,
   mobileMenuOpen,
   onToggleMobileMenu,
+  onOpenPinSettings,
   onLogout,
 }: TopHeaderProps) {
   return (
@@ -72,7 +76,7 @@ export function TopHeader({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {activeRole !== "tecnico" && pendingCount > 0 && (
             <button
               type="button"
@@ -111,16 +115,15 @@ export function TopHeader({
             </div>
           )}
 
-          <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-700">
-            <div className="text-right">
-              <span className="block text-xs font-bold text-white leading-tight">
-                {authUser.nome}
-              </span>
-              <span className="block text-[10px] text-slate-400 leading-tight">
-                {authUser.email}
-              </span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={onOpenPinSettings}
+            title="Editar PIN deste perfil"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-blue-900/60 border border-slate-700 hover:border-blue-500/60 text-xs font-bold text-slate-200 transition"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-blue-400" />
+            <span className="hidden sm:inline">Alterar PIN</span>
+          </button>
 
           <button
             type="button"
@@ -178,11 +181,11 @@ export function Sidebar({
         mobileMenuOpen ? "fixed inset-y-0 left-0 top-16 z-40 block" : "hidden"
       } lg:block w-72 bg-white border-r border-slate-200 shrink-0 p-4 overflow-y-auto no-print`}
     >
-      {/* GRUPO 1: OPERACIONAL */}
+      {/* OPERACIONAL */}
       <div className="mb-6">
         <div className="px-3 mb-2 flex items-center justify-between">
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
-            Grupo 1 • Operacional
+            Operacional
           </span>
           <span className="w-2 h-2 rounded-full bg-sky-500" />
         </div>
@@ -219,11 +222,11 @@ export function Sidebar({
         </nav>
       </div>
 
-      {/* GRUPO 2: FINANCEIRO & ADMIN */}
+      {/* FINANCEIRO & ADMIN */}
       <div className="mb-6">
         <div className="px-3 mb-2 flex items-center justify-between">
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
-            Grupo 2 • Financeiro & Adm
+            Financeiro & Adm
           </span>
           {activeRole === "tecnico" ? (
             <Lock className="w-3.5 h-3.5 text-slate-400" />
@@ -237,10 +240,41 @@ export function Sidebar({
             <div className="flex items-center gap-1.5 font-bold text-slate-700">
               <Lock className="w-3.5 h-3.5" /> Acesso Restrito (RBAC)
             </div>
-            <p>DRE, margens, NFs e taxas de portais são gerenciados pelo Financeiro.</p>
+            <p>DRE, margens, faturamento, NF-e e taxas são gerenciados pelo Financeiro.</p>
           </div>
         ) : (
           <nav className="space-y-1">
+            <button
+              type="button"
+              onClick={() => onSelectTab("painel-financeiro")}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                activeTab === "painel-financeiro"
+                  ? "bg-emerald-50 text-emerald-700 font-bold"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <TrendingUp className="w-4 h-4" /> Financeiro, Faturamento & DRE
+              </span>
+              {pendingCount > 0 && (
+                <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-amber-500 text-white tabular-nums">
+                  {pendingCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab("faturamento-nfe")}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                activeTab === "faturamento-nfe"
+                  ? "bg-emerald-50 text-emerald-700 font-bold"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <FileText className="w-4 h-4" /> Emissão NF-e & Certificado
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => onSelectTab("compras-nfs")}
@@ -256,24 +290,6 @@ export function Sidebar({
             </button>
             <button
               type="button"
-              onClick={() => onSelectTab("painel-financeiro")}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
-                activeTab === "painel-financeiro"
-                  ? "bg-emerald-50 text-emerald-700 font-bold"
-                  : "text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <TrendingUp className="w-4 h-4" /> Painel Financeiro & DRE
-              </span>
-              {pendingCount > 0 && (
-                <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-amber-500 text-white tabular-nums">
-                  {pendingCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
               onClick={() => onSelectTab("perfil-usuarios")}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
                 activeTab === "perfil-usuarios"
@@ -282,7 +298,7 @@ export function Sidebar({
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Building2 className="w-4 h-4" /> Empresa & Usuários
+                <Building2 className="w-4 h-4" /> Empresa & Equipe
               </span>
             </button>
           </nav>

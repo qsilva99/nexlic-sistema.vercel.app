@@ -1,13 +1,26 @@
-import { useState, type FormEvent } from "react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
+import { Loader2, Search } from "lucide-react";
 import { formatCurrency } from "../data/seed";
-import type { FinancialRecord, Tender } from "../types";
+import type { FinancialRecord, ReceitaCnpjData, Tender } from "../types";
+
+export interface SupplierAutoRegisterInfo {
+  nome: string;
+  cnpj?: string;
+  cidadeUf?: string;
+  categoria?: string;
+  telefone?: string;
+}
 
 interface PurchasesViewProps {
   tenders: Tender[];
   financialRecords: FinancialRecord[];
   defaultImposto: number;
-  onAddFinancialRecord: (record: FinancialRecord) => void;
+  onAddFinancialRecord: (
+    record: FinancialRecord,
+    supplierInfo?: SupplierAutoRegisterInfo
+  ) => void;
   onUpdateRecordStatus: (recordId: string, status: string) => void;
+  onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
 }
 
 export function PurchasesView({
@@ -16,11 +29,17 @@ export function PurchasesView({
   defaultImposto,
   onAddFinancialRecord,
   onUpdateRecordStatus,
+  onLookupCnpj,
 }: PurchasesViewProps) {
   const [nfWarrantySearch, setNfWarrantySearch] = useState("");
+  const [lookingUp, setLookingUp] = useState(false);
   const [newPurchase, setNewPurchase] = useState({
     licitacaoId: "",
     fornecedor: "",
+    fornecedorCnpj: "",
+    fornecedorCidadeUf: "",
+    fornecedorCategoria: "Geral / Suprimentos",
+    fornecedorWhatsapp: "",
     itensCobertos: "",
     garantiaMeses: 12,
     numeroNfCompra: "",
@@ -35,6 +54,93 @@ export function PurchasesView({
     statusRecebimento: "NF Emitida",
   });
 
+  const handleLookupSupplierCnpj = async () => {
+    const clean = newPurchase.fornecedorCnpj.replace(/\D/g, "");
+    if (clean.length !== 14) return;
+    setLookingUp(true);
+    try {
+      const data = await onLookupCnpj(clean);
+      if (data) {
+        setNewPurchase((prev) => ({
+          ...prev,
+          fornecedorCnpj: data.cnpj || prev.fornecedorCnpj,
+          fornecedor: data.nomeFantasia || data.razaoSocial || prev.fornecedor,
+          fornecedorCidadeUf:
+            data.municipio && data.uf
+              ? `${data.municipio}/${data.uf}`
+              : prev.fornecedorCidadeUf,
+          fornecedorWhatsapp: data.telefone
+            ? data.telefone.replace(/\D/g, "")
+            : prev.fornecedorWhatsapp,
+        }));
+      }
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const handlePurchaseFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setNewPurchase((prev) => ({ ...prev, nfCompraNome: file.name }));
+
+    if (file.name.toLowerCase().endsWith(".xml")) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const xmlStr = String(reader.result || "");
+          const parser = new DOMParser();
+          const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
+          const getText = (parent: Element | Document | null, tag: string) =>
+            parent?.getElementsByTagName(tag)?.[0]?.textContent?.trim() || "";
+
+          const emit = xmlDoc.getElementsByTagName("emit")[0] || null;
+          const ide = xmlDoc.getElementsByTagName("ide")[0] || null;
+          const total = xmlDoc.getElementsByTagName("ICMSTot")[0] || null;
+          const prods = Array.from(xmlDoc.getElementsByTagName("prod"));
+
+          const rawCnpj = getText(emit, "CNPJ");
+          const formattedCnpj = rawCnpj.replace(
+            /^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,
+            "$1.$2.$3/$4-$5"
+          );
+          const nomeEmit = getText(emit, "xFant") || getText(emit, "xNome");
+          const munEmit = getText(emit, "xMun");
+          const ufEmit = getText(emit, "UF");
+          const nNf = getText(ide, "nNF");
+          const vNf = getText(total, "vNF");
+          const vFrete = getText(total, "vFrete");
+          const itensDesc = prods
+            .slice(0, 6)
+            .map((p) => {
+              const q = getText(p, "qCom");
+              const x = getText(p, "xProd");
+              return q ? `${Number(q)}x ${x}` : x;
+            })
+            .filter(Boolean)
+            .join(", ");
+
+          setNewPurchase((prev) => ({
+            ...prev,
+            nfCompraNome: file.name,
+            fornecedor: nomeEmit || prev.fornecedor,
+            fornecedorCnpj: formattedCnpj || prev.fornecedorCnpj,
+            fornecedorCidadeUf:
+              munEmit && ufEmit ? `${munEmit}/${ufEmit}` : prev.fornecedorCidadeUf,
+            numeroNfCompra: nNf || prev.numeroNfCompra,
+            valorCompra: vNf || prev.valorCompra,
+            freteTotal: vFrete && Number(vFrete) > 0 ? vFrete : prev.freteTotal,
+            itensCobertos: itensDesc || prev.itensCobertos,
+          }));
+        } catch {
+          // Ignore malformed XML silently and keep filename
+        }
+      };
+      reader.readAsText(file);
+    }
+  };
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const linked = tenders.find((t) => t.id === newPurchase.licitacaoId);
@@ -46,7 +152,7 @@ export function PurchasesView({
       licitacaoId: newPurchase.licitacaoId,
       numeroPregao: linked?.numeroPregao || "Dispensa Avulsa",
       orgao: linked?.orgao || "Órgão Público",
-      fornecedor: newPurchase.fornecedor,
+      fornecedor: newPurchase.fornecedor.trim(),
       itensCobertos: newPurchase.itensCobertos || linked?.objeto || "Itens da licitação",
       garantiaMeses: Number(newPurchase.garantiaMeses) || 12,
       numeroNfCompra: newPurchase.numeroNfCompra || "S/N",
@@ -63,10 +169,21 @@ export function PurchasesView({
       dataRegistro: new Date().toISOString().slice(0, 10),
     };
 
-    onAddFinancialRecord(record);
+    onAddFinancialRecord(record, {
+      nome: newPurchase.fornecedor.trim(),
+      cnpj: newPurchase.fornecedorCnpj.trim(),
+      cidadeUf: newPurchase.fornecedorCidadeUf.trim(),
+      categoria: newPurchase.fornecedorCategoria,
+      telefone: newPurchase.fornecedorWhatsapp.trim(),
+    });
+
     setNewPurchase({
       licitacaoId: "",
       fornecedor: "",
+      fornecedorCnpj: "",
+      fornecedorCidadeUf: "",
+      fornecedorCategoria: "Geral / Suprimentos",
+      fornecedorWhatsapp: "",
       itensCobertos: "",
       garantiaMeses: 12,
       numeroNfCompra: "",
@@ -92,8 +209,8 @@ export function PurchasesView({
           Cofre de Notas Fiscais (Garantia & Faturamento ao Órgão)
         </h1>
         <p className="text-sm text-slate-600">
-          Anexe NFs de compra vinculadas aos itens e editais (para troca/garantia) e NFs de venda
-          emitidas para o órgão público.
+          Anexe NFs de compra (PDF ou XML de NF-e) para cadastrar o fornecedor automaticamente e
+          registrar o faturamento ao órgão público.
         </p>
       </div>
 
@@ -102,26 +219,60 @@ export function PurchasesView({
         onSubmit={handleSubmit}
         className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4"
       >
-        <h3 className="text-sm font-bold text-slate-900">
-          Registrar Compra de Fornecedor & Faturamento ao Órgão
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-900">
+            Registrar Compra de Fornecedor & Faturamento ao Órgão
+          </h3>
+          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-bold border border-blue-200">
+            ✓ Fornecedor é cadastrado automaticamente ao salvar a NF
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div>
             <label className="block font-semibold text-slate-600 mb-1">
-              Edital / Licitação Vinculada *
+              Edital / Licitação Vinculada
             </label>
             <select
               value={newPurchase.licitacaoId}
               onChange={(e) => setNewPurchase({ ...newPurchase, licitacaoId: e.target.value })}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold"
             >
-              <option value="">Selecione...</option>
+              <option value="">Dispensa / Avulsa</option>
               {tenders.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.numeroPregao} - {t.orgao.slice(0, 24)}
                 </option>
               ))}
             </select>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">
+              CNPJ do Fornecedor (Opcional / RFB)
+            </label>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                placeholder="00.000.000/0001-00"
+                value={newPurchase.fornecedorCnpj}
+                onChange={(e) => setNewPurchase({ ...newPurchase, fornecedorCnpj: e.target.value })}
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300"
+              />
+              <button
+                type="button"
+                disabled={lookingUp}
+                onClick={() => void handleLookupSupplierCnpj()}
+                title="Consultar CNPJ na Receita Federal"
+                className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 font-bold inline-flex items-center gap-1"
+              >
+                {lookingUp ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                RFB
+              </button>
+            </div>
           </div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">
@@ -135,6 +286,23 @@ export function PurchasesView({
               onChange={(e) => setNewPurchase({ ...newPurchase, fornecedor: e.target.value })}
               className="w-full px-3 py-2 rounded-xl border border-slate-300"
             />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">
+              Categoria do Fornecedor
+            </label>
+            <select
+              value={newPurchase.fornecedorCategoria}
+              onChange={(e) =>
+                setNewPurchase({ ...newPurchase, fornecedorCategoria: e.target.value })
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300"
+            >
+              <option value="Geral / Suprimentos">Geral / Suprimentos</option>
+              <option value="Material de Escritório">Material de Escritório</option>
+              <option value="Material de Limpeza">Material de Limpeza</option>
+              <option value="Eletrônicos / Informática">Eletrônicos / Informática</option>
+            </select>
           </div>
           <div className="sm:col-span-2">
             <label className="block font-semibold text-slate-600 mb-1">
@@ -163,17 +331,12 @@ export function PurchasesView({
           </div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">
-              Anexar NF Compra (PDF/XML)
+              Anexar NF Compra (PDF/XML lê dados)
             </label>
             <input
               type="file"
               accept=".pdf,.xml"
-              onChange={(e) =>
-                setNewPurchase({
-                  ...newPurchase,
-                  nfCompraNome: e.target.files?.[0]?.name || "",
-                })
-              }
+              onChange={handlePurchaseFileChange}
               className="w-full text-xs"
             />
           </div>
@@ -207,7 +370,7 @@ export function PurchasesView({
           </div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">
-              Valor Faturado Órgão (R$)
+              Valor Faturado Órgão (R$) *
             </label>
             <input
               type="number"
@@ -220,7 +383,7 @@ export function PurchasesView({
           </div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">
-              Custo Produtos Compra (R$)
+              Custo Produtos Compra (R$) *
             </label>
             <input
               type="number"
@@ -243,12 +406,12 @@ export function PurchasesView({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums"
             />
           </div>
-          <div className="flex items-end">
+          <div className="sm:col-span-2 lg:col-span-3 flex items-end justify-end">
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
             >
-              + Salvar Notas Fiscais
+              + Salvar Notas Fiscais & Cadastrar Fornecedor
             </button>
           </div>
         </div>
