@@ -1,5 +1,32 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import { CheckCircle2 } from "lucide-react";
+import { auth, googleProvider } from "./firebase";
+import {
+  appendAuditLogInFirestore,
+  createFinancialRecordInFirestore,
+  createIssuedNfeInFirestore,
+  createSupplierInFirestore,
+  createTeamMemberInFirestore,
+  createTenderInFirestore,
+  deleteComplianceDocInFirestore,
+  deleteSupplierInFirestore,
+  deleteTeamMemberInFirestore,
+  ensureWorkspaceInitialized,
+  saveWorkspaceBillingGoal,
+  saveWorkspaceCertificateMeta,
+  saveWorkspaceCompany,
+  subscribeWorkspace,
+  updateComplianceValidityInFirestore,
+  updateFinancialStatusInFirestore,
+  updateIssuedNfeInFirestore,
+  updatePortalFeeInFirestore,
+  updateSupplierInFirestore,
+  updateTenderInFirestore,
+  updateWorkspacePinInFirestore,
+  upsertComplianceDocInFirestore,
+  type WorkspaceContext,
+} from "./services/firestoreWorkspace";
 import { AtasView } from "./components/AtasView";
 import { AuditView } from "./components/AuditView";
 import { AuthScreen } from "./components/AuthScreen";
@@ -25,10 +52,7 @@ import { Sidebar, TopHeader } from "./components/Sidebar";
 import { SuppliersView } from "./components/SuppliersView";
 import { WorkspaceView } from "./components/WorkspaceView";
 import {
-  INITIAL_AUDIT_LOGS,
   INITIAL_COMPANY,
-  INITIAL_COMPLIANCE_DOCS,
-  INITIAL_FINANCIAL_RECORDS,
   INITIAL_HOMOLOGATED_ATAS,
   INITIAL_PORTAL_FEES,
   INITIAL_RADAR_OPPORTUNITIES,
@@ -61,18 +85,15 @@ import type {
   ToastState,
 } from "./types";
 
-function readStorage<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 export default function App() {
-  // Auth session state (token held strictly in React memory)
-  const [authStatusLoading, setAuthStatusLoading] = useState(true);
+  // Firebase Auth & Firestore Workspace Lifecycle
+  const [firebaseLoading, setFirebaseLoading] = useState(true);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [workspaceCtx, setWorkspaceCtx] = useState<WorkspaceContext | null>(null);
+  const [workspaceInitError, setWorkspaceInitError] = useState<string | null>(null);
+  const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
+
+  // PIN / Backend API Session State (token held strictly in React memory)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<RbacUser | null>(null);
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -87,115 +108,106 @@ export default function App() {
     setTimeout(() => setToast(null), 4500);
   };
 
-  // Verify server readiness on mount
-  useEffect(() => {
-    let active = true;
-    fetch("/api/auth/status")
-      .then(() => {
-        if (active) setAuthStatusLoading(false);
-      })
-      .catch(() => {
-        if (active) setAuthStatusLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+  // Cloud-synced states (populated via Firestore onSnapshot)
+  const [company, setCompany] = useState<CompanyProfile>(INITIAL_COMPANY);
+  const [users, setUsers] = useState<RbacUser[]>([]);
+  const [portalFees, setPortalFees] = useState<PortalFee[]>(INITIAL_PORTAL_FEES);
+  const [complianceDocs, setComplianceDocs] = useState<ComplianceDoc[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
+  const [tenders, setTenders] = useState<Tender[]>([]);
+  const [financialRecords, setFinancialRecords] = useState<FinancialRecord[]>([]);
+  const [issuedNfes, setIssuedNfes] = useState<IssuedNfe[]>([]);
+  const [monthlyBillingGoal, setMonthlyBillingGoal] = useState<number>(50000);
+  const [certificate, setCertificate] = useState<DigitalCertificateInfo | null>(null);
+  const [homologatedAtas] = useState<HomologatedAta[]>(INITIAL_HOMOLOGATED_ATAS);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [globalParams, setGlobalParams] = useState<GlobalParams>({
+    defaultImposto: 6.0,
+    defaultMargem: 18.0,
+  });
+
+  // Debounce timers for high-frequency text/numeric inputs
+  const companySaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tenderItemsTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const portalFeeTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const billingGoalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const initWorkspaceForUser = useCallback(async (user: User) => {
+    setWorkspaceInitError(null);
+    try {
+      const ctx = await ensureWorkspaceInitialized(user);
+      setWorkspaceCtx(ctx);
+    } catch (err) {
+      setWorkspaceInitError(
+        err instanceof Error ? err.message : "Erro ao conectar ao banco de dados Firestore."
+      );
+    }
   }, []);
 
-  // Persistent States (localStorage)
-  const [company, setCompany] = useState<CompanyProfile>(() =>
-    readStorage("lp_v2_company", INITIAL_COMPANY)
-  );
-  const [users, setUsers] = useState<RbacUser[]>([]);
-  const [portalFees, setPortalFees] = useState<PortalFee[]>(() =>
-    readStorage("lp_v2_portal_fees", INITIAL_PORTAL_FEES)
-  );
-  const [complianceDocs, setComplianceDocs] = useState<ComplianceDoc[]>(() =>
-    readStorage("lp_v2_docs", INITIAL_COMPLIANCE_DOCS)
-  );
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
-    readStorage("lp_v3_suppliers", INITIAL_SUPPLIERS)
-  );
-  const [tenders, setTenders] = useState<Tender[]>(() =>
-    readStorage("lp_v2_tenders", INITIAL_TENDERS)
-  );
-  const [financialRecords, setFinancialRecords] = useState<FinancialRecord[]>(() =>
-    readStorage("lp_v2_financial", INITIAL_FINANCIAL_RECORDS)
-  );
-  const [issuedNfes, setIssuedNfes] = useState<IssuedNfe[]>(() =>
-    readStorage("lp_v3_issued_nfes", [])
-  );
-  const [monthlyBillingGoal, setMonthlyBillingGoal] = useState<number>(() =>
-    readStorage("lp_v3_billing_goal", 50000)
-  );
-  const [certificate, setCertificate] = useState<DigitalCertificateInfo | null>(null);
-  const [homologatedAtas] = useState<HomologatedAta[]>(() =>
-    readStorage("lp_v2_atas", INITIAL_HOMOLOGATED_ATAS)
-  );
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() =>
-    readStorage("lp_v2_audit", INITIAL_AUDIT_LOGS)
-  );
-  const [globalParams] = useState<GlobalParams>(() =>
-    readStorage("lp_v2_params", { defaultImposto: 6.0, defaultMargem: 18.0 })
-  );
-
   useEffect(() => {
-    try { localStorage.setItem("lp_v2_company", JSON.stringify(company)); } catch {}
-  }, [company]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_portal_fees", JSON.stringify(portalFees)); } catch {}
-  }, [portalFees]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_docs", JSON.stringify(complianceDocs)); } catch {}
-  }, [complianceDocs]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v3_suppliers", JSON.stringify(suppliers)); } catch {}
-  }, [suppliers]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_tenders", JSON.stringify(tenders)); } catch {}
-  }, [tenders]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_financial", JSON.stringify(financialRecords)); } catch {}
-  }, [financialRecords]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v3_issued_nfes", JSON.stringify(issuedNfes)); } catch {}
-  }, [issuedNfes]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v3_billing_goal", JSON.stringify(monthlyBillingGoal)); } catch {}
-  }, [monthlyBillingGoal]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_atas", JSON.stringify(homologatedAtas)); } catch {}
-  }, [homologatedAtas]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_audit", JSON.stringify(auditLogs)); } catch {}
-  }, [auditLogs]);
-  useEffect(() => {
-    try { localStorage.setItem("lp_v2_params", JSON.stringify(globalParams)); } catch {}
-  }, [globalParams]);
-
-  // Load server-side users & digital certificate status when authenticated as admin/financeiro
-  const refreshServerUsers = async (token: string, role: ActiveRole) => {
-    if (role === "tecnico") {
-      setUsers([]);
-      setCertificate(null);
-      return;
-    }
-    try {
-      const [usersRes, certRes] = await Promise.all([
-        fetch("/api/auth/users", { headers: { Authorization: `Bearer ${token}` } }),
-        fetch("/api/certificate/status", { headers: { Authorization: `Bearer ${token}` } }),
-      ]);
-      if (usersRes.ok) {
-        const data = (await usersRes.json()) as { users?: RbacUser[] };
-        setUsers(Array.isArray(data.users) ? data.users : []);
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setFirebaseLoading(false);
+      if (user) {
+        void initWorkspaceForUser(user);
+      } else {
+        setWorkspaceCtx(null);
+        setWorkspaceInitError(null);
+        setAuthToken(null);
+        setAuthUser(null);
+        setTenders([]);
+        setSuppliers([]);
+        setComplianceDocs([]);
+        setFinancialRecords([]);
+        setIssuedNfes([]);
+        setUsers([]);
+        setAuditLogs([]);
       }
-      if (certRes.ok) {
-        const certData = (await certRes.json()) as { certificate?: DigitalCertificateInfo | null };
-        setCertificate(certData.certificate ?? null);
-      }
-    } catch {
-      // Ignore network hiccup
+    });
+    return () => unsub();
+  }, [initWorkspaceForUser]);
+
+  // Attach Firestore real-time listeners ONLY when authenticated and initialized
+  useEffect(() => {
+    if (!firebaseUser || !workspaceCtx) return;
+    const unsubscribe = subscribeWorkspace(workspaceCtx, {
+      onWorkspaceMeta: (meta) => {
+        setCompany(meta.company);
+        setMonthlyBillingGoal(meta.monthlyBillingGoal);
+        setGlobalParams(meta.globalParams);
+        setCertificate(meta.certificateMeta);
+      },
+      onTenders: (rows) => setTenders(rows),
+      onSuppliers: (rows) => setSuppliers(rows),
+      onComplianceDocs: (rows) => setComplianceDocs(rows),
+      onFinancialRecords: (rows) => setFinancialRecords(rows),
+      onIssuedNfes: (rows) => setIssuedNfes(rows),
+      onPortalFees: (rows) => {
+        if (rows.length > 0) setPortalFees(rows);
+      },
+      onTeamMembers: (rows) => setUsers(rows),
+      onAuditLogs: (rows) => setAuditLogs(rows),
+      onError: (err) => setFatalFirestoreError(err),
+    });
+    return () => unsubscribe();
+  }, [firebaseUser, workspaceCtx]);
+
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
+
+  const handleGoogleSignIn = async () => {
+    await signInWithPopup(auth, googleProvider);
+  };
+
+  const handleGoogleSignOut = async () => {
+    if (authToken) {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
     }
+    await signOut(auth);
   };
 
   const handleAuthenticated = (token: string, user: RbacUser) => {
@@ -203,7 +215,6 @@ export default function App() {
     setAuthUser(user);
     setActiveRole(user.role);
     setActiveTab("dashboard");
-    void refreshServerUsers(token, user.role);
     showToast(`Acesso liberado: ${user.nome}`);
   };
 
@@ -220,7 +231,6 @@ export default function App() {
     }
     setAuthToken(null);
     setAuthUser(null);
-    setUsers([]);
     setActiveTab("dashboard");
   };
 
@@ -228,12 +238,17 @@ export default function App() {
     const entry: AuditLog = {
       id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
-      user: authUser?.nome || "Usuário",
+      user: authUser?.nome || firebaseUser?.displayName || "Usuário",
       role: activeRole,
       process: processName,
       action: actionDesc,
     };
     setAuditLogs((prev) => [entry, ...prev]);
+    if (workspaceCtx) {
+      void appendAuditLogInFirestore(workspaceCtx, entry).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao gravar auditoria.", "error")
+      );
+    }
   };
 
   // RBAC Route Guard
@@ -482,6 +497,11 @@ export default function App() {
     };
 
     setTenders((prev) => [newTender, ...prev]);
+    if (workspaceCtx) {
+      void createTenderInFirestore(workspaceCtx, newTender).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao salvar licitação.", "error")
+      );
+    }
     setSelectedTenderId(newId);
     setAnalysisSubTab("cotacao");
     setActiveTab("analisador");
@@ -489,7 +509,7 @@ export default function App() {
       newTender.numeroPregao,
       `Importou oportunidade de ${newTender.orgao} (${newTender.portal}) para cotação.`
     );
-    showToast("Oportunidade importada! Tela de cotação aberta.");
+    showToast("Oportunidade importada e salva na nuvem!");
   };
 
   const updateTenderItem = (
@@ -498,38 +518,50 @@ export default function App() {
     field: keyof TenderItem,
     value: number | string
   ) => {
-    setTenders((prev) =>
-      prev.map((t) => {
-        if (t.id !== tenderId) return t;
-        return {
-          ...t,
-          itens: t.itens.map((it) => (it.id === itemId ? { ...it, [field]: value } : it)),
-        };
-      })
+    const targetTender = tenders.find((t) => t.id === tenderId);
+    if (!targetTender) return;
+    const nextItens = targetTender.itens.map((it) =>
+      it.id === itemId ? { ...it, [field]: value } : it
     );
+    setTenders((prev) =>
+      prev.map((t) => (t.id === tenderId ? { ...t, itens: nextItens } : t))
+    );
+
+    if (workspaceCtx) {
+      const existingTimer = tenderItemsTimerRef.current.get(tenderId);
+      if (existingTimer) clearTimeout(existingTimer);
+      tenderItemsTimerRef.current.set(
+        tenderId,
+        setTimeout(() => {
+          void updateTenderInFirestore(workspaceCtx, tenderId, { itens: nextItens }).catch((e) =>
+            showToast(e instanceof Error ? e.message : "Erro ao atualizar item.", "error")
+          );
+        }, 350)
+      );
+    }
   };
 
   const handleApplyBatchMarginAndTax = () => {
     if (!selectedTender) return;
+    const nextItens = selectedTender.itens.map((it) => ({
+      ...it,
+      margemPerc: Number(batchMarginInput),
+      impostoPerc: Number(batchTaxInput),
+    }));
     setTenders((prev) =>
-      prev.map((t) => {
-        if (t.id !== selectedTender.id) return t;
-        return {
-          ...t,
-          itens: t.itens.map((it) => ({
-            ...it,
-            margemPerc: Number(batchMarginInput),
-            impostoPerc: Number(batchTaxInput),
-          })),
-        };
-      })
+      prev.map((t) => (t.id === selectedTender.id ? { ...t, itens: nextItens } : t))
     );
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, selectedTender.id, { itens: nextItens }).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao salvar margem.", "error")
+      );
+    }
     logAudit(
       selectedTender.numeroPregao,
       `Aplicou margem global de ${batchMarginInput}% e imposto de ${batchTaxInput}% em todos os itens.`
     );
     showToast(
-      `Margem de ${batchMarginInput}% e imposto de ${batchTaxInput}% aplicados a todos os itens!`
+      `Margem de ${batchMarginInput}% e imposto de ${batchTaxInput}% aplicados e salvos!`
     );
   };
 
@@ -609,6 +641,9 @@ export default function App() {
       };
 
       setTenders((prev) => [created, ...prev]);
+      if (workspaceCtx) {
+        await createTenderInFirestore(workspaceCtx, created);
+      }
       setSelectedTenderId(newId);
       setShowNewTenderModal(false);
       setExternalImportOpen(false);
@@ -620,7 +655,7 @@ export default function App() {
         created.numeroPregao,
         `Analisou edital via IA e extraiu ${created.itens.length} itens.`
       );
-      showToast("Edital analisado com IA e itens estruturados!");
+      showToast("Edital analisado com IA e salvo no Firestore!");
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Erro ao processar edital com IA.";
       showToast(msg, "error");
@@ -766,13 +801,18 @@ export default function App() {
       status: isSafe ? "Lance Seguro" : "Abaixo do Piso!",
     };
 
+    const nextHistory = [newEntry, ...(tender.historicoLances || [])].slice(0, 100);
     setTenders((prev) =>
-      prev.map((t) =>
-        t.id === tender.id
-          ? { ...t, historicoLances: [newEntry, ...(t.historicoLances || [])] }
-          : t
-      )
+      prev.map((t) => (t.id === tender.id ? { ...t, historicoLances: nextHistory } : t))
     );
+
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tender.id, {
+        historicoLances: nextHistory,
+      }).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao registrar lance.", "error")
+      );
+    }
 
     logAudit(
       tender.numeroPregao,
@@ -784,6 +824,9 @@ export default function App() {
   const handleBatchApproveTenders = (idsToApprove: string[]) => {
     if (!idsToApprove || idsToApprove.length === 0) return;
     const approver = authUser?.nome || "Gestor Financeiro";
+    const approvedAt = new Date().toISOString();
+    const obs = "Preços e margens aprovados para disputa.";
+
     setTenders((prev) =>
       prev.map((t) =>
         idsToApprove.includes(t.id)
@@ -791,12 +834,26 @@ export default function App() {
               ...t,
               status: "Aprovado para Disputa",
               aprovadoPor: approver,
-              dataAprovacao: new Date().toISOString(),
-              observacaoFinanceiro: "Preços e margens aprovados para disputa.",
+              dataAprovacao: approvedAt,
+              observacaoFinanceiro: obs,
             }
           : t
       )
     );
+
+    if (workspaceCtx) {
+      for (const id of idsToApprove) {
+        void updateTenderInFirestore(workspaceCtx, id, {
+          status: "Aprovado para Disputa",
+          aprovadoPor: approver,
+          dataAprovacao: approvedAt,
+          observacaoFinanceiro: obs,
+        }).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao aprovar cotação.", "error")
+        );
+      }
+    }
+
     logAudit(
       `Lote (${idsToApprove.length} licitações)`,
       `Aprovou ${idsToApprove.length} cotação(ões) em lote para disputa.`
@@ -824,25 +881,26 @@ export default function App() {
     currentPin?: string;
     newPin: string;
   }): Promise<{ ok: boolean; error?: string }> => {
-    if (!authToken) return { ok: false, error: "Sessão expirada." };
+    if (!workspaceCtx || !authUser) return { ok: false, error: "Sessão expirada." };
     try {
-      const res = await fetch("/api/auth/pin", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        return { ok: false, error: data.error || "Não foi possível atualizar o PIN." };
+      const result = await updateWorkspacePinInFirestore(
+        workspaceCtx,
+        authUser.role,
+        payload.targetRole,
+        payload.currentPin,
+        payload.newPin
+      );
+      if (!result.ok) {
+        return result;
       }
-      logAudit("Segurança", `Atualizou o PIN de acesso do perfil ${payload.targetRole}.`);
-      showToast(`PIN do perfil ${payload.targetRole.toUpperCase()} atualizado com sucesso!`);
+      logAudit("Segurança", `Atualizou o PIN de acesso do perfil ${payload.targetRole} na nuvem.`);
+      showToast(`PIN do perfil ${payload.targetRole.toUpperCase()} atualizado no Firestore!`);
       return { ok: true };
-    } catch {
-      return { ok: false, error: "Erro de comunicação ao atualizar PIN." };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Erro ao atualizar PIN no Firestore.",
+      };
     }
   };
 
@@ -916,24 +974,22 @@ export default function App() {
         throw new Error(data.error || "Não foi possível ler a validade do documento.");
       }
 
-      if (docId) {
-        setComplianceDocs((prev) =>
-          prev.map((d) =>
-            d.id === docId
-              ? {
-                  ...d,
-                  emissao: data.emissao || d.emissao,
-                  validade: data.validade || d.validade,
-                  orgaoEmissor: data.orgaoEmissor || d.orgaoEmissor,
-                  arquivoNome: file.name,
-                  arquivoDataUrl: dataUrl,
-                  codigoAutenticacao: data.codigoAutenticacao || d.codigoAutenticacao,
-                  observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
-                }
-              : d
-          )
-        );
-        logAudit("Documentos", `Anexou ${file.name} em "${targetDoc?.nome}". Validade detectada: ${data.validade}.`);
+      if (docId && targetDoc) {
+        const updatedDoc: ComplianceDoc = {
+          ...targetDoc,
+          emissao: data.emissao || targetDoc.emissao,
+          validade: data.validade || targetDoc.validade,
+          orgaoEmissor: data.orgaoEmissor || targetDoc.orgaoEmissor,
+          arquivoNome: file.name,
+          arquivoDataUrl: dataUrl,
+          codigoAutenticacao: data.codigoAutenticacao || targetDoc.codigoAutenticacao,
+          observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
+        };
+        setComplianceDocs((prev) => prev.map((d) => (d.id === docId ? updatedDoc : d)));
+        if (workspaceCtx) {
+          await upsertComplianceDocInFirestore(workspaceCtx, updatedDoc, false);
+        }
+        logAudit("Documentos", `Anexou ${file.name} em "${targetDoc.nome}". Validade detectada: ${data.validade}.`);
       } else {
         const newDoc: ComplianceDoc = {
           id: `doc-${Date.now()}`,
@@ -947,10 +1003,13 @@ export default function App() {
           observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
         };
         setComplianceDocs((prev) => [newDoc, ...prev]);
+        if (workspaceCtx) {
+          await upsertComplianceDocInFirestore(workspaceCtx, newDoc, true);
+        }
         logAudit("Documentos", `Adicionou documento "${newDoc.nome}" com validade ${newDoc.validade}.`);
       }
 
-      showToast(`Documento lido! Validade identificada: ${data.validade}`);
+      showToast(`Documento lido e salvo na nuvem! Validade: ${data.validade}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Erro ao ler documento.", "error");
     }
@@ -980,11 +1039,14 @@ export default function App() {
         return false;
       }
       setCertificate(data.certificate);
+      if (workspaceCtx) {
+        await saveWorkspaceCertificateMeta(workspaceCtx, data.certificate);
+      }
       logAudit(
         "Certificado Digital",
         `Validou certificado A1 de ${data.certificate.titular} (${data.certificate.cnpjTitular}).`
       );
-      showToast(`Certificado Digital validado: ${data.certificate.titular}`);
+      showToast(`Certificado Digital validado e salvo na nuvem: ${data.certificate.titular}`);
       return true;
     } catch {
       showToast("Erro de comunicação ao validar certificado.", "error");
@@ -999,6 +1061,9 @@ export default function App() {
       headers: { Authorization: `Bearer ${authToken}` },
     }).catch(() => {});
     setCertificate(null);
+    if (workspaceCtx) {
+      await saveWorkspaceCertificateMeta(workspaceCtx, null).catch(() => {});
+    }
     showToast("Certificado Digital removido.", "info");
   };
 
@@ -1009,56 +1074,63 @@ export default function App() {
     cargo: string;
     role: ActiveRole;
   }): Promise<boolean> => {
-    if (!authToken) return false;
+    if (!workspaceCtx) return false;
+    const emailClean = payload.email.trim().toLowerCase();
+    if (users.some((u) => u.email.toLowerCase() === emailClean)) {
+      showToast("Já existe um membro cadastrado com este e-mail.", "error");
+      return false;
+    }
+    const created: RbacUser = {
+      id: `u-${Date.now()}`,
+      nome: payload.nome.trim(),
+      email: emailClean,
+      whatsapp: payload.whatsapp.trim(),
+      cargo:
+        payload.cargo.trim() ||
+        (payload.role === "admin"
+          ? "Administrador"
+          : payload.role === "financeiro"
+            ? "Gestor Financeiro"
+            : "Analista de Licitações"),
+      role: payload.role,
+      isDefaultApprover: payload.role === "financeiro",
+    };
+
     try {
-      const res = await fetch("/api/auth/users", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json().catch(() => ({}))) as { user?: RbacUser; error?: string };
-      if (!res.ok || !data.user) {
-        showToast(data.error || "Erro ao cadastrar membro.", "error");
-        return false;
-      }
-      setUsers((prev) => [...prev, data.user!]);
-      logAudit("Equipe", `Adicionou membro ${data.user.nome} (${data.user.role}).`);
-      showToast(`Membro ${data.user.nome} adicionado com sucesso!`);
+      await createTeamMemberInFirestore(workspaceCtx, created);
+      logAudit("Equipe", `Adicionou membro ${created.nome} (${created.role}).`);
+      showToast(`Membro ${created.nome} salvo no Firestore!`);
       return true;
-    } catch {
-      showToast("Erro de comunicação ao cadastrar membro.", "error");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Erro ao cadastrar membro.", "error");
       return false;
     }
   };
 
   const handleDeleteServerUser = async (userId: string): Promise<void> => {
-    if (!authToken) return;
+    if (!workspaceCtx) return;
     try {
-      const res = await fetch(`/api/auth/users/${encodeURIComponent(userId)}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        showToast(data.error || "Erro ao remover membro.", "error");
-        return;
-      }
-      setUsers((prev) => prev.filter((u) => u.id !== userId));
+      await deleteTeamMemberInFirestore(workspaceCtx, userId);
       logAudit("Equipe", `Removeu membro ${userId}.`);
       showToast("Membro removido com sucesso.", "info");
-    } catch {
-      showToast("Erro ao remover membro.", "error");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Erro ao remover membro.", "error");
     }
   };
 
-  // Show PIN login screen if not authenticated
-  if (!authToken || !authUser) {
+  // Show Cloud Google Auth + PIN login screen if not unlocked
+  if (!firebaseUser || !workspaceCtx || !authToken || !authUser) {
     return (
       <AuthScreen
-        loadingStatus={authStatusLoading}
+        firebaseLoading={firebaseLoading}
+        firebaseUser={firebaseUser}
+        workspaceCtx={workspaceCtx}
+        workspaceInitError={workspaceInitError}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignOut={handleGoogleSignOut}
+        onRetryInit={async () => {
+          if (firebaseUser) await initWorkspaceForUser(firebaseUser);
+        }}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -1186,6 +1258,11 @@ export default function App() {
                       : t
                   )
                 );
+                void updateTenderInFirestore(workspaceCtx, tender.id, {
+                  status: "Aguardando Aprovação Financeira",
+                }).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao atualizar status.", "error")
+                );
                 setApprovalWhatsappModal({ open: true, tender });
                 logAudit(tender.numeroPregao, "Solicitou aprovação financeira de preços.");
               }}
@@ -1204,13 +1281,19 @@ export default function App() {
                 setAuditorModal({ open: true, item, adText: "", loading: false, result: null })
               }
               onUpdateItem={updateTenderItem}
-              onUpdateEmpenho={(tenderId, patch: Partial<TenderEmpenho>) =>
+              onUpdateEmpenho={(tenderId, patch: Partial<TenderEmpenho>) => {
+                const current = tenders.find((t) => t.id === tenderId);
+                if (!current) return;
+                const nextEmpenho = { ...current.empenho, ...patch };
                 setTenders((prev) =>
-                  prev.map((t) =>
-                    t.id === tenderId ? { ...t, empenho: { ...t.empenho, ...patch } } : t
-                  )
-                )
-              }
+                  prev.map((t) => (t.id === tenderId ? { ...t, empenho: nextEmpenho } : t))
+                );
+                void updateTenderInFirestore(workspaceCtx, tenderId, {
+                  empenho: nextEmpenho,
+                }).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar empenho.", "error")
+                );
+              }}
               onNotifyToast={showToast}
             />
           )}
@@ -1226,20 +1309,23 @@ export default function App() {
               onUpdateItem={updateTenderItem}
               onQuickUndercut={handleQuickUndercut}
               onRegisterBidLog={handleRegisterBidLog}
-              onUpdateDossieStatus={(tenderId, docId, status) =>
+              onUpdateDossieStatus={(tenderId, docId, status) => {
+                const current = tenders.find((t) => t.id === tenderId);
+                if (!current) return;
+                const nextDossie = current.dossieDisputa.map((d) =>
+                  d.id === docId ? { ...d, status } : d
+                );
                 setTenders((prev) =>
                   prev.map((t) =>
-                    t.id === tenderId
-                      ? {
-                          ...t,
-                          dossieDisputa: t.dossieDisputa.map((d) =>
-                            d.id === docId ? { ...d, status } : d
-                          ),
-                        }
-                      : t
+                    t.id === tenderId ? { ...t, dossieDisputa: nextDossie } : t
                   )
-                )
-              }
+                );
+                void updateTenderInFirestore(workspaceCtx, tenderId, {
+                  dossieDisputa: nextDossie,
+                }).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar dossiê.", "error")
+                );
+              }}
               onNotifyToast={showToast}
             />
           )}
@@ -1248,59 +1334,70 @@ export default function App() {
             <SuppliersView
               suppliers={suppliers}
               onAddSupplier={(sup) => {
-                setSuppliers((prev) => [
-                  { ...sup, id: `sup-${Date.now()}`, produtos: [], ocorrencias: [] },
-                  ...prev,
-                ]);
+                const created: Supplier = {
+                  ...sup,
+                  id: `sup-${Date.now()}`,
+                  produtos: [],
+                  ocorrencias: [],
+                };
+                setSuppliers((prev) => [created, ...prev]);
+                void createSupplierInFirestore(workspaceCtx, created).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar fornecedor.", "error")
+                );
                 logAudit("Fornecedores", `Cadastrou fornecedor ${sup.nomeFantasia}.`);
-                showToast("Fornecedor cadastrado!");
+                showToast("Fornecedor cadastrado e salvo na nuvem!");
               }}
               onDeleteSupplier={(supId) => {
                 setSuppliers((prev) => prev.filter((s) => s.id !== supId));
+                void deleteSupplierInFirestore(workspaceCtx, supId).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao excluir fornecedor.", "error")
+                );
                 logAudit("Fornecedores", `Removeu fornecedor ${supId}.`);
                 showToast("Fornecedor excluído.", "info");
               }}
               onLookupCnpj={handleLookupReceitaCnpj}
               onAddProduct={(supId, nome, preco) => {
+                const target = suppliers.find((s) => s.id === supId);
+                if (!target) return;
+                const nextProdutos = [
+                  ...target.produtos,
+                  {
+                    id: `p-${Date.now()}`,
+                    nome,
+                    preco,
+                    dataCotacao: new Date().toISOString().slice(0, 10),
+                  },
+                ];
                 setSuppliers((prev) =>
-                  prev.map((s) =>
-                    s.id === supId
-                      ? {
-                          ...s,
-                          produtos: [
-                            ...s.produtos,
-                            {
-                              id: `p-${Date.now()}`,
-                              nome,
-                              preco,
-                              dataCotacao: new Date().toISOString().slice(0, 10),
-                            },
-                          ],
-                        }
-                      : s
-                  )
+                  prev.map((s) => (s.id === supId ? { ...s, produtos: nextProdutos } : s))
+                );
+                void updateSupplierInFirestore(workspaceCtx, supId, {
+                  produtos: nextProdutos,
+                }).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar produto.", "error")
                 );
                 showToast("Preço salvo no catálogo do fornecedor!");
               }}
               onAddIncident={(supId, tipo, obs) => {
+                const target = suppliers.find((s) => s.id === supId);
+                if (!target) return;
+                const nextOcorrencias = [
+                  ...(target.ocorrencias || []),
+                  {
+                    id: `oc-${Date.now()}`,
+                    tipo,
+                    data: new Date().toISOString().slice(0, 10),
+                    edital: "Registro Interno",
+                    observacao: obs,
+                  },
+                ];
                 setSuppliers((prev) =>
-                  prev.map((s) =>
-                    s.id === supId
-                      ? {
-                          ...s,
-                          ocorrencias: [
-                            ...(s.ocorrencias || []),
-                            {
-                              id: `oc-${Date.now()}`,
-                              tipo,
-                              data: new Date().toISOString().slice(0, 10),
-                              edital: "Registro Interno",
-                              observacao: obs,
-                            },
-                          ],
-                        }
-                      : s
-                  )
+                  prev.map((s) => (s.id === supId ? { ...s, ocorrencias: nextOcorrencias } : s))
+                );
+                void updateSupplierInFirestore(workspaceCtx, supId, {
+                  ocorrencias: nextOcorrencias,
+                }).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar ocorrência.", "error")
                 );
                 showToast("Ocorrência registrada no histórico do fornecedor.", "info");
               }}
@@ -1310,14 +1407,20 @@ export default function App() {
           {activeTab === "documentos" && (
             <ComplianceDocsView
               docs={complianceDocs}
-              onUpdateValidity={(docId, validade) =>
+              onUpdateValidity={(docId, validade) => {
                 setComplianceDocs((prev) =>
                   prev.map((d) => (d.id === docId ? { ...d, validade } : d))
-                )
-              }
+                );
+                void updateComplianceValidityInFirestore(workspaceCtx, docId, validade).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao atualizar validade.", "error")
+                );
+              }}
               onAttachAndReadDoc={handleAttachAndReadComplianceDoc}
               onDeleteDoc={(docId) => {
                 setComplianceDocs((prev) => prev.filter((d) => d.id !== docId));
+                void deleteComplianceDocInFirestore(workspaceCtx, docId).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao excluir documento.", "error")
+                );
                 showToast("Documento removido.", "info");
               }}
             />
@@ -1333,46 +1436,55 @@ export default function App() {
               onLookupCnpj={handleLookupReceitaCnpj}
               onAddFinancialRecord={(record, supplierInfo?: SupplierAutoRegisterInfo) => {
                 setFinancialRecords((prev) => [record, ...prev]);
+                void createFinancialRecordInFirestore(workspaceCtx, record).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar registro financeiro.", "error")
+                );
 
-                // Auto-register supplier if not yet in suppliers list
+                // Auto-register or update supplier in Firestore when NF is inserted
                 let autoCreated = false;
                 if (supplierInfo?.nome?.trim()) {
                   const normCnpj = (supplierInfo.cnpj || "").replace(/\D/g, "");
                   const normName = supplierInfo.nome.trim().toLowerCase();
 
-                  setSuppliers((prev) => {
-                    const existingIdx = prev.findIndex((s) => {
-                      const sCnpj = (s.cnpj || "").replace(/\D/g, "");
-                      if (normCnpj && sCnpj && sCnpj === normCnpj) return true;
-                      return (
-                        s.nomeFantasia.trim().toLowerCase() === normName ||
-                        s.razaoSocial.trim().toLowerCase() === normName
-                      );
-                    });
+                  const existingSupplier = suppliers.find((s) => {
+                    const sCnpj = (s.cnpj || "").replace(/\D/g, "");
+                    if (normCnpj && sCnpj && sCnpj === normCnpj) return true;
+                    return (
+                      s.nomeFantasia.trim().toLowerCase() === normName ||
+                      s.razaoSocial.trim().toLowerCase() === normName
+                    );
+                  });
 
-                    const newProd =
-                      record.itensCobertos && record.valorCompra > 0
-                        ? {
-                            id: `p-${Date.now()}`,
-                            nome: `${record.itensCobertos.slice(0, 70)} (NF #${record.numeroNfCompra})`,
-                            preco: record.valorCompra,
-                            dataCotacao: record.dataRegistro,
-                          }
-                        : null;
+                  const newProd =
+                    record.itensCobertos && record.valorCompra > 0
+                      ? {
+                          id: `p-${Date.now()}`,
+                          nome: `${record.itensCobertos.slice(0, 70)} (NF #${record.numeroNfCompra})`,
+                          preco: record.valorCompra,
+                          dataCotacao: record.dataRegistro,
+                        }
+                      : null;
 
-                    if (existingIdx >= 0) {
-                      return prev.map((s, idx) =>
-                        idx === existingIdx
-                          ? {
-                              ...s,
-                              cnpj: s.cnpj || supplierInfo.cnpj || "",
-                              cidadeUf: s.cidadeUf || supplierInfo.cidadeUf || "",
-                              produtos: newProd ? [newProd, ...s.produtos] : s.produtos,
-                            }
-                          : s
-                      );
-                    }
-
+                  if (existingSupplier) {
+                    const updatedSupplier: Supplier = {
+                      ...existingSupplier,
+                      cnpj: existingSupplier.cnpj || supplierInfo.cnpj || "",
+                      cidadeUf: existingSupplier.cidadeUf || supplierInfo.cidadeUf || "",
+                      produtos: newProd
+                        ? [newProd, ...existingSupplier.produtos]
+                        : existingSupplier.produtos,
+                    };
+                    setSuppliers((prev) =>
+                      prev.map((s) => (s.id === existingSupplier.id ? updatedSupplier : s))
+                    );
+                    void updateSupplierInFirestore(workspaceCtx, existingSupplier.id, {
+                      cnpj: updatedSupplier.cnpj,
+                      cidadeUf: updatedSupplier.cidadeUf,
+                      produtos: updatedSupplier.produtos,
+                    }).catch((e) =>
+                      showToast(e instanceof Error ? e.message : "Erro ao atualizar fornecedor.", "error")
+                    );
+                  } else {
                     autoCreated = true;
                     const created: Supplier = {
                       id: `sup-${Date.now()}`,
@@ -1387,8 +1499,11 @@ export default function App() {
                       produtos: newProd ? [newProd] : [],
                       ocorrencias: [],
                     };
-                    return [created, ...prev];
-                  });
+                    setSuppliers((prev) => [created, ...prev]);
+                    void createSupplierInFirestore(workspaceCtx, created).catch((e) =>
+                      showToast(e instanceof Error ? e.message : "Erro ao cadastrar fornecedor.", "error")
+                    );
+                  }
                 }
 
                 logAudit(
@@ -1397,17 +1512,20 @@ export default function App() {
                 );
                 showToast(
                   autoCreated
-                    ? `NF salva e fornecedor "${record.fornecedor}" cadastrado automaticamente!`
-                    : "Notas Fiscais de Entrada/Saída e custos registrados!"
+                    ? `NF salva no Firestore e fornecedor "${record.fornecedor}" cadastrado automaticamente!`
+                    : "Notas Fiscais de Entrada/Saída e custos salvos no Firestore!"
                 );
               }}
-              onUpdateRecordStatus={(recordId, status) =>
+              onUpdateRecordStatus={(recordId, status) => {
                 setFinancialRecords((prev) =>
                   prev.map((r) =>
                     r.id === recordId ? { ...r, statusRecebimento: status } : r
                   )
-                )
-              }
+                );
+                void updateFinancialStatusInFirestore(workspaceCtx, recordId, status).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao atualizar status.", "error")
+                );
+              }}
             />
           )}
 
@@ -1422,6 +1540,10 @@ export default function App() {
               onLookupCnpj={handleLookupReceitaCnpj}
               onIssueNfe={(nfe) => {
                 setIssuedNfes((prev) => [nfe, ...prev]);
+                void createIssuedNfeInFirestore(workspaceCtx, nfe).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao salvar NF-e.", "error")
+                );
+
                 const finRec: FinancialRecord = {
                   id: `fin-nfe-${Date.now()}`,
                   licitacaoId: nfe.licitacaoId,
@@ -1444,17 +1566,24 @@ export default function App() {
                   dataRegistro: nfe.dataEmissao.slice(0, 10),
                 };
                 setFinancialRecords((prev) => [finRec, ...prev]);
+                void createFinancialRecordInFirestore(workspaceCtx, finRec).catch((e) =>
+                  showToast(e instanceof Error ? e.message : "Erro ao lançar no faturamento.", "error")
+                );
+
                 logAudit(
                   nfe.numeroPregao || `NF-e ${nfe.numero}`,
                   `Emitiu NF-e #${nfe.numero} (${nfe.destinatarioNome}) no valor de ${formatCurrency(
                     nfe.valorTotal
                   )}.`
                 );
-                showToast(`NF-e #${nfe.numero} emitida e lançada no Faturamento!`);
+                showToast(`NF-e #${nfe.numero} emitida e salva no Firestore!`);
               }}
               onCancelNfe={(nfeId) => {
                 setIssuedNfes((prev) =>
                   prev.map((n) => (n.id === nfeId ? { ...n, status: "Cancelada" } : n))
+                );
+                void updateIssuedNfeInFirestore(workspaceCtx, nfeId, { status: "Cancelada" }).catch(
+                  (e) => showToast(e instanceof Error ? e.message : "Erro ao cancelar NF-e.", "error")
                 );
                 logAudit("NF-e", `Cancelou NF-e ${nfeId}.`);
                 showToast("NF-e marcada como Cancelada.", "info");
@@ -1462,6 +1591,9 @@ export default function App() {
               onAddCorrectionLetter={(nfeId, texto) => {
                 setIssuedNfes((prev) =>
                   prev.map((n) => (n.id === nfeId ? { ...n, cartaCorrecao: texto } : n))
+                );
+                void updateIssuedNfeInFirestore(workspaceCtx, nfeId, { cartaCorrecao: texto }).catch(
+                  (e) => showToast(e instanceof Error ? e.message : "Erro ao salvar CC-e.", "error")
                 );
                 logAudit("NF-e", `Registrou CC-e na NF-e ${nfeId}.`);
                 showToast("Carta de Correção (CC-e) registrada!");
@@ -1478,7 +1610,15 @@ export default function App() {
               issuedNfes={issuedNfes}
               certificate={certificate}
               monthlyBillingGoal={monthlyBillingGoal}
-              onUpdateBillingGoal={setMonthlyBillingGoal}
+              onUpdateBillingGoal={(nextGoal) => {
+                setMonthlyBillingGoal(nextGoal);
+                if (billingGoalTimerRef.current) clearTimeout(billingGoalTimerRef.current);
+                billingGoalTimerRef.current = setTimeout(() => {
+                  void saveWorkspaceBillingGoal(workspaceCtx, nextGoal).catch((e) =>
+                    showToast(e instanceof Error ? e.message : "Erro ao salvar meta.", "error")
+                  );
+                }, 400);
+              }}
               onGoToNfeBilling={() => setActiveTab("faturamento-nfe")}
               onBatchApprove={handleBatchApproveTenders}
               onOpenQuotation={(id) => {
@@ -1487,11 +1627,21 @@ export default function App() {
                 setActiveTab("analisador");
               }}
               onOpenRejectModal={(tenderId) => setRejectModal({ open: true, tenderId })}
-              onUpdatePortalFee={(id, patch: Partial<PortalFee>) =>
+              onUpdatePortalFee={(id, patch: Partial<PortalFee>) => {
                 setPortalFees((prev) =>
                   prev.map((p) => (p.id === id ? { ...p, ...patch } : p))
-                )
-              }
+                );
+                const t = portalFeeTimerRef.current.get(id);
+                if (t) clearTimeout(t);
+                portalFeeTimerRef.current.set(
+                  id,
+                  setTimeout(() => {
+                    void updatePortalFeeInFirestore(workspaceCtx, id, patch).catch((e) =>
+                      showToast(e instanceof Error ? e.message : "Erro ao salvar taxa.", "error")
+                    );
+                  }, 350)
+                );
+              }}
             />
           )}
 
@@ -1500,7 +1650,16 @@ export default function App() {
               company={company}
               users={users}
               currentAuthUser={authUser}
-              onUpdateCompany={(patch) => setCompany((prev) => ({ ...prev, ...patch }))}
+              onUpdateCompany={(patch) => {
+                const nextCompany = { ...company, ...patch };
+                setCompany(nextCompany);
+                if (companySaveTimerRef.current) clearTimeout(companySaveTimerRef.current);
+                companySaveTimerRef.current = setTimeout(() => {
+                  void saveWorkspaceCompany(workspaceCtx, nextCompany).catch((e) =>
+                    showToast(e instanceof Error ? e.message : "Erro ao salvar empresa.", "error")
+                  );
+                }, 450);
+              }}
               onUpdatePin={handleUpdateProfilePin}
               onCreateUser={handleCreateServerUser}
               onDeleteUser={handleDeleteServerUser}
@@ -1556,13 +1715,22 @@ export default function App() {
         open={rejectModal.open}
         onClose={() => setRejectModal({ open: false, tenderId: null })}
         onConfirm={(reason) => {
+          const targetId = rejectModal.tenderId;
           setTenders((prev) =>
             prev.map((t) =>
-              t.id === rejectModal.tenderId
+              t.id === targetId
                 ? { ...t, status: "Ajuste Solicitado", observacaoFinanceiro: reason }
                 : t
             )
           );
+          if (targetId) {
+            void updateTenderInFirestore(workspaceCtx, targetId, {
+              status: "Ajuste Solicitado",
+              observacaoFinanceiro: reason,
+            }).catch((e) =>
+              showToast(e instanceof Error ? e.message : "Erro ao devolver cotação.", "error")
+            );
+          }
           logAudit("Aprovação Financeira", `Devolveu cotação solicitando ajuste: ${reason}`);
           setRejectModal({ open: false, tenderId: null });
           showToast("Cotação devolvida ao Gestor Técnico.", "info");

@@ -17,10 +17,123 @@ const DATA_DIR = path.resolve(__dirname, ".data");
 const USERS_FILE = path.resolve(DATA_DIR, "users.json");
 const PINS_FILE = path.resolve(DATA_DIR, "pins.json");
 const CERT_META_FILE = path.resolve(DATA_DIR, "certificate.json");
+const FIREBASE_CONFIG_FILE = path.resolve(__dirname, "firebase-applet-config.json");
 const SESSION_SIGNING_KEY =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const revokedTokens = new Set<string>();
+
+function readFirebaseProjectId(): string {
+  try {
+    if (fs.existsSync(FIREBASE_CONFIG_FILE)) {
+      const cfg = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, "utf8")) as {
+        projectId?: string;
+      };
+      if (cfg?.projectId) return String(cfg.projectId);
+    }
+  } catch {
+    // fallback to env
+  }
+  return process.env.FIREBASE_PROJECT_ID || "";
+}
+
+let cachedGoogleCerts: Record<string, string> = {};
+let cachedGoogleCertsExpiresAt = 0;
+
+async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  if (Date.now() < cachedGoogleCertsExpiresAt && Object.keys(cachedGoogleCerts).length > 0) {
+    return cachedGoogleCerts;
+  }
+  const resp = await fetch(
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+  );
+  if (!resp.ok) {
+    throw new Error("Não foi possível obter certificados públicos do Firebase Auth.");
+  }
+  const cacheControl = resp.headers.get("cache-control") || "";
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedGoogleCerts = (await resp.json()) as Record<string, string>;
+  cachedGoogleCertsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
+  return cachedGoogleCerts;
+}
+
+interface VerifiedFirebaseToken {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  name?: string;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
+  const projectId = readFirebaseProjectId();
+  if (!projectId) {
+    throw new Error("Firebase projectId não configurado no servidor.");
+  }
+  const parts = idToken.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Token Firebase malformado.");
+  }
+  const [encodedHeader, encodedPayload, encodedSig] = parts;
+  const header = JSON.parse(Buffer.from(encodedHeader, "base64url").toString("utf8")) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8")) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  };
+
+  if (header.alg !== "RS256" || !header.kid) {
+    throw new Error("Cabeçalho JWT Firebase inválido.");
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error("Sessão Google/Firebase expirada. Faça login novamente.");
+  }
+  if (payload.iat && payload.iat > nowSec + 300) {
+    throw new Error("Token Firebase com iat inválido.");
+  }
+  if (payload.aud !== projectId) {
+    throw new Error("Token Firebase não pertence a este projeto.");
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error("Emissor do token Firebase inválido.");
+  }
+  if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
+    throw new Error("UID do usuário Firebase ausente.");
+  }
+  if (!payload.email || payload.email_verified !== true) {
+    throw new Error("É necessário usar uma conta Google com e-mail verificado.");
+  }
+
+  const certs = await getGoogleSecureTokenCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error("Chave de assinatura do token Firebase não reconhecida.");
+  }
+
+  const verifier = crypto.createVerify("RSA-SHA256");
+  verifier.update(`${encodedHeader}.${encodedPayload}`);
+  verifier.end();
+  const sigBuf = Buffer.from(encodedSig, "base64url");
+  if (!verifier.verify(certPem, sigBuf)) {
+    throw new Error("Assinatura do token Firebase inválida.");
+  }
+
+  return {
+    uid: payload.sub,
+    email: payload.email,
+    emailVerified: true,
+    name: payload.name,
+  };
+}
 
 type UserRole = "admin" | "tecnico" | "financeiro";
 
@@ -499,6 +612,37 @@ async function startServer() {
     const publicUser = getProfileUser(matchedRole);
     const token = signAuthToken(publicUser);
     res.json({ token, user: publicUser });
+  });
+
+  // Exchange a verified Firebase Auth Google ID token + Firestore-validated role for a server API session token
+  app.post("/api/auth/firebase-session", async (req, res) => {
+    const idToken = String(req.body?.idToken || "").trim();
+    const roleRaw = String(req.body?.role || "");
+    const role: UserRole | null =
+      roleRaw === "admin" || roleRaw === "financeiro" || roleRaw === "tecnico"
+        ? roleRaw
+        : null;
+
+    if (!idToken || !role) {
+      res.status(400).json({ error: "Token Firebase e perfil de acesso são obrigatórios." });
+      return;
+    }
+
+    try {
+      const verified = await verifyFirebaseIdToken(idToken);
+      const baseUser = getProfileUser(role);
+      const sessionUser: PublicUser = {
+        ...baseUser,
+        id: verified.uid,
+        email: verified.email,
+        nome: verified.name || baseUser.nome,
+      };
+      const token = signAuthToken(sessionUser);
+      res.json({ token, user: sessionUser });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Falha ao validar sessão Firebase.";
+      res.status(401).json({ error: msg });
+    }
   });
 
   // Update PIN inside logged-in profile (Admin can also update Financeiro / Técnico PINs)

@@ -1,0 +1,319 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated Google user profile and workspace mapping.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "workspaceId", "createdAt", "updatedAt"]
+    },
+    "AdminEntry": {
+      "title": "AdminEntry",
+      "description": "Authoritative admin user entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "WorkspaceConfig": {
+      "title": "WorkspaceConfig",
+      "description": "Root workspace state holding company profile, billing goal, global defaults, and A1 certificate metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthlyBillingGoal": { "type": "number" },
+        "company": { "type": "object" },
+        "globalParams": { "type": "object" },
+        "certificateMeta": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "monthlyBillingGoal", "company", "globalParams", "createdAt", "updatedAt"]
+    },
+    "PinConfig": {
+      "title": "PinConfig",
+      "description": "Salted PBKDF2-SHA256 PIN hash configuration per RBAC profile role.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["admin", "financeiro", "tecnico"], "maxLength": 20 },
+        "pinHash": { "type": "string", "minLength": 32, "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "salt": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-f0-9]+$" },
+        "iterations": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "pinHash", "salt", "iterations", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Tender": {
+      "title": "Tender",
+      "description": "Public tender / licitação process with items, risks, empenho, dossier, and bid history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgao": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "numeroPregao": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "portal": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "objeto": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "dataSessao": { "type": "string", "maxLength": 64 },
+        "prazoImpugnacao": { "type": "string", "maxLength": 64 },
+        "valorEstimado": { "type": "number" },
+        "criterioJulgamento": { "type": "string", "maxLength": 150 },
+        "status": {
+          "type": "string",
+          "enum": ["Em Cotação", "Aguardando Aprovação Financeira", "Aprovado para Disputa", "Ajuste Solicitado"],
+          "maxLength": 60
+        },
+        "resultado": { "type": "string", "maxLength": 80 },
+        "valorFinalVencedor": { "type": "number" },
+        "observacaoFinanceiro": { "type": "string", "maxLength": 1000 },
+        "aprovadoPor": { "type": "string", "maxLength": 150 },
+        "dataAprovacao": { "type": "string", "maxLength": 64 },
+        "empenho": { "type": "object" },
+        "dossieDisputa": { "type": "array" },
+        "historicoLances": { "type": "array" },
+        "riscos": { "type": "object" },
+        "itens": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "orgao", "numeroPregao", "portal", "objeto", "status", "valorEstimado", "itens", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier catalog and CNPJ registration automatically populated from NF entries or manual registration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "razaoSocial": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "nomeFantasia": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "cnpj": { "type": "string", "maxLength": 32 },
+        "categoria": { "type": "string", "maxLength": 120 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "cidadeUf": { "type": "string", "maxLength": 120 },
+        "prazoEntrega": { "type": "string", "maxLength": 80 },
+        "avaliacao": { "type": "number" },
+        "produtos": { "type": "array" },
+        "ocorrencias": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "razaoSocial", "nomeFantasia", "produtos", "ocorrencias", "createdAt", "updatedAt"]
+    },
+    "ComplianceDoc": {
+      "title": "ComplianceDoc",
+      "description": "Compliance certificate/document metadata with AI-extracted validity dates and bounded preview.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "emissao": { "type": "string", "maxLength": 32 },
+        "validade": { "type": "string", "maxLength": 32 },
+        "orgaoEmissor": { "type": "string", "maxLength": 200 },
+        "arquivoNome": { "type": "string", "maxLength": 255 },
+        "arquivoDataUrl": { "type": "string", "maxLength": 300000 },
+        "codigoAutenticacao": { "type": "string", "maxLength": 200 },
+        "observacaoLeitura": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "nome", "emissao", "validade", "orgaoEmissor", "createdAt", "updatedAt"]
+    },
+    "FinancialRecord": {
+      "title": "FinancialRecord",
+      "description": "Financial DRE record linking tender, purchase NF, sales NF, freight, and tax costs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "licitacaoId": { "type": "string", "maxLength": 128 },
+        "numeroPregao": { "type": "string", "maxLength": 150 },
+        "orgao": { "type": "string", "maxLength": 250 },
+        "fornecedor": { "type": "string", "maxLength": 250 },
+        "itensCobertos": { "type": "string", "maxLength": 2000 },
+        "garantiaMeses": { "type": "number" },
+        "numeroNfCompra": { "type": "string", "maxLength": 64 },
+        "nfCompraNome": { "type": "string", "maxLength": 255 },
+        "numeroNfVenda": { "type": "string", "maxLength": 64 },
+        "nfVendaNome": { "type": "string", "maxLength": 255 },
+        "numeroEmpenho": { "type": "string", "maxLength": 100 },
+        "valorVenda": { "type": "number" },
+        "valorCompra": { "type": "number" },
+        "freteTotal": { "type": "number" },
+        "custoParticipacao": { "type": "number" },
+        "impostosValor": { "type": "number" },
+        "statusRecebimento": { "type": "string", "maxLength": 80 },
+        "dataRegistro": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "numeroPregao", "orgao", "fornecedor", "valorVenda", "valorCompra", "statusRecebimento", "dataRegistro", "createdAt", "updatedAt"]
+    },
+    "IssuedNfe": {
+      "title": "IssuedNfe",
+      "description": "Issued NF-e 4.00 / NFS-e document with XML, DANFE metadata, and CC-e support.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numero": { "type": "string", "maxLength": 32 },
+        "serie": { "type": "string", "maxLength": 16 },
+        "modelo": { "type": "string", "enum": ["55", "NFS-e"], "maxLength": 16 },
+        "ambiente": { "type": "string", "enum": ["Homologação", "Produção"], "maxLength": 32 },
+        "finalidade": { "type": "string", "maxLength": 64 },
+        "naturezaOperacao": { "type": "string", "maxLength": 200 },
+        "cfopPrincipal": { "type": "string", "maxLength": 16 },
+        "dataEmissao": { "type": "string", "maxLength": 64 },
+        "chaveAcesso": { "type": "string", "maxLength": 64 },
+        "protocolo": { "type": "string", "maxLength": 64 },
+        "status": {
+          "type": "string",
+          "enum": ["Autorizada (Homologação)", "Emitida (Pronta p/ SEFAZ)", "Cancelada"],
+          "maxLength": 48
+        },
+        "licitacaoId": { "type": "string", "maxLength": 128 },
+        "numeroPregao": { "type": "string", "maxLength": 150 },
+        "numeroEmpenho": { "type": "string", "maxLength": 100 },
+        "destinatarioNome": { "type": "string", "maxLength": 250 },
+        "destinatarioCnpj": { "type": "string", "maxLength": 32 },
+        "destinatarioIe": { "type": "string", "maxLength": 32 },
+        "destinatarioEndereco": { "type": "string", "maxLength": 300 },
+        "destinatarioMunicipio": { "type": "string", "maxLength": 120 },
+        "destinatarioUf": { "type": "string", "maxLength": 8 },
+        "destinatarioCep": { "type": "string", "maxLength": 16 },
+        "modalidadeFrete": { "type": "string", "maxLength": 64 },
+        "transportadoraNome": { "type": "string", "maxLength": 200 },
+        "transportadoraCnpj": { "type": "string", "maxLength": 32 },
+        "volumes": { "type": "number" },
+        "pesoBrutoKg": { "type": "number" },
+        "formaPagamento": { "type": "string", "maxLength": 100 },
+        "valorProdutos": { "type": "number" },
+        "valorFrete": { "type": "number" },
+        "valorDesconto": { "type": "number" },
+        "valorImpostosEstimados": { "type": "number" },
+        "valorTotal": { "type": "number" },
+        "informacoesComplementares": { "type": "string", "maxLength": 2000 },
+        "itens": { "type": "array" },
+        "xmlContent": { "type": "string", "maxLength": 200000 },
+        "cartaCorrecao": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "numero", "serie", "modelo", "status", "destinatarioNome", "valorTotal", "itens", "xmlContent", "createdAt", "updatedAt"]
+    },
+    "PortalFee": {
+      "title": "PortalFee",
+      "description": "Bidding portal fee rules used for unit cost & floor price calculations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "portal": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tipo": { "type": "string", "enum": ["isento", "percentual", "fixo"], "maxLength": 24 },
+        "valor": { "type": "number" },
+        "observacao": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "portal", "tipo", "valor", "observacao", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Team member directory entry for WhatsApp approval notifications and role roster.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "cargo": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "financeiro", "tecnico"], "maxLength": 24 },
+        "isDefaultApprover": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "nome", "email", "role", "isDefaultApprover", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational and security audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "user": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin", "financeiro", "tecnico"], "maxLength": 24 },
+        "process": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "timestamp", "user", "role", "process", "action", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile with PII isolated to owner or admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Explicit admin UID registry."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConfig" },
+      "description": "Workspace root settings (company profile, billing goal, A1 cert metadata)."
+    },
+    "/workspaces/{workspaceId}/pins/{role}": {
+      "schema": { "$ref": "#/entities/PinConfig" },
+      "description": "Salted PBKDF2-SHA256 PIN hashes per role (admin, financeiro, tecnico)."
+    },
+    "/workspaces/{workspaceId}/tenders/{tenderId}": {
+      "schema": { "$ref": "#/entities/Tender" },
+      "description": "Tenders / licitações and their quotation items."
+    },
+    "/workspaces/{workspaceId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Suppliers and catalog prices."
+    },
+    "/workspaces/{workspaceId}/complianceDocs/{docId}": {
+      "schema": { "$ref": "#/entities/ComplianceDoc" },
+      "description": "Compliance certificates and validity metadata."
+    },
+    "/workspaces/{workspaceId}/financialRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/FinancialRecord" },
+      "description": "Purchase/sales NFs and DRE financial entries."
+    },
+    "/workspaces/{workspaceId}/issuedNfes/{nfeId}": {
+      "schema": { "$ref": "#/entities/IssuedNfe" },
+      "description": "Issued NF-e 4.00 / NFS-e documents."
+    },
+    "/workspaces/{workspaceId}/portalFees/{feeId}": {
+      "schema": { "$ref": "#/entities/PortalFee" },
+      "description": "Portal fee rules."
+    },
+    "/workspaces/{workspaceId}/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Team members directory for WhatsApp approvals."
+    },
+    "/workspaces/{workspaceId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only operational audit logs."
+    }
+  }
+}
