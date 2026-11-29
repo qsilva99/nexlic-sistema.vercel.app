@@ -108,10 +108,11 @@ service cloud.firestore {
 
     function isValidWorkspaceConfig(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'monthlyBillingGoal', 'company', 'globalParams', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['id', 'ownerUid', 'monthlyBillingGoal', 'company', 'globalParams', 'certificateMeta', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'ownerUid', 'monthlyBillingGoal', 'monthlyProfitGoal', 'company', 'globalParams', 'certificateMeta', 'createdAt', 'updatedAt']) &&
              isValidId(data.id) &&
              isValidId(data.ownerUid) &&
              (data.monthlyBillingGoal is number && data.monthlyBillingGoal >= 0 && data.monthlyBillingGoal <= 1000000000) &&
+             (!('monthlyProfitGoal' in data) || (data.monthlyProfitGoal is number && data.monthlyProfitGoal >= 0 && data.monthlyProfitGoal <= 1000000000)) &&
              data.company is map &&
              data.company.keys().size() <= 25 &&
              data.globalParams is map &&
@@ -142,7 +143,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'ownerUid', 'orgao', 'numeroPregao', 'portal', 'objeto', 'status', 'valorEstimado', 'itens', 'createdAt', 'updatedAt']) &&
              data.keys().hasOnly([
                'id', 'ownerUid', 'orgao', 'numeroPregao', 'portal', 'objeto',
-               'dataSessao', 'prazoImpugnacao', 'valorEstimado', 'criterioJulgamento',
+               'dataSessao', 'prazoImpugnacao', 'valorEstimado', 'categoria', 'criterioJulgamento',
                'status', 'resultado', 'valorFinalVencedor', 'observacaoFinanceiro',
                'aprovadoPor', 'dataAprovacao', 'empenho', 'dossieDisputa',
                'historicoLances', 'riscos', 'itens', 'createdAt', 'updatedAt'
@@ -156,6 +157,7 @@ service cloud.firestore {
              isOptionalString(data, 'dataSessao', 64) &&
              isOptionalString(data, 'prazoImpugnacao', 64) &&
              data.valorEstimado is number && data.valorEstimado >= 0 &&
+             isOptionalString(data, 'categoria', 120) &&
              isOptionalString(data, 'criterioJulgamento', 150) &&
              isValidString(data.status, 1, 60) &&
              (data.status in ['Em Cotação', 'Aguardando Aprovação Financeira', 'Aprovado para Disputa', 'Ajuste Solicitado']) &&
@@ -224,7 +226,8 @@ service cloud.firestore {
                'itensCobertos', 'garantiaMeses', 'numeroNfCompra', 'nfCompraNome',
                'numeroNfVenda', 'nfVendaNome', 'numeroEmpenho', 'valorVenda',
                'valorCompra', 'freteTotal', 'custoParticipacao', 'impostosValor',
-               'statusRecebimento', 'dataRegistro', 'createdAt', 'updatedAt'
+               'statusRecebimento', 'dataRegistro', 'dataEntregaAtesto', 'prazoPagamentoDias',
+               'categoria', 'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.id) &&
              isValidId(data.ownerUid) &&
@@ -246,6 +249,9 @@ service cloud.firestore {
              (!('impostosValor' in data) || data.impostosValor is number) &&
              isValidString(data.statusRecebimento, 1, 80) &&
              isValidString(data.dataRegistro, 1, 32) &&
+             isOptionalString(data, 'dataEntregaAtesto', 32) &&
+             (!('prazoPagamentoDias' in data) || (data.prazoPagamentoDias is number && data.prazoPagamentoDias >= 0 && data.prazoPagamentoDias <= 365)) &&
+             isOptionalString(data, 'categoria', 120) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -350,6 +356,61 @@ service cloud.firestore {
              data.createdAt is timestamp;
     }
 
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'sku', 'nome', 'categoria', 'unidade', 'localizacao', 'quantidadeAtual', 'estoqueMinimo', 'custoMedioUnitario', 'ultimaAtualizacao', 'reservas', 'movimentacoes', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'id', 'ownerUid', 'sku', 'nome', 'categoria', 'unidade', 'localizacao',
+               'quantidadeAtual', 'estoqueMinimo', 'custoMedioUnitario', 'licitacaoId',
+               'numeroPregao', 'nfCompra', 'fornecedorNome', 'ultimaAtualizacao',
+               'reservas', 'movimentacoes', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.ownerUid) &&
+             isValidString(data.sku, 1, 64) &&
+             isValidString(data.nome, 1, 250) &&
+             isValidString(data.categoria, 1, 120) &&
+             isValidString(data.unidade, 1, 24) &&
+             isValidString(data.localizacao, 0, 150) &&
+             data.quantidadeAtual is number && data.quantidadeAtual >= 0 &&
+             data.estoqueMinimo is number && data.estoqueMinimo >= 0 &&
+             data.custoMedioUnitario is number && data.custoMedioUnitario >= 0 &&
+             isOptionalString(data, 'licitacaoId', 128) &&
+             isOptionalString(data, 'numeroPregao', 150) &&
+             isOptionalString(data, 'nfCompra', 64) &&
+             isOptionalString(data, 'fornecedorNome', 200) &&
+             isValidString(data.ultimaAtualizacao, 1, 64) &&
+             (data.reservas is list && data.reservas.size() <= 100 && (data.reservas.size() == 0 || data.reservas[0] is map)) &&
+             (data.movimentacoes is list && data.movimentacoes.size() <= 200 && (data.movimentacoes.size() == 0 || data.movimentacoes[0] is map)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidArpContract(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'numeroAta', 'numeroPregao', 'orgao', 'objeto', 'dataAssinatura', 'dataVigenciaFim', 'status', 'itens', 'empenhosParciais', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'id', 'ownerUid', 'licitacaoId', 'numeroAta', 'numeroPregao', 'orgao',
+               'cnpjOrgao', 'objeto', 'categoria', 'dataAssinatura', 'dataVigenciaFim',
+               'status', 'itens', 'empenhosParciais', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.id) &&
+             isValidId(data.ownerUid) &&
+             isOptionalString(data, 'licitacaoId', 128) &&
+             isValidString(data.numeroAta, 1, 120) &&
+             isValidString(data.numeroPregao, 1, 150) &&
+             isValidString(data.orgao, 1, 300) &&
+             isOptionalString(data, 'cnpjOrgao', 32) &&
+             isValidString(data.objeto, 1, 2000) &&
+             isOptionalString(data, 'categoria', 120) &&
+             isValidString(data.dataAssinatura, 1, 32) &&
+             isValidString(data.dataVigenciaFim, 1, 32) &&
+             isValidString(data.status, 1, 32) &&
+             (data.status in ['Vigente', 'Encerrada', 'Renovada']) &&
+             (data.itens is list && data.itens.size() <= 200 && (data.itens.size() == 0 || data.itens[0] is map)) &&
+             (data.empenhosParciais is list && data.empenhosParciais.size() <= 200 && (data.empenhosParciais.size() == 0 || data.empenhosParciais[0] is map)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // COLLECTION RULES
     // =========================================================================
@@ -407,7 +468,7 @@ service cloud.firestore {
                     incoming().id == existing().id &&
                     incoming().ownerUid == existing().ownerUid &&
                     hasValidTimestampsOnUpdate() &&
-                    incoming().diff(existing()).affectedKeys().hasOnly(['company', 'monthlyBillingGoal', 'globalParams', 'certificateMeta', 'updatedAt']);
+                    incoming().diff(existing()).affectedKeys().hasOnly(['company', 'monthlyBillingGoal', 'monthlyProfitGoal', 'globalParams', 'certificateMeta', 'updatedAt']);
       allow delete: if isValidId(workspaceId) && isAdmin();
 
       match /pins/{role} {
@@ -453,9 +514,9 @@ service cloud.firestore {
                       (
                         isAdmin() ||
                         incoming().diff(existing()).affectedKeys().hasOnly([
-                          'status', 'resultado', 'valorFinalVencedor', 'observacaoFinanceiro',
-                          'aprovadoPor', 'dataAprovacao', 'empenho', 'dossieDisputa',
-                          'historicoLances', 'itens', 'updatedAt'
+                          'status', 'resultado', 'valorFinalVencedor', 'categoria',
+                          'observacaoFinanceiro', 'aprovadoPor', 'dataAprovacao',
+                          'empenho', 'dossieDisputa', 'historicoLances', 'itens', 'updatedAt'
                         ])
                       );
         allow delete: if isSignedIn() && isValidId(tenderId) && isWorkspaceOwner(workspaceId);
@@ -537,7 +598,7 @@ service cloud.firestore {
                       (
                         isAdmin() ||
                         incoming().diff(existing()).affectedKeys().hasOnly([
-                          'statusRecebimento', 'updatedAt'
+                          'statusRecebimento', 'dataEntregaAtesto', 'prazoPagamentoDias', 'updatedAt'
                         ])
                       );
         allow delete: if isSignedIn() && isValidId(recordId) && isWorkspaceOwner(workspaceId);
@@ -634,6 +695,63 @@ service cloud.firestore {
                       incoming().createdAt == request.time &&
                       isWorkspaceOwner(workspaceId);
         allow update, delete: if false;
+      }
+
+      match /inventory/{itemId} {
+        allow get: if isSignedIn() && isValidId(itemId) && (isWorkspaceOwner(workspaceId) || (resource != null && existing().ownerUid == request.auth.uid));
+        allow list: if canListWorkspaceSubdoc(workspaceId);
+        allow create: if isSignedIn() &&
+                      isValidId(itemId) &&
+                      isValidInventoryItem(incoming()) &&
+                      incoming().id == itemId &&
+                      incoming().ownerUid == request.auth.uid &&
+                      hasValidTimestampsOnCreate() &&
+                      isWorkspaceOwner(workspaceId);
+        allow update: if isSignedIn() &&
+                      isValidId(itemId) &&
+                      isValidInventoryItem(incoming()) &&
+                      isWorkspaceOwner(workspaceId) &&
+                      incoming().id == existing().id &&
+                      incoming().ownerUid == existing().ownerUid &&
+                      hasValidTimestampsOnUpdate() &&
+                      (
+                        isAdmin() ||
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'sku', 'nome', 'categoria', 'unidade', 'localizacao',
+                          'quantidadeAtual', 'estoqueMinimo', 'custoMedioUnitario',
+                          'licitacaoId', 'numeroPregao', 'nfCompra', 'fornecedorNome',
+                          'ultimaAtualizacao', 'reservas', 'movimentacoes', 'updatedAt'
+                        ])
+                      );
+        allow delete: if isSignedIn() && isValidId(itemId) && isWorkspaceOwner(workspaceId);
+      }
+
+      match /arpContracts/{contractId} {
+        allow get: if isSignedIn() && isValidId(contractId) && (isWorkspaceOwner(workspaceId) || (resource != null && existing().ownerUid == request.auth.uid));
+        allow list: if canListWorkspaceSubdoc(workspaceId);
+        allow create: if isSignedIn() &&
+                      isValidId(contractId) &&
+                      isValidArpContract(incoming()) &&
+                      incoming().id == contractId &&
+                      incoming().ownerUid == request.auth.uid &&
+                      hasValidTimestampsOnCreate() &&
+                      isWorkspaceOwner(workspaceId);
+        allow update: if isSignedIn() &&
+                      isValidId(contractId) &&
+                      isValidArpContract(incoming()) &&
+                      isWorkspaceOwner(workspaceId) &&
+                      incoming().id == existing().id &&
+                      incoming().ownerUid == existing().ownerUid &&
+                      hasValidTimestampsOnUpdate() &&
+                      (
+                        isAdmin() ||
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'numeroAta', 'numeroPregao', 'orgao', 'cnpjOrgao', 'objeto',
+                          'categoria', 'dataAssinatura', 'dataVigenciaFim', 'status',
+                          'itens', 'empenhosParciais', 'updatedAt'
+                        ])
+                      );
+        allow delete: if isSignedIn() && isValidId(contractId) && isWorkspaceOwner(workspaceId);
       }
     }
   }

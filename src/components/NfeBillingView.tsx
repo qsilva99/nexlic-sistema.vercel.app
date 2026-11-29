@@ -23,6 +23,7 @@ import type {
   ReceitaCnpjData,
   Tender,
 } from "../types";
+import { BrandLogo } from "./BrandLogo";
 
 interface NfeBillingViewProps {
   company: CompanyProfile;
@@ -1245,7 +1246,7 @@ export function NfeBillingView({
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" /> Imprimir / Salvar PDF
                 </button>
@@ -1259,12 +1260,20 @@ export function NfeBillingView({
               </div>
             </div>
 
-            <div className="border border-slate-900 p-4 text-xs space-y-3">
-              <div className="grid grid-cols-12 border-b border-slate-900 pb-3 gap-2">
-                <div className="col-span-5 pr-2 border-r border-slate-300">
-                  <strong className="text-sm block">{company.razaoSocial}</strong>
-                  <span>CNPJ: {company.cnpj} • IE: {company.ie}</span>
-                  <span className="block text-[11px] text-slate-600">{company.endereco}</span>
+            <div id="printable-area" className="border border-slate-900 p-4 text-xs space-y-3 bg-white">
+              <div className="grid grid-cols-1 md:grid-cols-12 border-b border-slate-900 pb-3 gap-3 items-center">
+                <div className="md:col-span-5 md:pr-2 md:border-r border-slate-300 flex items-center gap-3">
+                  <BrandLogo
+                    logoUrl={company.logoUrl}
+                    companyName={company.nomeFantasia || company.razaoSocial}
+                    surface="light"
+                    className="shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <strong className="text-xs sm:text-sm block truncate">{company.razaoSocial}</strong>
+                    <span className="block">CNPJ: {company.cnpj} • IE: {company.ie}</span>
+                    <span className="block text-[11px] text-slate-600">{company.endereco}</span>
+                  </div>
                 </div>
                 <div className="col-span-2 text-center border-r border-slate-300 flex flex-col justify-center">
                   <strong className="text-base">DANFE</strong>

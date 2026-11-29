@@ -1,4 +1,5 @@
-import { Copy, ExternalLink, FileCheck, Gavel, History } from "lucide-react";
+import { useState } from "react";
+import { Copy, Download, ExternalLink, FileCheck, Gavel, History, Loader2, Upload } from "lucide-react";
 import { PORTAL_LINKS, calcularPrecificacaoItem, formatCurrency, formatDate, getPortalFeeConfig } from "../data/seed";
 import type { ActiveRole, GlobalParams, PortalFee, Tender, TenderItem } from "../types";
 
@@ -9,10 +10,13 @@ interface BiddingRoomViewProps {
   activeRole: ActiveRole;
   portalFees: PortalFee[];
   globalParams: GlobalParams;
+  supabaseConnected?: boolean;
   onUpdateItem: (tenderId: string, itemId: string, field: keyof TenderItem, value: number) => void;
   onQuickUndercut: (tender: Tender, item: TenderItem, mode: "0.10" | "0.50" | "1.00" | "1%") => void;
   onRegisterBidLog: (tender: Tender, item: TenderItem, isSafe: boolean) => void;
   onUpdateDossieStatus: (tenderId: string, docId: string, status: string) => void;
+  onUploadDossieFile?: (tenderId: string, docId: string, file: File) => Promise<void>;
+  onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -23,31 +27,35 @@ export function BiddingRoomView({
   activeRole,
   portalFees,
   globalParams,
+  supabaseConnected = false,
   onUpdateItem,
   onQuickUndercut,
   onRegisterBidLog,
   onUpdateDossieStatus,
+  onUploadDossieFile,
+  onDownloadStorageFile,
   onNotifyToast,
 }: BiddingRoomViewProps) {
+  const [uploadingDocId, setUploadingDocId] = useState<string | null>(null);
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800">
+          <span className="inline-block px-2.5 py-0.5 rounded-md text-xs font-bold bg-rose-50 text-rose-800 border border-rose-200">
             Disputa ao Vivo • Piso Protegido
           </span>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
             Sala de Lances & Dossiê da Disputa
           </h1>
           <p className="text-sm text-slate-600">
-            Cubra lances concorrentes com um clique respeitando o Piso Seguro aprovado pelo
-            Financeiro e controle os documentos enviados.
+            Cubra lances concorrentes com um clique respeitando o Piso Seguro aprovado e controle os
+            documentos enviados.
           </p>
         </div>
       </div>
 
       {approvedTenders.length === 0 ? (
-        <div className="bg-white p-10 rounded-2xl border border-slate-200 text-center space-y-3">
+        <div className="bg-white p-10 rounded-2xl border border-slate-200 text-center space-y-3 shadow-xs">
           <Gavel className="w-10 h-10 text-slate-300 mx-auto" />
           <h3 className="font-bold text-slate-800">
             Nenhuma licitação aprovada para disputa no momento
@@ -64,10 +72,10 @@ export function BiddingRoomView({
                 key={t.id}
                 type="button"
                 onClick={() => onSelectTender(t.id)}
-                className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition shrink-0 ${
+                className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition shrink-0 cursor-pointer ${
                   activeTender?.id === t.id
-                    ? "bg-slate-900 text-white border-slate-900"
-                    : "bg-white text-slate-700 border-slate-300"
+                    ? "bg-[#041128] text-white border-[#041128]"
+                    : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                 }`}
               >
                 {t.numeroPregao} • {t.portal}
@@ -79,7 +87,7 @@ export function BiddingRoomView({
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
               {/* COLUNA ESQUERDA (2/3): PAINEL DE LANCES POR ITEM */}
               <div className="xl:col-span-2 space-y-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-xs flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-bold text-slate-900 text-base">{activeTender.orgao}</h2>
                     <p className="text-xs text-slate-500">
@@ -94,9 +102,9 @@ export function BiddingRoomView({
                     }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition"
                   >
-                    <ExternalLink className="w-4 h-4" /> Abrir Portal Oficial ({activeTender.portal})
+                    <ExternalLink className="w-4 h-4" /> Abrir Portal ({activeTender.portal})
                   </a>
                 </div>
 
@@ -116,20 +124,22 @@ export function BiddingRoomView({
                   return (
                     <div
                       key={item.id}
-                      className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4"
+                      className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-3">
                         <div className="space-y-1 max-w-xl">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-xs font-bold tabular-nums">
+                          <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-xs font-bold tabular-nums">
                             Item #{item.numero} • {item.qtd} {item.unidade}
                           </span>
-                          <p className="text-xs font-semibold text-slate-800">{item.descricao}</p>
+                          <p className="text-xs font-semibold text-slate-800 leading-relaxed">
+                            {item.descricao}
+                          </p>
                         </div>
-                        <div className="text-right bg-blue-50 px-3.5 py-2 rounded-xl border border-blue-200 tabular-nums">
-                          <span className="block text-[10px] uppercase font-bold text-blue-700">
+                        <div className="sm:text-right bg-blue-50/90 px-3.5 py-2 rounded-xl border border-blue-200 tabular-nums shrink-0">
+                          <span className="block text-[10px] uppercase font-bold text-[#0062D6]">
                             Piso Seguro (Mínimo Aprovado)
                           </span>
-                          <span className="text-lg font-extrabold text-blue-950">
+                          <span className="text-lg font-extrabold text-[#041128]">
                             {formatCurrency(calc.precoMinimoUnitario)}
                           </span>
                         </div>
@@ -155,13 +165,13 @@ export function BiddingRoomView({
                             }
                             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 tabular-nums"
                           />
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="grid grid-cols-4 gap-1.5">
                             {(["0.10", "0.50", "1.00", "1%"] as const).map((step) => (
                               <button
                                 key={step}
                                 type="button"
                                 onClick={() => onQuickUndercut(activeTender, item, step)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold tabular-nums"
+                                className="px-2 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white text-[11px] font-bold tabular-nums cursor-pointer"
                               >
                                 - {step.includes("%") ? step : `R$ ${step.replace(".", ",")}`}
                               </button>
@@ -173,7 +183,7 @@ export function BiddingRoomView({
                           <label className="block text-xs font-bold text-slate-700">
                             Meu Lance Atual (R$ Unit.)
                           </label>
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap sm:flex-nowrap gap-2">
                             <input
                               type="number"
                               step="0.01"
@@ -186,7 +196,7 @@ export function BiddingRoomView({
                                   Number(e.target.value)
                                 )
                               }
-                              className={`flex-1 px-3.5 py-2.5 rounded-xl border-2 text-sm font-extrabold tabular-nums ${
+                              className={`flex-1 min-w-[120px] px-3.5 py-2.5 rounded-xl border-2 text-sm font-extrabold tabular-nums ${
                                 isSafe
                                   ? "border-emerald-500 bg-emerald-50/30 text-emerald-950"
                                   : "border-rose-500 bg-rose-50 text-rose-900"
@@ -200,7 +210,7 @@ export function BiddingRoomView({
                                 );
                                 onNotifyToast("Valor do lance copiado para colar no portal!");
                               }}
-                              className="px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold flex items-center gap-1"
+                              className="px-3 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
                               title="Copiar valor"
                             >
                               <Copy className="w-4 h-4" />
@@ -208,7 +218,7 @@ export function BiddingRoomView({
                             <button
                               type="button"
                               onClick={() => onRegisterBidLog(activeTender, item, isSafe)}
-                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                              className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                             >
                               Registrar
                             </button>
@@ -225,10 +235,10 @@ export function BiddingRoomView({
                         >
                           <span>
                             {isSafe
-                              ? "✓ LANCE SEGURO — Dentro da margem mínima aprovada pelo Financeiro."
+                              ? "✓ LANCE SEGURO — Dentro da margem mínima aprovada."
                               : `⚠ ATENÇÃO: Este valor está abaixo do Piso Seguro de ${formatCurrency(
                                   calc.precoMinimoUnitario
-                                )}! Não cubra sem autorização.`}
+                                )}!`}
                           </span>
                           {activeRole !== "tecnico" && (
                             <span className="tabular-nums">
@@ -250,42 +260,89 @@ export function BiddingRoomView({
 
               {/* COLUNA DIREITA (1/3): DOSSIÊ DE DOCUMENTOS DA DISPUTA & HISTÓRICO */}
               <div className="space-y-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
                   <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <FileCheck className="w-4 h-4 text-blue-600" /> Dossiê & Documentos da Disputa
+                    <FileCheck className="w-4 h-4 text-[#0077FF]" /> Dossiê & Documentos da Disputa
                   </h3>
                   <div className="space-y-2">
                     {(activeTender.dossieDisputa || []).map((doc) => (
                       <div
                         key={doc.id}
-                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs"
                       >
-                        <span className="font-medium text-slate-800">{doc.nome}</span>
-                        <select
-                          value={doc.status}
-                          onChange={(e) =>
-                            onUpdateDossieStatus(activeTender.id, doc.id, e.target.value)
-                          }
-                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
-                            doc.status === "Enviado no Portal"
-                              ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                              : doc.status === "Anexado"
-                                ? "bg-blue-100 text-blue-800 border-blue-300"
-                                : "bg-amber-100 text-amber-800 border-amber-300"
-                          }`}
-                        >
-                          <option value="Pendente">Pendente</option>
-                          <option value="Anexado">Anexado</option>
-                          <option value="Enviado no Portal">Enviado no Portal</option>
-                        </select>
+                        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                          <span className="font-medium text-slate-800">{doc.nome}</span>
+                          <select
+                            value={doc.status}
+                            onChange={(e) =>
+                              onUpdateDossieStatus(activeTender.id, doc.id, e.target.value)
+                            }
+                            className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                              doc.status === "Enviado no Portal"
+                                ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                : doc.status === "Anexado"
+                                  ? "bg-blue-100 text-blue-800 border-blue-300"
+                                  : "bg-amber-100 text-amber-800 border-amber-300"
+                            }`}
+                          >
+                            <option value="Pendente">Pendente</option>
+                            <option value="Anexado">Anexado</option>
+                            <option value="Enviado no Portal">Enviado no Portal</option>
+                          </select>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+                          <span className="text-[11px] text-slate-500 truncate max-w-[170px]">
+                            {doc.arquivoNome || (supabaseConnected ? "Nenhum arquivo no bucket" : "Anexo local/Supabase")}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {doc.arquivoPath && onDownloadStorageFile && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onDownloadStorageFile(doc.arquivoPath!, doc.arquivoNome)
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" /> Baixar
+                              </button>
+                            )}
+                            {onUploadDossieFile && (
+                              <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-blue-50 text-[#0062D6] border border-blue-200 text-[10px] font-bold cursor-pointer">
+                                {uploadingDocId === doc.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Upload className="w-3 h-3" />
+                                )}
+                                {doc.arquivoNome ? "Trocar" : "Anexar"}
+                                <input
+                                  type="file"
+                                  accept=".pdf,.png,.jpg,.jpeg,.xml,.doc,.docx"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = "";
+                                    if (!file) return;
+                                    setUploadingDocId(doc.id);
+                                    try {
+                                      await onUploadDossieFile(activeTender.id, doc.id, file);
+                                    } finally {
+                                      setUploadingDocId(null);
+                                    }
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     ))}
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
                   <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <History className="w-4 h-4 text-indigo-600" /> Histórico de Lances Registrados
+                    <History className="w-4 h-4 text-[#0077FF]" /> Histórico de Lances Registrados
                   </h3>
                   {(activeTender.historicoLances || []).length === 0 ? (
                     <p className="text-xs text-slate-500">

@@ -6,6 +6,7 @@ export type TabId =
   | "analisador"
   | "sala-lances"
   | "fornecedores"
+  | "estoque"
   | "documentos"
   | "atas"
   | "compras-nfs"
@@ -57,6 +58,7 @@ export interface CompanyProfile {
   representante: string;
   cpfRepresentante: string;
   cargoRepresentante: string;
+  logoUrl?: string;
 }
 
 export interface RbacUser {
@@ -67,6 +69,7 @@ export interface RbacUser {
   cargo: string;
   role: ActiveRole;
   isDefaultApprover: boolean;
+  ativo?: boolean;
 }
 
 export interface ComplianceDoc {
@@ -76,6 +79,7 @@ export interface ComplianceDoc {
   validade: string;
   orgaoEmissor: string;
   arquivoNome?: string;
+  arquivoPath?: string;
   arquivoDataUrl?: string;
   codigoAutenticacao?: string;
   observacaoLeitura?: string;
@@ -179,6 +183,9 @@ export interface SupplierProduct {
   id: string;
   nome: string;
   sku?: string;
+  unidade?: string;
+  categoria?: string;
+  prazoEntrega?: string;
   preco: number;
   dataCotacao: string;
   link?: string;
@@ -252,6 +259,8 @@ export interface DossieItem {
   id: string;
   nome: string;
   status: "Pendente" | "Anexado" | "Enviado no Portal" | string;
+  arquivoNome?: string;
+  arquivoPath?: string;
 }
 
 export interface BidHistoryEntry {
@@ -295,6 +304,7 @@ export interface Tender {
   dataSessao: string;
   prazoImpugnacao: string;
   valorEstimado: number;
+  categoria?: string;
   criterioJulgamento: string;
   status: TenderStatus;
   resultado: string;
@@ -319,8 +329,10 @@ export interface FinancialRecord {
   garantiaMeses: number;
   numeroNfCompra: string;
   nfCompraNome: string;
+  nfCompraPath?: string;
   numeroNfVenda: string;
   nfVendaNome: string;
+  nfVendaPath?: string;
   numeroEmpenho: string;
   valorVenda: number;
   valorCompra: number;
@@ -329,6 +341,54 @@ export interface FinancialRecord {
   impostosValor: number;
   statusRecebimento: string;
   dataRegistro: string;
+  dataEntregaAtesto?: string;
+  prazoPagamentoDias?: number;
+  categoria?: string;
+}
+
+export interface ArpContractItem {
+  id: string;
+  numero: number;
+  descricao: string;
+  unidade: string;
+  qtdRegistrada: number;
+  qtdEmpenhada: number;
+  valorUnitario: number;
+  custoFornecedor?: number;
+  fornecedorNome?: string;
+}
+
+export interface ArpPartialEmpenho {
+  id: string;
+  numeroEmpenho: string;
+  dataEmpenho: string;
+  itens: Array<{
+    itemId: string;
+    itemNumero: number;
+    descricao: string;
+    unidade: string;
+    qtd: number;
+    valorUnitario: number;
+  }>;
+  valorTotal: number;
+  baixadoEstoque: boolean;
+  observacao?: string;
+}
+
+export interface ArpContract {
+  id: string;
+  licitacaoId?: string;
+  numeroAta: string;
+  numeroPregao: string;
+  orgao: string;
+  cnpjOrgao?: string;
+  objeto: string;
+  categoria?: string;
+  dataAssinatura: string;
+  dataVigenciaFim: string;
+  status: "Vigente" | "Encerrada" | "Renovada";
+  itens: ArpContractItem[];
+  empenhosParciais: ArpPartialEmpenho[];
 }
 
 export interface HomologatedAta {
@@ -373,3 +433,74 @@ export interface PricingCalculation {
   acimaDoEdital: boolean;
   riscoInexequibilidade: boolean;
 }
+
+export type InventoryMovementType = "entrada" | "saida" | "reserva" | "liberacao";
+
+export interface InventoryReservation {
+  id: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  qtd: number;
+  dataReserva: string;
+  observacao?: string;
+}
+
+export interface InventoryMovement {
+  id: string;
+  tipo: InventoryMovementType;
+  motivo: string;
+  qtd: number;
+  custoUnitario?: number;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  nfCompra?: string;
+  usuario: string;
+  data: string;
+  observacao?: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  sku: string;
+  nome: string;
+  categoria: string;
+  unidade: string;
+  localizacao: string;
+  quantidadeAtual: number;
+  estoqueMinimo: number;
+  custoMedioUnitario: number;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  nfCompra?: string;
+  fornecedorNome?: string;
+  ultimaAtualizacao: string;
+  reservas: InventoryReservation[];
+  movimentacoes: InventoryMovement[];
+}
+
+export type FinanceiroLancamentoTipo = "pagar" | "receber";
+export type FinanceiroLancamentoStatus = "Pendente" | "Liquidado" | "Cancelado";
+
+export interface FinanceiroLancamento {
+  id: string;
+  tipo: FinanceiroLancamentoTipo;
+  descricao: string;
+  categoria: string;
+  contraparte: string;
+  documentoRef: string;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  dataVencimento: string;
+  dataLiquidacao?: string;
+  valor: number;
+  status: FinanceiroLancamentoStatus;
+  contaBancaria: string;
+  formaPagamento: string;
+  conciliadoBancario: boolean;
+  dataConciliacao?: string;
+  extratoRef?: string;
+  observacao?: string;
+  atualizadoEm?: string;
+}
+

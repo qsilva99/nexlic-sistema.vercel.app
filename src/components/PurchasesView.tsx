@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
-import { Loader2, Search } from "lucide-react";
+import { Download, Loader2, Search, Trash2, Upload } from "lucide-react";
 import { formatCurrency } from "../data/seed";
 import type { FinancialRecord, ReceitaCnpjData, Tender } from "../types";
 
@@ -15,11 +15,20 @@ interface PurchasesViewProps {
   tenders: Tender[];
   financialRecords: FinancialRecord[];
   defaultImposto: number;
+  supabaseConnected?: boolean;
   onAddFinancialRecord: (
     record: FinancialRecord,
-    supplierInfo?: SupplierAutoRegisterInfo
-  ) => void;
+    supplierInfo?: SupplierAutoRegisterInfo,
+    files?: { compraFile?: File | null; vendaFile?: File | null }
+  ) => Promise<void> | void;
   onUpdateRecordStatus: (recordId: string, status: string) => void;
+  onDeleteFinancialRecord?: (recordId: string) => void;
+  onUploadNfToRecord?: (
+    recordId: string,
+    kind: "compra" | "venda",
+    file: File
+  ) => Promise<void>;
+  onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
 }
 
@@ -27,12 +36,20 @@ export function PurchasesView({
   tenders,
   financialRecords,
   defaultImposto,
+  supabaseConnected = false,
   onAddFinancialRecord,
   onUpdateRecordStatus,
+  onDeleteFinancialRecord,
+  onUploadNfToRecord,
+  onDownloadStorageFile,
   onLookupCnpj,
 }: PurchasesViewProps) {
   const [nfWarrantySearch, setNfWarrantySearch] = useState("");
   const [lookingUp, setLookingUp] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadingCell, setUploadingCell] = useState<string | null>(null);
+  const [nfCompraFile, setNfCompraFile] = useState<File | null>(null);
+  const [nfVendaFile, setNfVendaFile] = useState<File | null>(null);
   const [newPurchase, setNewPurchase] = useState({
     licitacaoId: "",
     fornecedor: "",
@@ -83,6 +100,7 @@ export function PurchasesView({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setNfCompraFile(file);
     setNewPurchase((prev) => ({ ...prev, nfCompraNome: file.name }));
 
     if (file.name.toLowerCase().endsWith(".xml")) {
@@ -141,11 +159,12 @@ export function PurchasesView({
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const linked = tenders.find((t) => t.id === newPurchase.licitacaoId);
     const venda = Number(newPurchase.valorVenda) || 0;
     const impostosValor = venda * (Number(defaultImposto) / 100);
+    const todayIso = new Date().toISOString().slice(0, 10);
 
     const record: FinancialRecord = {
       id: `fin-${Date.now()}`,
@@ -166,37 +185,54 @@ export function PurchasesView({
       custoParticipacao: Number(newPurchase.custoParticipacao) || 0,
       impostosValor,
       statusRecebimento: newPurchase.statusRecebimento,
-      dataRegistro: new Date().toISOString().slice(0, 10),
+      dataRegistro: todayIso,
+      dataEntregaAtesto: todayIso,
+      prazoPagamentoDias: 30,
+      categoria: linked?.categoria || newPurchase.fornecedorCategoria,
     };
 
-    onAddFinancialRecord(record, {
-      nome: newPurchase.fornecedor.trim(),
-      cnpj: newPurchase.fornecedorCnpj.trim(),
-      cidadeUf: newPurchase.fornecedorCidadeUf.trim(),
-      categoria: newPurchase.fornecedorCategoria,
-      telefone: newPurchase.fornecedorWhatsapp.trim(),
-    });
+    setSubmitting(true);
+    try {
+      await onAddFinancialRecord(
+        record,
+        {
+          nome: newPurchase.fornecedor.trim(),
+          cnpj: newPurchase.fornecedorCnpj.trim(),
+          cidadeUf: newPurchase.fornecedorCidadeUf.trim(),
+          categoria: newPurchase.fornecedorCategoria,
+          telefone: newPurchase.fornecedorWhatsapp.trim(),
+        },
+        {
+          compraFile: nfCompraFile,
+          vendaFile: nfVendaFile,
+        }
+      );
 
-    setNewPurchase({
-      licitacaoId: "",
-      fornecedor: "",
-      fornecedorCnpj: "",
-      fornecedorCidadeUf: "",
-      fornecedorCategoria: "Geral / Suprimentos",
-      fornecedorWhatsapp: "",
-      itensCobertos: "",
-      garantiaMeses: 12,
-      numeroNfCompra: "",
-      nfCompraNome: "",
-      numeroNfVenda: "",
-      nfVendaNome: "",
-      numeroEmpenho: "",
-      valorVenda: "",
-      valorCompra: "",
-      freteTotal: "",
-      custoParticipacao: "",
-      statusRecebimento: "NF Emitida",
-    });
+      setNfCompraFile(null);
+      setNfVendaFile(null);
+      setNewPurchase({
+        licitacaoId: "",
+        fornecedor: "",
+        fornecedorCnpj: "",
+        fornecedorCidadeUf: "",
+        fornecedorCategoria: "Geral / Suprimentos",
+        fornecedorWhatsapp: "",
+        itensCobertos: "",
+        garantiaMeses: 12,
+        numeroNfCompra: "",
+        nfCompraNome: "",
+        numeroNfVenda: "",
+        nfVendaNome: "",
+        numeroEmpenho: "",
+        valorVenda: "",
+        valorCompra: "",
+        freteTotal: "",
+        custoParticipacao: "",
+        statusRecebimento: "NF Emitida",
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -359,12 +395,14 @@ export function PurchasesView({
             <input
               type="file"
               accept=".pdf,.xml"
-              onChange={(e) =>
+              onChange={(e) => {
+                const file = e.target.files?.[0] || null;
+                setNfVendaFile(file);
                 setNewPurchase({
                   ...newPurchase,
-                  nfVendaNome: e.target.files?.[0]?.name || "",
-                })
-              }
+                  nfVendaNome: file?.name || "",
+                });
+              }}
               className="w-full text-xs"
             />
           </div>
@@ -409,9 +447,12 @@ export function PurchasesView({
           <div className="sm:col-span-2 lg:col-span-3 flex items-end justify-end">
             <button
               type="submit"
-              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              disabled={submitting}
+              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold cursor-pointer"
             >
-              + Salvar Notas Fiscais & Cadastrar Fornecedor
+              {submitting
+                ? "Enviando arquivos & salvando..."
+                : "+ Salvar Notas Fiscais & Cadastrar Fornecedor"}
             </button>
           </div>
         </div>
@@ -465,37 +506,127 @@ export function PurchasesView({
                       </strong>
                       <span className="text-slate-700">{rec.itensCobertos}</span>
                     </td>
-                    <td className="p-3">
+                    <td className="p-3 space-y-1">
                       <span className="px-2 py-0.5 rounded bg-slate-100 font-bold">
                         NF #{rec.numeroNfCompra}
                       </span>
-                      <span className="block text-[11px] text-blue-600 mt-0.5">
+                      <span className="block text-[11px] text-blue-600 mt-0.5 truncate max-w-[160px]">
                         {rec.nfCompraNome}
                       </span>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {rec.nfCompraPath && onDownloadStorageFile && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onDownloadStorageFile(rec.nfCompraPath!, rec.nfCompraNome)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[#0062D6] border border-blue-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" /> Baixar
+                          </button>
+                        )}
+                        {onUploadNfToRecord && supabaseConnected && (
+                          <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer">
+                            {uploadingCell === `${rec.id}-compra` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Upload className="w-3 h-3" />
+                            )}
+                            {rec.nfCompraPath ? "Substituir" : "Enviar Bucket"}
+                            <input
+                              type="file"
+                              accept=".pdf,.xml"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                if (!file) return;
+                                setUploadingCell(`${rec.id}-compra`);
+                                try {
+                                  await onUploadNfToRecord(rec.id, "compra", file);
+                                } finally {
+                                  setUploadingCell(null);
+                                }
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
                     </td>
-                    <td className="p-3">
+                    <td className="p-3 space-y-1">
                       <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">
                         NF #{rec.numeroNfVenda}
                       </span>
-                      <span className="block text-[11px] text-emerald-700 mt-0.5">
+                      <span className="block text-[11px] text-emerald-700 mt-0.5 truncate max-w-[160px]">
                         {rec.nfVendaNome}
                       </span>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {rec.nfVendaPath && onDownloadStorageFile && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onDownloadStorageFile(rec.nfVendaPath!, rec.nfVendaNome)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" /> Baixar
+                          </button>
+                        )}
+                        {onUploadNfToRecord && supabaseConnected && (
+                          <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer">
+                            {uploadingCell === `${rec.id}-venda` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Upload className="w-3 h-3" />
+                            )}
+                            {rec.nfVendaPath ? "Substituir" : "Enviar Bucket"}
+                            <input
+                              type="file"
+                              accept=".pdf,.xml"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                if (!file) return;
+                                setUploadingCell(`${rec.id}-venda`);
+                                try {
+                                  await onUploadNfToRecord(rec.id, "venda", file);
+                                } finally {
+                                  setUploadingCell(null);
+                                }
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
                     </td>
                     <td className="p-3 text-right font-extrabold text-slate-900 tabular-nums">
                       {formatCurrency(rec.valorVenda)}
                     </td>
                     <td className="p-3">
-                      <select
-                        value={rec.statusRecebimento}
-                        onChange={(e) => onUpdateRecordStatus(rec.id, e.target.value)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold"
-                      >
-                        <option value="Aguardando Empenho">Aguardando Empenho</option>
-                        <option value="NF Emitida">NF Emitida</option>
-                        <option value="Enviada ao Órgão">Enviada ao Órgão</option>
-                        <option value="Atestada">Atestada</option>
-                        <option value="Pago">Pago</option>
-                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={rec.statusRecebimento}
+                          onChange={(e) => onUpdateRecordStatus(rec.id, e.target.value)}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold"
+                        >
+                          <option value="Aguardando Empenho">Aguardando Empenho</option>
+                          <option value="NF Emitida">NF Emitida</option>
+                          <option value="Enviada ao Órgão">Enviada ao Órgão</option>
+                          <option value="Atestada">Atestada</option>
+                          <option value="Pago">Pago</option>
+                        </select>
+                        {onDeleteFinancialRecord && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteFinancialRecord(rec.id)}
+                            title="Excluir registro de NF"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

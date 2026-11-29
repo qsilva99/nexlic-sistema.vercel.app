@@ -4,6 +4,20 @@
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
   --font-sans: "Public Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-brand-navy: #041128;
+  --color-brand-navy-elevated: #0a2048;
+  --color-brand-navy-border: #132d5e;
+  --color-brand-blue: #0077ff;
+  --color-brand-blue-hover: #0062d6;
+  --color-brand-teal: #00d4aa;
+  --color-canvas: #f8fafc;
+}
+
+:root {
+  --brand-navy: #041128;
+  --brand-navy-elevated: #0a2048;
+  --brand-blue: #0077ff;
+  --brand-teal: #00d4aa;
 }
 
 @layer base {
@@ -13,7 +27,10 @@
     color: #0f172a;
   }
 
-  h1, h2, h3, h4 {
+  h1,
+  h2,
+  h3,
+  h4 {
     font-family: var(--font-display);
   }
 }
@@ -47,6 +64,8 @@
   #printable-area,
   #printable-area * {
     visibility: visible;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   #printable-area {
     position: fixed;

@@ -33,6 +33,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "monthlyBillingGoal": { "type": "number" },
+        "monthlyProfitGoal": { "type": "number" },
         "company": { "type": "object" },
         "globalParams": { "type": "object" },
         "certificateMeta": { "type": "object" },
@@ -70,6 +71,7 @@
         "dataSessao": { "type": "string", "maxLength": 64 },
         "prazoImpugnacao": { "type": "string", "maxLength": 64 },
         "valorEstimado": { "type": "number" },
+        "categoria": { "type": "string", "maxLength": 120 },
         "criterioJulgamento": { "type": "string", "maxLength": 150 },
         "status": {
           "type": "string",
@@ -158,6 +160,9 @@
         "impostosValor": { "type": "number" },
         "statusRecebimento": { "type": "string", "maxLength": 80 },
         "dataRegistro": { "type": "string", "maxLength": 32 },
+        "dataEntregaAtesto": { "type": "string", "maxLength": 32 },
+        "prazoPagamentoDias": { "type": "number" },
+        "categoria": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -264,6 +269,57 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "timestamp", "user", "role", "process", "action", "createdAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Ready-to-deliver stock item with min-stock alerts, average cost, tender reservations, and movement audit log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "nome": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "categoria": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "unidade": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "localizacao": { "type": "string", "maxLength": 150 },
+        "quantidadeAtual": { "type": "number" },
+        "estoqueMinimo": { "type": "number" },
+        "custoMedioUnitario": { "type": "number" },
+        "licitacaoId": { "type": "string", "maxLength": 128 },
+        "numeroPregao": { "type": "string", "maxLength": 150 },
+        "nfCompra": { "type": "string", "maxLength": 64 },
+        "fornecedorNome": { "type": "string", "maxLength": 200 },
+        "ultimaAtualizacao": { "type": "string", "maxLength": 64 },
+        "reservas": { "type": "array" },
+        "movimentacoes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "sku", "nome", "categoria", "unidade", "localizacao", "quantidadeAtual", "estoqueMinimo", "custoMedioUnitario", "ultimaAtualizacao", "reservas", "movimentacoes", "createdAt", "updatedAt"]
+    },
+    "ArpContract": {
+      "title": "ArpContract",
+      "description": "Price Registration Minutes (ARP) / Supply Contract with item balance tracking, partial empenhos, and economic rebalancing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "licitacaoId": { "type": "string", "maxLength": 128 },
+        "numeroAta": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "numeroPregao": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "orgao": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "cnpjOrgao": { "type": "string", "maxLength": 32 },
+        "objeto": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "categoria": { "type": "string", "maxLength": 120 },
+        "dataAssinatura": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "dataVigenciaFim": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Vigente", "Encerrada", "Renovada"], "maxLength": 32 },
+        "itens": { "type": "array" },
+        "empenhosParciais": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "numeroAta", "numeroPregao", "orgao", "objeto", "dataAssinatura", "dataVigenciaFim", "status", "itens", "empenhosParciais", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -277,7 +333,7 @@
     },
     "/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/WorkspaceConfig" },
-      "description": "Workspace root settings (company profile, billing goal, A1 cert metadata)."
+      "description": "Workspace root settings (company profile, billing & profit goals, A1 cert metadata)."
     },
     "/workspaces/{workspaceId}/pins/{role}": {
       "schema": { "$ref": "#/entities/PinConfig" },
@@ -297,7 +353,7 @@
     },
     "/workspaces/{workspaceId}/financialRecords/{recordId}": {
       "schema": { "$ref": "#/entities/FinancialRecord" },
-      "description": "Purchase/sales NFs and DRE financial entries."
+      "description": "Purchase/sales NFs, accounts receivable, and DRE financial entries."
     },
     "/workspaces/{workspaceId}/issuedNfes/{nfeId}": {
       "schema": { "$ref": "#/entities/IssuedNfe" },
@@ -314,6 +370,14 @@
     "/workspaces/{workspaceId}/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Append-only operational audit logs."
+    },
+    "/workspaces/{workspaceId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Stock items, reservations per tender, and entry/exit movements."
+    },
+    "/workspaces/{workspaceId}/arpContracts/{contractId}": {
+      "schema": { "$ref": "#/entities/ArpContract" },
+      "description": "Active Price Registration Minutes (ARP) / contracts with item balances and partial empenhos."
     }
   }
 }

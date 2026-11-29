@@ -5,6 +5,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -15,22 +16,26 @@ import {
 } from "firebase/firestore";
 import { db, handleFirestoreError, OperationType } from "../firebase";
 import {
+  INITIAL_ARP_CONTRACTS,
   INITIAL_AUDIT_LOGS,
   INITIAL_COMPANY,
   INITIAL_COMPLIANCE_DOCS,
   INITIAL_FINANCIAL_RECORDS,
+  INITIAL_INVENTORY,
   INITIAL_PORTAL_FEES,
   INITIAL_TENDERS,
   INITIAL_USERS,
 } from "../data/seed";
 import type {
   ActiveRole,
+  ArpContract,
   AuditLog,
   CompanyProfile,
   ComplianceDoc,
   DigitalCertificateInfo,
   FinancialRecord,
   GlobalParams,
+  InventoryItem,
   IssuedNfe,
   PortalFee,
   RbacUser,
@@ -57,6 +62,7 @@ export interface WorkspaceSnapshotCallbacks {
   onWorkspaceMeta: (meta: {
     company: CompanyProfile;
     monthlyBillingGoal: number;
+    monthlyProfitGoal: number;
     globalParams: GlobalParams;
     certificateMeta: DigitalCertificateInfo | null;
   }) => void;
@@ -68,6 +74,8 @@ export interface WorkspaceSnapshotCallbacks {
   onPortalFees: (fees: PortalFee[]) => void;
   onTeamMembers: (members: RbacUser[]) => void;
   onAuditLogs: (logs: AuditLog[]) => void;
+  onInventory: (items: InventoryItem[]) => void;
+  onArpContracts: (contracts: ArpContract[]) => void;
   onError: (err: Error) => void;
 }
 
@@ -165,6 +173,7 @@ function prepareTenderPayload(tender: Tender, ownerUid: string, isNew: boolean) 
     dataSessao: truncateStr(tender.dataSessao, 64),
     prazoImpugnacao: truncateStr(tender.prazoImpugnacao, 64),
     valorEstimado: Math.max(0, Number(tender.valorEstimado) || 0),
+    ...(tender.categoria ? { categoria: truncateStr(tender.categoria, 120) } : {}),
     criterioJulgamento: truncateStr(tender.criterioJulgamento || "Menor Preço por Item", 150),
     status: tender.status,
     resultado: truncateStr(tender.resultado || "Em Andamento", 80),
@@ -235,7 +244,7 @@ function prepareComplianceDocPayload(docItem: ComplianceDoc, ownerUid: string, i
 }
 
 function prepareFinancialRecordPayload(rec: FinancialRecord, ownerUid: string, isNew: boolean) {
-  const base = sanitizeForFirestore({
+  const payload: Record<string, unknown> = sanitizeForFirestore({
     id: sanitizeId(rec.id),
     ownerUid,
     licitacaoId: truncateStr(rec.licitacaoId, 128),
@@ -258,7 +267,12 @@ function prepareFinancialRecordPayload(rec: FinancialRecord, ownerUid: string, i
     dataRegistro: truncateStr(rec.dataRegistro || new Date().toISOString().slice(0, 10), 32),
     updatedAt: serverTimestamp(),
   });
-  return isNew ? { ...base, createdAt: serverTimestamp() } : base;
+  if (rec.dataEntregaAtesto) payload.dataEntregaAtesto = truncateStr(rec.dataEntregaAtesto, 32);
+  if (rec.prazoPagamentoDias !== undefined) {
+    payload.prazoPagamentoDias = Math.min(365, Math.max(0, Number(rec.prazoPagamentoDias) || 30));
+  }
+  if (rec.categoria) payload.categoria = truncateStr(rec.categoria, 120);
+  return isNew ? { ...payload, createdAt: serverTimestamp() } : payload;
 }
 
 function prepareIssuedNfePayload(nfe: IssuedNfe, ownerUid: string, isNew: boolean) {
@@ -336,6 +350,51 @@ function prepareTeamMemberPayload(member: RbacUser, ownerUid: string, isNew: boo
   return isNew ? { ...base, createdAt: serverTimestamp() } : base;
 }
 
+function prepareInventoryItemPayload(item: InventoryItem, ownerUid: string, isNew: boolean) {
+  const payload: Record<string, unknown> = sanitizeForFirestore({
+    id: sanitizeId(item.id),
+    ownerUid,
+    sku: truncateStr(item.sku || `SKU-${Date.now().toString().slice(-5)}`, 64),
+    nome: truncateStr(item.nome || "Material", 250),
+    categoria: truncateStr(item.categoria || "Outros", 120),
+    unidade: truncateStr(item.unidade || "UN", 24),
+    localizacao: truncateStr(item.localizacao || "", 150),
+    quantidadeAtual: Math.max(0, Number(item.quantidadeAtual) || 0),
+    estoqueMinimo: Math.max(0, Number(item.estoqueMinimo) || 0),
+    custoMedioUnitario: Math.max(0, Number(item.custoMedioUnitario) || 0),
+    ultimaAtualizacao: truncateStr(item.ultimaAtualizacao || new Date().toISOString(), 64),
+    reservas: (item.reservas || []).slice(0, 100),
+    movimentacoes: (item.movimentacoes || []).slice(0, 200),
+    updatedAt: serverTimestamp(),
+  });
+  if (item.licitacaoId) payload.licitacaoId = truncateStr(item.licitacaoId, 128);
+  if (item.numeroPregao) payload.numeroPregao = truncateStr(item.numeroPregao, 150);
+  if (item.nfCompra) payload.nfCompra = truncateStr(item.nfCompra, 64);
+  if (item.fornecedorNome) payload.fornecedorNome = truncateStr(item.fornecedorNome, 200);
+  return isNew ? { ...payload, createdAt: serverTimestamp() } : payload;
+}
+
+function prepareArpContractPayload(contract: ArpContract, ownerUid: string, isNew: boolean) {
+  const payload: Record<string, unknown> = sanitizeForFirestore({
+    id: sanitizeId(contract.id),
+    ownerUid,
+    numeroAta: truncateStr(contract.numeroAta || "ARP", 120),
+    numeroPregao: truncateStr(contract.numeroPregao || "Pregão", 150),
+    orgao: truncateStr(contract.orgao || "Órgão Público", 300),
+    objeto: truncateStr(contract.objeto || "Registro de Preços", 2000),
+    dataAssinatura: truncateStr(contract.dataAssinatura || new Date().toISOString().slice(0, 10), 32),
+    dataVigenciaFim: truncateStr(contract.dataVigenciaFim || new Date().toISOString().slice(0, 10), 32),
+    status: contract.status || "Vigente",
+    itens: (contract.itens || []).slice(0, 200),
+    empenhosParciais: (contract.empenhosParciais || []).slice(0, 200),
+    updatedAt: serverTimestamp(),
+  });
+  if (contract.licitacaoId) payload.licitacaoId = truncateStr(contract.licitacaoId, 128);
+  if (contract.cnpjOrgao) payload.cnpjOrgao = truncateStr(contract.cnpjOrgao, 32);
+  if (contract.categoria) payload.categoria = truncateStr(contract.categoria, 120);
+  return isNew ? { ...payload, createdAt: serverTimestamp() } : payload;
+}
+
 export async function ensureWorkspaceInitialized(user: User): Promise<WorkspaceContext> {
   const emailLower = (user.email || "").trim().toLowerCase();
   const isBootstrapped = emailLower === BOOTSTRAPPED_ADMIN_EMAIL;
@@ -386,6 +445,7 @@ export async function ensureWorkspaceInitialized(user: User): Promise<WorkspaceC
         id: workspaceId,
         ownerUid: user.uid,
         monthlyBillingGoal: 50000,
+        monthlyProfitGoal: 12000,
         company: sanitizeForFirestore(INITIAL_COMPANY),
         globalParams: { defaultImposto: 6.0, defaultMargem: 18.0 },
         createdAt: serverTimestamp(),
@@ -487,6 +547,35 @@ export async function ensureWorkspaceInitialized(user: User): Promise<WorkspaceC
         handleFirestoreError(error, OperationType.CREATE, `workspaces/${workspaceId}/auditLogs/${id}`);
       }
     }
+    for (const invItem of INITIAL_INVENTORY) {
+      const id = sanitizeId(invItem.id);
+      const ref = doc(db, "workspaces", workspaceId, "inventory", id);
+      try {
+        if (!(await getDoc(ref)).exists()) {
+          await setDoc(ref, prepareInventoryItemPayload(invItem, ownerUid, true));
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `workspaces/${workspaceId}/inventory/${id}`);
+      }
+    }
+  }
+
+  // 3b-bis. Seed starter ARP contracts if arpContracts subcollection is currently empty
+  try {
+    const arpSnap = await getDocs(
+      query(collection(db, "workspaces", workspaceId, "arpContracts"), where("ownerUid", "==", ownerUid))
+    );
+    if (arpSnap.empty) {
+      for (const arp of INITIAL_ARP_CONTRACTS) {
+        const id = sanitizeId(arp.id);
+        const ref = doc(db, "workspaces", workspaceId, "arpContracts", id);
+        if (!(await getDoc(ref)).exists()) {
+          await setDoc(ref, prepareArpContractPayload(arp, ownerUid, true));
+        }
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `workspaces/${workspaceId}/arpContracts`);
   }
 
   // 3c. Remove legacy Gestor Financeiro / Gestor Técnico members if present in Firestore
@@ -634,12 +723,14 @@ export function subscribeWorkspace(
         const d = snap.data() as {
           company?: CompanyProfile;
           monthlyBillingGoal?: number;
+          monthlyProfitGoal?: number;
           globalParams?: GlobalParams;
           certificateMeta?: DigitalCertificateInfo | null;
         };
         callbacks.onWorkspaceMeta({
           company: d.company || INITIAL_COMPANY,
           monthlyBillingGoal: Number(d.monthlyBillingGoal ?? 50000),
+          monthlyProfitGoal: Number(d.monthlyProfitGoal ?? 12000),
           globalParams: d.globalParams || { defaultImposto: 6.0, defaultMargem: 18.0 },
           certificateMeta: d.certificateMeta || null,
         });
@@ -726,6 +817,16 @@ export function subscribeWorkspace(
     callbacks.onAuditLogs(rows);
   });
 
+  subscribeCol<InventoryItem>("inventory", (rows) => {
+    rows.sort((a, b) => (a.nome || "").localeCompare(b.nome || ""));
+    callbacks.onInventory(rows);
+  });
+
+  subscribeCol<ArpContract>("arpContracts", (rows) => {
+    rows.sort((a, b) => (a.dataVigenciaFim || "").localeCompare(b.dataVigenciaFim || ""));
+    callbacks.onArpContracts(rows);
+  });
+
   return () => {
     for (const u of unsubs) u();
   };
@@ -758,6 +859,21 @@ export async function saveWorkspaceBillingGoal(
   try {
     await updateDoc(doc(db, "workspaces", ctx.workspaceId), {
       monthlyBillingGoal: Math.max(0, Number(monthlyBillingGoal) || 0),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveWorkspaceProfitGoal(
+  ctx: WorkspaceContext,
+  monthlyProfitGoal: number
+): Promise<void> {
+  const path = `workspaces/${ctx.workspaceId}`;
+  try {
+    await updateDoc(doc(db, "workspaces", ctx.workspaceId), {
+      monthlyProfitGoal: Math.max(0, Number(monthlyProfitGoal) || 0),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -940,6 +1056,30 @@ export async function updateFinancialStatusInFirestore(
   }
 }
 
+export async function updateFinancialRecordInFirestore(
+  ctx: WorkspaceContext,
+  recordId: string,
+  patch: Partial<Pick<FinancialRecord, "statusRecebimento" | "dataEntregaAtesto" | "prazoPagamentoDias">>
+): Promise<void> {
+  const id = sanitizeId(recordId);
+  const path = `workspaces/${ctx.workspaceId}/financialRecords/${id}`;
+  try {
+    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (patch.statusRecebimento !== undefined) {
+      clean.statusRecebimento = truncateStr(patch.statusRecebimento, 80);
+    }
+    if (patch.dataEntregaAtesto !== undefined) {
+      clean.dataEntregaAtesto = truncateStr(patch.dataEntregaAtesto, 32);
+    }
+    if (patch.prazoPagamentoDias !== undefined) {
+      clean.prazoPagamentoDias = Math.min(365, Math.max(0, Number(patch.prazoPagamentoDias) || 30));
+    }
+    await updateDoc(doc(db, "workspaces", ctx.workspaceId, "financialRecords", id), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function createIssuedNfeInFirestore(
   ctx: WorkspaceContext,
   nfe: IssuedNfe
@@ -1038,5 +1178,99 @@ export async function appendAuditLogInFirestore(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function createInventoryItemInFirestore(
+  ctx: WorkspaceContext,
+  item: InventoryItem
+): Promise<void> {
+  const id = sanitizeId(item.id);
+  const path = `workspaces/${ctx.workspaceId}/inventory/${id}`;
+  try {
+    await setDoc(
+      doc(db, "workspaces", ctx.workspaceId, "inventory", id),
+      prepareInventoryItemPayload(item, ctx.ownerUid, true)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateInventoryItemInFirestore(
+  ctx: WorkspaceContext,
+  itemId: string,
+  patch: Partial<InventoryItem>
+): Promise<void> {
+  const id = sanitizeId(itemId);
+  const path = `workspaces/${ctx.workspaceId}/inventory/${id}`;
+  try {
+    const cleanPatch = sanitizeForFirestore({
+      ...patch,
+      updatedAt: serverTimestamp(),
+    }) as Record<string, unknown>;
+    await updateDoc(doc(db, "workspaces", ctx.workspaceId, "inventory", id), cleanPatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteInventoryItemInFirestore(
+  ctx: WorkspaceContext,
+  itemId: string
+): Promise<void> {
+  const id = sanitizeId(itemId);
+  const path = `workspaces/${ctx.workspaceId}/inventory/${id}`;
+  try {
+    await deleteDoc(doc(db, "workspaces", ctx.workspaceId, "inventory", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createArpContractInFirestore(
+  ctx: WorkspaceContext,
+  contract: ArpContract
+): Promise<void> {
+  const id = sanitizeId(contract.id);
+  const path = `workspaces/${ctx.workspaceId}/arpContracts/${id}`;
+  try {
+    await setDoc(
+      doc(db, "workspaces", ctx.workspaceId, "arpContracts", id),
+      prepareArpContractPayload(contract, ctx.ownerUid, true)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateArpContractInFirestore(
+  ctx: WorkspaceContext,
+  contractId: string,
+  patch: Partial<ArpContract>
+): Promise<void> {
+  const id = sanitizeId(contractId);
+  const path = `workspaces/${ctx.workspaceId}/arpContracts/${id}`;
+  try {
+    const cleanPatch = sanitizeForFirestore({
+      ...patch,
+      updatedAt: serverTimestamp(),
+    }) as Record<string, unknown>;
+    await updateDoc(doc(db, "workspaces", ctx.workspaceId, "arpContracts", id), cleanPatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteArpContractInFirestore(
+  ctx: WorkspaceContext,
+  contractId: string
+): Promise<void> {
+  const id = sanitizeId(contractId);
+  const path = `workspaces/${ctx.workspaceId}/arpContracts/${id}`;
+  try {
+    await deleteDoc(doc(db, "workspaces", ctx.workspaceId, "arpContracts", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

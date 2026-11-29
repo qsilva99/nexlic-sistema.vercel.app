@@ -1,24 +1,57 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
-import { CheckCircle2 } from "lucide-react";
-import { auth, googleProvider } from "./firebase";
+import { onAuthStateChanged, type User } from "firebase/auth";
+import type { User as SupabaseUser } from "@supabase/supabase-js";
+import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, X } from "lucide-react";
+import { auth } from "./firebase";
+import { getSupabaseClient, isSupabaseConfigured } from "./lib/supabaseClient";
+import {
+  BLOCKED_INACTIVE_USER_MESSAGE,
+  deleteFinanceiroLancamentoInSupabase,
+  deleteFinancialRecordInSupabase,
+  deleteInventoryItemInSupabase,
+  deleteTenderInSupabase,
+  downloadDocumentFromSupabaseStorage,
+  fetchAllSupabaseProfiles,
+  fetchAllSupabaseWorkspaceData,
+  fetchFinanceiroLancamentosFromSupabase,
+  fetchUserProfileFromSupabase,
+  insertAuditLogInSupabase,
+  seedLocalWorkspaceToSupabase,
+  signOutFromSupabase,
+  subscribeSupabaseRealtime,
+  toggleSupabaseUserAtivo,
+  updateSupabaseUserPassword,
+  uploadDocumentToSupabaseStorage,
+  upsertFinanceiroLancamentoInSupabase,
+  upsertFinancialRecordInSupabase,
+  upsertInventoryItemInSupabase,
+  upsertTenderInSupabase,
+} from "./services/supabaseSync";
 import {
   appendAuditLogInFirestore,
+  createArpContractInFirestore,
   createFinancialRecordInFirestore,
+  createInventoryItemInFirestore,
   createIssuedNfeInFirestore,
   createSupplierInFirestore,
   createTeamMemberInFirestore,
   createTenderInFirestore,
+  deleteArpContractInFirestore,
   deleteComplianceDocInFirestore,
+  deleteInventoryItemInFirestore,
   deleteSupplierInFirestore,
   deleteTeamMemberInFirestore,
   ensureWorkspaceInitialized,
   saveWorkspaceBillingGoal,
   saveWorkspaceCertificateMeta,
   saveWorkspaceCompany,
+  saveWorkspaceProfitGoal,
   subscribeWorkspace,
+  updateArpContractInFirestore,
   updateComplianceValidityInFirestore,
+  updateFinancialRecordInFirestore,
   updateFinancialStatusInFirestore,
+  updateInventoryItemInFirestore,
   updateIssuedNfeInFirestore,
   updatePortalFeeInFirestore,
   updateSupplierInFirestore,
@@ -26,15 +59,23 @@ import {
   upsertComplianceDocInFirestore,
   type WorkspaceContext,
 } from "./services/firestoreWorkspace";
-import { AtasView } from "./components/AtasView";
+import { AtasView, type PartialEmpenhoSubmitPayload } from "./components/AtasView";
 import { AuditView } from "./components/AuditView";
+import { AuthScreen } from "./components/AuthScreen";
 import { BiddingRoomView } from "./components/BiddingRoomView";
 import { CompanyView } from "./components/CompanyView";
 import { ComplianceDocsView } from "./components/ComplianceDocsView";
 import { DashboardView } from "./components/DashboardView";
 import { FinanceView } from "./components/FinanceView";
 import {
+  InventoryView,
+  type StockEntryPayload,
+  type StockExitPayload,
+  type StockReservePayload,
+} from "./components/InventoryView";
+import {
   AdAuditorModal,
+  FullDossierModal,
   LegalDocModal,
   NewEditalModal,
   ProposalPdfModal,
@@ -46,14 +87,21 @@ import { NfeBillingView } from "./components/NfeBillingView";
 import { PurchasesView, type SupplierAutoRegisterInfo } from "./components/PurchasesView";
 import { RadarView } from "./components/RadarView";
 import { Sidebar, TopHeader } from "./components/Sidebar";
-import { SuppliersView } from "./components/SuppliersView";
+import {
+  SuppliersView,
+  type CatalogMaterialSavePayload,
+  type SupplierDraftProduct,
+} from "./components/SuppliersView";
 import { WorkspaceView } from "./components/WorkspaceView";
 import {
+  INITIAL_ARP_CONTRACTS,
   INITIAL_AUDIT_LOGS,
   INITIAL_COMPANY,
   INITIAL_COMPLIANCE_DOCS,
+  INITIAL_FINANCEIRO_LANCAMENTOS,
   INITIAL_FINANCIAL_RECORDS,
   INITIAL_HOMOLOGATED_ATAS,
+  INITIAL_INVENTORY,
   INITIAL_PORTAL_FEES,
   INITIAL_RADAR_OPPORTUNITIES,
   INITIAL_SUPPLIERS,
@@ -66,13 +114,17 @@ import {
 import type {
   ActiveRole,
   AnalysisSubTab,
+  ArpContract,
   AuditLog,
   CompanyProfile,
   ComplianceDoc,
   DigitalCertificateInfo,
+  FinanceiroLancamento,
   FinancialRecord,
   GlobalParams,
   HomologatedAta,
+  InventoryItem,
+  InventoryMovement,
   IssuedNfe,
   PortalFee,
   RadarOpportunity,
@@ -87,17 +139,32 @@ import type {
 } from "./types";
 
 export default function App() {
-  // Optional Cloud Sync (Firebase Auth & Firestore Workspace Lifecycle)
+  // Optional Cloud Sync (Firebase Firestore & Supabase Auth/Realtime/Storage)
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [workspaceCtx, setWorkspaceCtx] = useState<WorkspaceContext | null>(null);
   const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
 
-  // Automatic Admin Session (temporary passwordless startup)
+  const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null);
+  const [supabaseRealtimeConnected, setSupabaseRealtimeConnected] = useState(false);
+  const [supabaseConfigRevision, setSupabaseConfigRevision] = useState(0);
+  const [supabaseProfiles, setSupabaseProfiles] = useState<RbacUser[]>([]);
+  const [loadingSupabaseProfiles, setLoadingSupabaseProfiles] = useState(false);
+  const [authBlockedError, setAuthBlockedError] = useState<string | null>(null);
+
+  // Automatic Admin Session in Local Mode, or Supabase RBAC when authenticated
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<RbacUser>(INITIAL_USERS[0]);
-  const activeRole: ActiveRole = "admin";
+  const [activeRole, setActiveRole] = useState<ActiveRole>("admin");
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [showAuthScreen, setShowAuthScreen] = useState<boolean>(() => isSupabaseConfigured());
+  const [changePasswordModalOpen, setChangePasswordModalOpen] = useState(false);
+  const [modalNewPassword, setModalNewPassword] = useState("");
+  const [modalConfirmPassword, setModalConfirmPassword] = useState("");
+  const [modalShowPassword, setModalShowPassword] = useState(false);
+  const [modalUpdatingPassword, setModalUpdatingPassword] = useState(false);
+  const [modalPasswordError, setModalPasswordError] = useState<string | null>(null);
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const showToast = useCallback((message: string, type: ToastState["type"] = "success") => {
@@ -105,31 +172,85 @@ export default function App() {
     setTimeout(() => setToast(null), 4500);
   }, []);
 
-  // Application states (hydrated locally at startup, live-synced with Firestore when cloud is connected)
+  // Application states (hydrated locally at startup, live-synced with Supabase / Firestore when cloud is connected)
   const [company, setCompany] = useState<CompanyProfile>(INITIAL_COMPANY);
   const [users, setUsers] = useState<RbacUser[]>(INITIAL_USERS);
   const [portalFees, setPortalFees] = useState<PortalFee[]>(INITIAL_PORTAL_FEES);
   const [complianceDocs, setComplianceDocs] = useState<ComplianceDoc[]>(INITIAL_COMPLIANCE_DOCS);
   const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
+  const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
   const [tenders, setTenders] = useState<Tender[]>(INITIAL_TENDERS);
   const [financialRecords, setFinancialRecords] = useState<FinancialRecord[]>(
     INITIAL_FINANCIAL_RECORDS
   );
+  const [financeiroLancamentos, setFinanceiroLancamentos] = useState<FinanceiroLancamento[]>(
+    INITIAL_FINANCEIRO_LANCAMENTOS
+  );
   const [issuedNfes, setIssuedNfes] = useState<IssuedNfe[]>([]);
   const [monthlyBillingGoal, setMonthlyBillingGoal] = useState<number>(50000);
+  const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<number>(12000);
   const [certificate, setCertificate] = useState<DigitalCertificateInfo | null>(null);
   const [homologatedAtas] = useState<HomologatedAta[]>(INITIAL_HOMOLOGATED_ATAS);
+  const [arpContracts, setArpContracts] = useState<ArpContract[]>(INITIAL_ARP_CONTRACTS);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(INITIAL_AUDIT_LOGS);
   const [globalParams, setGlobalParams] = useState<GlobalParams>({
     defaultImposto: 6.0,
     defaultMargem: 18.0,
   });
 
-  // Debounce timers for high-frequency text/numeric inputs
+  // Debounce timers & mutable refs for async cloud mirrors
   const companySaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tenderItemsTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const portalFeeTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const billingGoalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const profitGoalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const supabaseUserIdRef = useRef<string | undefined>(undefined);
+  supabaseUserIdRef.current = supabaseUser?.id;
+  const tendersRef = useRef<Tender[]>(tenders);
+  tendersRef.current = tenders;
+
+  const mirrorTenderToSupabase = useCallback(
+    (tender: Tender) => {
+      if (!supabaseUserIdRef.current) return;
+      void upsertTenderInSupabase(tender, supabaseUserIdRef.current).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao sincronizar licitação no Supabase.", "error")
+      );
+    },
+    [showToast]
+  );
+
+  const mirrorInventoryToSupabase = useCallback(
+    (item: InventoryItem) => {
+      if (!supabaseUserIdRef.current) return;
+      void upsertInventoryItemInSupabase(item, supabaseUserIdRef.current).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao sincronizar estoque no Supabase.", "error")
+      );
+    },
+    [showToast]
+  );
+
+  const mirrorFinancialToSupabase = useCallback(
+    (rec: FinancialRecord) => {
+      if (!supabaseUserIdRef.current) return;
+      void upsertFinancialRecordInSupabase(rec, supabaseUserIdRef.current).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao sincronizar nota fiscal no Supabase.", "error")
+      );
+    },
+    [showToast]
+  );
+
+  const mirrorFinanceiroLancamentoToSupabase = useCallback(
+    (entry: FinanceiroLancamento) => {
+      if (!supabaseUserIdRef.current) return;
+      void upsertFinanceiroLancamentoInSupabase(entry).catch((e) =>
+        showToast(
+          e instanceof Error ? e.message : "Erro ao sincronizar lançamento financeiro no Supabase.",
+          "error"
+        )
+      );
+    },
+    [showToast]
+  );
 
   const ensureAdminToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
     if (authToken && !forceRefresh) return authToken;
@@ -139,7 +260,9 @@ export default function App() {
       const data = (await res.json()) as { token?: string; user?: RbacUser };
       if (data.token) {
         setAuthToken(data.token);
-        if (data.user) setAuthUser(data.user);
+        if (!supabaseUserIdRef.current && data.user) {
+          setAuthUser(data.user);
+        }
         return data.token;
       }
       return null;
@@ -152,16 +275,286 @@ export default function App() {
     void ensureAdminToken();
   }, [ensureAdminToken]);
 
+  // RBAC route guard based on activeRole from perfis_usuarios
+  useEffect(() => {
+    if (
+      activeRole === "tecnico" &&
+      ["painel-financeiro", "faturamento-nfe", "compras-nfs", "perfil-usuarios", "auditoria"].includes(
+        activeTab
+      )
+    ) {
+      setActiveTab("dashboard");
+    } else if (activeRole === "financeiro" && activeTab === "auditoria") {
+      setActiveTab("dashboard");
+    }
+  }, [activeRole, activeTab]);
+
+  const refreshSupabaseProfiles = useCallback(async () => {
+    const client = getSupabaseClient();
+    if (!client || !supabaseUserIdRef.current) return;
+    setLoadingSupabaseProfiles(true);
+    try {
+      const list = await fetchAllSupabaseProfiles(client);
+      setSupabaseProfiles(list);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Erro ao listar usuários em perfis_usuarios.",
+        "error"
+      );
+    } finally {
+      setLoadingSupabaseProfiles(false);
+    }
+  }, [showToast]);
+
+  // Supabase Auth session + perfis_usuarios RBAC profile listener
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) {
+      setSupabaseUser(null);
+      setSupabaseRealtimeConnected(false);
+      setSupabaseProfiles([]);
+      return;
+    }
+
+    let active = true;
+    void client.auth.getSession().then(async ({ data }) => {
+      if (!active) return;
+      const sessionUser = data.session?.user ?? null;
+      if (!sessionUser) {
+        setSupabaseUser(null);
+        return;
+      }
+      try {
+        const profile = await fetchUserProfileFromSupabase(client, sessionUser);
+        if (!active) return;
+        setAuthBlockedError(null);
+        setSupabaseUser(sessionUser);
+        setAuthUser(profile);
+        setActiveRole(profile.role);
+        setShowAuthScreen(false);
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : "Erro ao consultar perfis_usuarios.";
+        setSupabaseUser(null);
+        setSupabaseRealtimeConnected(false);
+        if (msg === BLOCKED_INACTIVE_USER_MESSAGE) {
+          setAuthBlockedError(msg);
+          setShowAuthScreen(true);
+        }
+        showToast(msg, "error");
+      }
+    });
+
+    const { data: authSub } = client.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      const sessionUser = session?.user ?? null;
+      if (sessionUser) {
+        void fetchUserProfileFromSupabase(client, sessionUser)
+          .then((profile) => {
+            if (!active) return;
+            setAuthBlockedError(null);
+            setSupabaseUser(sessionUser);
+            setAuthUser(profile);
+            setActiveRole(profile.role);
+            if (event === "PASSWORD_RECOVERY") {
+              setShowAuthScreen(false);
+              setModalNewPassword("");
+              setModalConfirmPassword("");
+              setModalPasswordError(null);
+              setChangePasswordModalOpen(true);
+              if (window.location.hash || window.location.search.includes("code=")) {
+                window.history.replaceState({}, document.title, window.location.pathname);
+              }
+              showToast("Link de recuperação validado! Defina sua nova senha abaixo.", "info");
+            }
+          })
+          .catch((err) => {
+            if (!active) return;
+            const msg =
+              err instanceof Error ? err.message : BLOCKED_INACTIVE_USER_MESSAGE;
+            setSupabaseUser(null);
+            setSupabaseRealtimeConnected(false);
+            if (msg === BLOCKED_INACTIVE_USER_MESSAGE) {
+              setAuthBlockedError(msg);
+              setShowAuthScreen(true);
+            }
+          });
+      } else {
+        setSupabaseUser(null);
+        setSupabaseRealtimeConnected(false);
+        setSupabaseProfiles([]);
+      }
+    });
+
+    return () => {
+      active = false;
+      authSub.subscription.unsubscribe();
+    };
+  }, [supabaseConfigRevision, showToast]);
+
+  // Supabase Initial Fetch + Realtime postgres_changes Subscription
+  useEffect(() => {
+    if (!supabaseUser) {
+      setSupabaseRealtimeConnected(false);
+      return;
+    }
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    let active = true;
+    void fetchAllSupabaseWorkspaceData(client)
+      .then((cloud) => {
+        if (!active) return;
+        if (cloud.tenders.length > 0) {
+          setTenders(cloud.tenders);
+          setSelectedTenderId((prev) =>
+            cloud.tenders.some((t) => t.id === prev) ? prev : cloud.tenders[0].id
+          );
+        }
+        if (cloud.inventory.length > 0) {
+          setInventory(cloud.inventory);
+        }
+        if (cloud.financialRecords.length > 0) {
+          setFinancialRecords(cloud.financialRecords);
+        }
+        if (cloud.auditLogs.length > 0) {
+          setAuditLogs(cloud.auditLogs);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          showToast(
+            err instanceof Error ? err.message : "Erro ao carregar dados do Supabase.",
+            "error"
+          );
+        }
+      });
+
+    void refreshSupabaseProfiles();
+
+    void fetchFinanceiroLancamentosFromSupabase(client)
+      .then((rows) => {
+        if (!active) return;
+        if (rows.length > 0) {
+          setFinanceiroLancamentos(rows);
+        }
+      })
+      .catch(() => {
+        // Table financeiro_lancamentos may not exist yet before SQL migration
+      });
+
+    const unsubscribeRealtime = subscribeSupabaseRealtime(client, {
+      onTenderChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setTenders((prev) => prev.filter((t) => t.id !== deletedId));
+          return;
+        }
+        if (row) {
+          setTenders((prev) => {
+            const exists = prev.some((t) => t.id === row.id);
+            return exists ? prev.map((t) => (t.id === row.id ? row : t)) : [row, ...prev];
+          });
+        }
+      },
+      onInventoryChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setInventory((prev) => prev.filter((it) => it.id !== deletedId));
+          return;
+        }
+        if (row) {
+          setInventory((prev) => {
+            const exists = prev.some((it) => it.id === row.id);
+            return exists ? prev.map((it) => (it.id === row.id ? row : it)) : [row, ...prev];
+          });
+        }
+      },
+      onFinancialChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setFinancialRecords((prev) => prev.filter((r) => r.id !== deletedId));
+          return;
+        }
+        if (row) {
+          setFinancialRecords((prev) => {
+            const exists = prev.some((r) => r.id === row.id);
+            return exists ? prev.map((r) => (r.id === row.id ? row : r)) : [row, ...prev];
+          });
+        }
+      },
+      onFinanceiroLancamentoChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setFinanceiroLancamentos((prev) => prev.filter((l) => l.id !== deletedId));
+          return;
+        }
+        if (row) {
+          setFinanceiroLancamentos((prev) => {
+            const exists = prev.some((l) => l.id === row.id);
+            return exists ? prev.map((l) => (l.id === row.id ? row : l)) : [row, ...prev];
+          });
+        }
+      },
+      onAuditChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setAuditLogs((prev) => prev.filter((l) => l.id !== deletedId));
+          return;
+        }
+        if (row) {
+          setAuditLogs((prev) => {
+            const filtered = prev.filter((l) => l.id !== row.id);
+            return [row, ...filtered]
+              .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+              .slice(0, 300);
+          });
+        }
+      },
+      onProfileChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setSupabaseProfiles((prev) => prev.filter((p) => p.id !== deletedId));
+          return;
+        }
+        if (row) {
+          setSupabaseProfiles((prev) => {
+            const exists = prev.some((p) => p.id === row.id);
+            const next = exists
+              ? prev.map((p) => (p.id === row.id ? row : p))
+              : [...prev, row];
+            return [...next].sort((a, b) => a.nome.localeCompare(b.nome));
+          });
+          if (row.id === supabaseUser.id && row.ativo !== true) {
+            void signOutFromSupabase().catch(() => {});
+            setSupabaseUser(null);
+            setSupabaseRealtimeConnected(false);
+            setAuthBlockedError(BLOCKED_INACTIVE_USER_MESSAGE);
+            setShowAuthScreen(true);
+            showToast(BLOCKED_INACTIVE_USER_MESSAGE, "error");
+          }
+        }
+      },
+      onStatusChange: (connected) => {
+        if (active) setSupabaseRealtimeConnected(connected);
+      },
+    });
+
+    return () => {
+      active = false;
+      unsubscribeRealtime();
+    };
+  }, [supabaseUser, showToast, refreshSupabaseProfiles]);
+
+  useEffect(() => {
+    if (activeTab === "perfil-usuarios" && supabaseUser) {
+      void refreshSupabaseProfiles();
+    }
+  }, [activeTab, supabaseUser, refreshSupabaseProfiles]);
+
   const initWorkspaceForUser = useCallback(
     async (user: User) => {
       try {
         const ctx = await ensureWorkspaceInitialized(user);
         setWorkspaceCtx(ctx);
       } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : "Erro ao conectar ao banco de dados Firestore.",
-          "error"
-        );
+        const msg =
+          err instanceof Error ? err.message : "Erro ao conectar ao banco de dados Firestore.";
+        showToast(msg, "error");
       }
     },
     [showToast]
@@ -179,13 +572,14 @@ export default function App() {
     return () => unsub();
   }, [initWorkspaceForUser]);
 
-  // Attach Firestore real-time listeners when cloud account is connected and initialized
+  // Attach Firestore real-time listeners when Firebase account is connected and initialized
   useEffect(() => {
     if (!firebaseUser || !workspaceCtx) return;
     const unsubscribe = subscribeWorkspace(workspaceCtx, {
       onWorkspaceMeta: (meta) => {
         setCompany(meta.company);
         setMonthlyBillingGoal(meta.monthlyBillingGoal);
+        setMonthlyProfitGoal(meta.monthlyProfitGoal);
         setGlobalParams(meta.globalParams);
         setCertificate(meta.certificateMeta);
       },
@@ -199,6 +593,8 @@ export default function App() {
       },
       onTeamMembers: (rows) => setUsers(rows.length > 0 ? rows : INITIAL_USERS),
       onAuditLogs: (rows) => setAuditLogs(rows),
+      onInventory: (rows) => setInventory(rows),
+      onArpContracts: (rows) => setArpContracts(rows),
       onError: (err) => setFatalFirestoreError(err),
     });
     return () => unsubscribe();
@@ -208,19 +604,18 @@ export default function App() {
     throw fatalFirestoreError;
   }
 
-  const handleGoogleSignIn = async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      showToast("Nuvem Google conectada! Sincronizando dados...");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Falha ao conectar conta Google.", "error");
+  const handleSupabaseSignOut = async () => {
+    if (supabaseUser) {
+      await signOutFromSupabase().catch(() => {});
+      setSupabaseUser(null);
+      setSupabaseRealtimeConnected(false);
+      setAuthUser(INITIAL_USERS[0]);
+      setActiveRole("admin");
+      setShowAuthScreen(true);
+      showToast("Sessão Supabase encerrada.", "info");
+    } else {
+      setShowAuthScreen(true);
     }
-  };
-
-  const handleGoogleSignOut = async () => {
-    await signOut(auth).catch(() => {});
-    setWorkspaceCtx(null);
-    showToast("Nuvem desconectada. Operando em modo local.", "info");
   };
 
   const logAudit = (processName: string, actionDesc: string) => {
@@ -237,6 +632,9 @@ export default function App() {
       void appendAuditLogInFirestore(workspaceCtx, entry).catch((e) =>
         showToast(e instanceof Error ? e.message : "Erro ao gravar auditoria.", "error")
       );
+    }
+    if (supabaseUserIdRef.current) {
+      void insertAuditLogInSupabase(entry, supabaseUserIdRef.current).catch(() => {});
     }
   };
 
@@ -306,6 +704,7 @@ export default function App() {
     open: false,
     tenderId: null,
   });
+  const [fullDossierOpen, setFullDossierOpen] = useState(false);
 
   // Bidding Room states
   const approvedTendersForBidding = useMemo(
@@ -336,6 +735,771 @@ export default function App() {
     () => tenders.filter((t) => t.status === "Aguardando Aprovação Financeira"),
     [tenders]
   );
+
+  const lowStockCount = useMemo(
+    () =>
+      inventory.filter((item) => {
+        const reserved = (item.reservas || []).reduce((acc, r) => acc + (Number(r.qtd) || 0), 0);
+        const disponivel = Math.max(0, (Number(item.quantidadeAtual) || 0) - reserved);
+        return disponivel <= (Number(item.estoqueMinimo) || 0);
+      }).length,
+    [inventory]
+  );
+
+  const expiringArpCount = useMemo(() => {
+    const now = new Date();
+    const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return arpContracts.filter((c) => {
+      if (c.status !== "Vigente" && c.status !== "Renovada") return false;
+      const parts = (c.dataVigenciaFim || "").slice(0, 10).split("-");
+      if (parts.length !== 3) return false;
+      const targetMs = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
+      const daysLeft = Math.round((targetMs - todayMs) / 86400000);
+      return daysLeft <= 30;
+    }).length;
+  }, [arpContracts]);
+
+  const currentActorName = authUser?.nome || firebaseUser?.displayName || "Administrador";
+
+  // Goals, Tender Outcomes, Accounts Receivable & ARP Contracts Handlers
+  const handleUpdateBillingGoal = (nextGoal: number) => {
+    setMonthlyBillingGoal(nextGoal);
+    if (workspaceCtx) {
+      if (billingGoalTimerRef.current) clearTimeout(billingGoalTimerRef.current);
+      billingGoalTimerRef.current = setTimeout(() => {
+        void saveWorkspaceBillingGoal(workspaceCtx, nextGoal).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao salvar meta de faturamento.", "error")
+        );
+      }, 400);
+    }
+  };
+
+  const handleUpdateProfitGoal = (nextGoal: number) => {
+    setMonthlyProfitGoal(nextGoal);
+    if (workspaceCtx) {
+      if (profitGoalTimerRef.current) clearTimeout(profitGoalTimerRef.current);
+      profitGoalTimerRef.current = setTimeout(() => {
+        void saveWorkspaceProfitGoal(workspaceCtx, nextGoal).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao salvar meta de lucro.", "error")
+        );
+      }, 400);
+    }
+  };
+
+  const handleUpdateTenderResult = (
+    tenderId: string,
+    resultado: string,
+    valorFinalVencedor?: number
+  ) => {
+    const target = tenders.find((t) => t.id === tenderId);
+    if (!target) return;
+    const nextValor =
+      valorFinalVencedor !== undefined ? Number(valorFinalVencedor) || 0 : target.valorFinalVencedor;
+    const updatedTender: Tender = { ...target, resultado, valorFinalVencedor: nextValor };
+
+    setTenders((prev) =>
+      prev.map((t) => (t.id === tenderId ? updatedTender : t))
+    );
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tenderId, {
+        resultado,
+        valorFinalVencedor: nextValor,
+      }).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao atualizar resultado.", "error")
+      );
+    }
+    mirrorTenderToSupabase(updatedTender);
+    logAudit(
+      target.numeroPregao,
+      `Atualizou resultado da licitação para "${resultado}"${
+        nextValor > 0 ? ` (${formatCurrency(nextValor)})` : ""
+      }.`
+    );
+    showToast(`Resultado atualizado para "${resultado}"!`);
+  };
+
+  const handleDeleteTender = (tenderId: string) => {
+    const target = tenders.find((t) => t.id === tenderId);
+    if (!target) return;
+    const remaining = tenders.filter((t) => t.id !== tenderId);
+    setTenders(remaining);
+    if (selectedTenderId === tenderId && remaining.length > 0) {
+      setSelectedTenderId(remaining[0].id);
+    }
+    if (supabaseUserIdRef.current) {
+      void deleteTenderInSupabase(tenderId).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao excluir licitação no Supabase.", "error")
+      );
+    }
+    logAudit(target.numeroPregao, `Excluiu o processo licitatório ${target.numeroPregao}.`);
+    showToast(`Licitação "${target.numeroPregao}" removida.`, "info");
+  };
+
+  const handleUpdateReceivable = (
+    recordId: string,
+    patch: Partial<Pick<FinancialRecord, "statusRecebimento" | "dataEntregaAtesto" | "prazoPagamentoDias">>
+  ) => {
+    const target = financialRecords.find((r) => r.id === recordId);
+    const updatedRec = target ? { ...target, ...patch } : null;
+    setFinancialRecords((prev) =>
+      prev.map((r) => (r.id === recordId ? { ...r, ...patch } : r))
+    );
+    if (workspaceCtx) {
+      void updateFinancialRecordInFirestore(workspaceCtx, recordId, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao atualizar recebimento.", "error")
+      );
+    }
+    if (updatedRec) {
+      mirrorFinancialToSupabase(updatedRec);
+    }
+    if (patch.statusRecebimento === "Pago" && target) {
+      logAudit(
+        target.numeroPregao,
+        `Confirmou pagamento/liquidação da NF #${target.numeroNfVenda} (${formatCurrency(
+          target.valorVenda
+        )}).`
+      );
+      showToast(`Recebimento de ${formatCurrency(target.valorVenda)} marcado como Pago/Liquidado!`);
+    } else if (patch.dataEntregaAtesto) {
+      showToast("Data de atesto/entrega atualizada!");
+    }
+  };
+
+  const handleSaveFinanceiroLancamento = (
+    entry: FinanceiroLancamento,
+    isEditing: boolean
+  ) => {
+    setFinanceiroLancamentos((prev) =>
+      isEditing ? prev.map((l) => (l.id === entry.id ? entry : l)) : [entry, ...prev]
+    );
+    mirrorFinanceiroLancamentoToSupabase(entry);
+    logAudit(
+      entry.numeroPregao || "Financeiro",
+      `${isEditing ? "Atualizou" : "Registrou"} ${
+        entry.tipo === "pagar" ? "Conta a Pagar" : "Conta a Receber"
+      }: "${entry.descricao}" (${formatCurrency(entry.valor)})${
+        entry.conciliadoBancario ? " • Conciliado no extrato" : ""
+      }.`
+    );
+    showToast(
+      isEditing
+        ? "Lançamento financeiro atualizado!"
+        : `${entry.tipo === "pagar" ? "Conta a pagar" : "Conta a receber"} registrada!`
+    );
+  };
+
+  const handleDeleteFinanceiroLancamento = (id: string) => {
+    const target = financeiroLancamentos.find((l) => l.id === id);
+    setFinanceiroLancamentos((prev) => prev.filter((l) => l.id !== id));
+    if (supabaseUserIdRef.current) {
+      void deleteFinanceiroLancamentoInSupabase(id).catch((e) =>
+        showToast(
+          e instanceof Error ? e.message : "Erro ao excluir lançamento financeiro no Supabase.",
+          "error"
+        )
+      );
+    }
+    logAudit(
+      target?.numeroPregao || "Financeiro",
+      `Excluiu lançamento financeiro "${target?.descricao || id}".`
+    );
+    showToast("Lançamento financeiro removido.", "info");
+  };
+
+  const handleCreateArpContract = (contract: ArpContract) => {
+    setArpContracts((prev) => [contract, ...prev]);
+    if (workspaceCtx) {
+      void createArpContractInFirestore(workspaceCtx, contract).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao salvar Ata ARP.", "error")
+      );
+    }
+    logAudit(
+      contract.numeroAta,
+      `Cadastrou Ata de Registro de Preços "${contract.numeroAta}" (${contract.orgao}) com ${contract.itens.length} item(ns).`
+    );
+    showToast(`Ata "${contract.numeroAta}" cadastrada e vigente!`);
+  };
+
+  const handleDeleteArpContract = (contractId: string) => {
+    const target = arpContracts.find((c) => c.id === contractId);
+    setArpContracts((prev) => prev.filter((c) => c.id !== contractId));
+    if (workspaceCtx) {
+      void deleteArpContractInFirestore(workspaceCtx, contractId).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao excluir Ata ARP.", "error")
+      );
+    }
+    logAudit("Atas & Contratos", `Excluiu Ata ${target?.numeroAta || contractId}.`);
+    showToast("Ata / Contrato removido.", "info");
+  };
+
+  const handleRegisterPartialEmpenho = (payload: PartialEmpenhoSubmitPayload) => {
+    const target = arpContracts.find((c) => c.id === payload.contractId);
+    if (!target) return;
+
+    const nextItens = target.itens.map((it) => {
+      const empItem = payload.empenho.itens.find((e) => e.itemId === it.id);
+      if (!empItem) return it;
+      const nextQtdEmp = Math.min(
+        Number(it.qtdRegistrada) || 0,
+        (Number(it.qtdEmpenhada) || 0) + (Number(empItem.qtd) || 0)
+      );
+      return { ...it, qtdEmpenhada: nextQtdEmp };
+    });
+
+    const allConsumed = nextItens.every(
+      (it) => (Number(it.qtdEmpenhada) || 0) >= (Number(it.qtdRegistrada) || 0)
+    );
+    const nextStatus: ArpContract["status"] = allConsumed ? "Encerrada" : target.status;
+    const nextEmpenhos = [payload.empenho, ...(target.empenhosParciais || [])];
+
+    setArpContracts((prev) =>
+      prev.map((c) =>
+        c.id === target.id
+          ? {
+              ...c,
+              itens: nextItens,
+              empenhosParciais: nextEmpenhos,
+              status: nextStatus,
+            }
+          : c
+      )
+    );
+
+    if (workspaceCtx) {
+      void updateArpContractInFirestore(workspaceCtx, target.id, {
+        itens: nextItens,
+        empenhosParciais: nextEmpenhos,
+        status: nextStatus,
+      }).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao abater saldo da Ata.", "error")
+      );
+    }
+
+    let stockDeductedNames: string[] = [];
+    if (payload.baixarEstoque) {
+      const nowIso = new Date().toISOString();
+      const invMap = new Map<string, InventoryItem>(
+        inventory.map((it) => [it.id, { ...it }])
+      );
+      const updatedInvIds = new Set<string>();
+
+      for (const empIt of payload.empenho.itens) {
+        const words = empIt.descricao
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((w) => w.length > 2);
+        if (words.length === 0) continue;
+
+        let matched: InventoryItem | null = null;
+        for (const inv of invMap.values()) {
+          const norm = `${inv.nome} ${inv.sku}`
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "");
+          const hits = words.filter((w) => norm.includes(w));
+          if (hits.length >= 2 || (words.length === 1 && hits.length === 1)) {
+            matched = inv;
+            break;
+          }
+        }
+
+        if (matched && (Number(matched.quantidadeAtual) || 0) > 0) {
+          const deductQty = Math.min(Number(empIt.qtd) || 0, Number(matched.quantidadeAtual) || 0);
+          if (deductQty > 0) {
+            const newQty = Math.max(0, (Number(matched.quantidadeAtual) || 0) - deductQty);
+            let nextReservas = [...(matched.reservas || [])];
+            let totalRes = nextReservas.reduce((acc, r) => acc + r.qtd, 0);
+            if (totalRes > newQty) {
+              let excess = totalRes - newQty;
+              nextReservas = nextReservas
+                .map((r) => {
+                  if (excess <= 0) return r;
+                  const cut = Math.min(r.qtd, excess);
+                  excess -= cut;
+                  return { ...r, qtd: r.qtd - cut };
+                })
+                .filter((r) => r.qtd > 0);
+            }
+            const mov: InventoryMovement = {
+              id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              tipo: "saida",
+              motivo: "Atendimento de Empenho Parcial (ARP)",
+              qtd: deductQty,
+              licitacaoId: target.licitacaoId,
+              numeroPregao: target.numeroAta,
+              usuario: currentActorName,
+              data: nowIso,
+              observacao: `Empenho Parcial ${payload.empenho.numeroEmpenho} (${target.orgao})`,
+            };
+            const updatedInv: InventoryItem = {
+              ...matched,
+              quantidadeAtual: newQty,
+              reservas: nextReservas,
+              ultimaAtualizacao: nowIso,
+              movimentacoes: [mov, ...(matched.movimentacoes || [])].slice(0, 200),
+            };
+            invMap.set(matched.id, updatedInv);
+            updatedInvIds.add(matched.id);
+            stockDeductedNames.push(`${deductQty} ${matched.unidade} de ${matched.nome}`);
+          }
+        }
+      }
+
+      if (updatedInvIds.size > 0) {
+        setInventory(Array.from(invMap.values()));
+        for (const invId of updatedInvIds) {
+          const itemToSave = invMap.get(invId);
+          if (itemToSave) {
+            if (workspaceCtx) {
+              void updateInventoryItemInFirestore(workspaceCtx, invId, {
+                quantidadeAtual: itemToSave.quantidadeAtual,
+                reservas: itemToSave.reservas,
+                ultimaAtualizacao: itemToSave.ultimaAtualizacao,
+                movimentacoes: itemToSave.movimentacoes,
+              }).catch((e) =>
+                showToast(e instanceof Error ? e.message : "Erro ao abater estoque.", "error")
+              );
+            }
+            mirrorInventoryToSupabase(itemToSave);
+          }
+        }
+      }
+    }
+
+    logAudit(
+      target.numeroAta,
+      `Registrou Empenho Parcial #${payload.empenho.numeroEmpenho} (${formatCurrency(
+        payload.empenho.valorTotal
+      )})${
+        stockDeductedNames.length > 0
+          ? ` com baixa automática no Estoque: ${stockDeductedNames.join(", ")}`
+          : ""
+      }.`
+    );
+    showToast(
+      stockDeductedNames.length > 0
+        ? `Empenho ${payload.empenho.numeroEmpenho} registrado com baixa automática no Estoque!`
+        : `Empenho parcial ${payload.empenho.numeroEmpenho} abatido do saldo da Ata!`
+    );
+  };
+
+  const handleLogReequilibrio = (contract: ArpContract, itemDesc: string, newPrice: number) => {
+    logAudit(
+      contract.numeroAta,
+      `Gerou minuta de Reequilíbrio Econômico-Financeiro (Lei 14.133/2021) para "${itemDesc}" — Preço pleiteado: ${formatCurrency(
+        newPrice
+      )}.`
+    );
+    showToast("Minuta de Reequilíbrio Econômico-Financeiro registrada na auditoria!");
+  };
+
+  // Inventory ("Estoque") Handlers
+  const handleSaveInventoryItem = (
+    itemData: Omit<InventoryItem, "id" | "ultimaAtualizacao" | "reservas" | "movimentacoes">,
+    editingId?: string
+  ) => {
+    const nowIso = new Date().toISOString();
+    if (editingId) {
+      const existing = inventory.find((it) => it.id === editingId);
+      if (!existing) return;
+      const updated: InventoryItem = {
+        ...existing,
+        ...itemData,
+        ultimaAtualizacao: nowIso,
+      };
+      setInventory((prev) => prev.map((it) => (it.id === editingId ? updated : it)));
+      if (workspaceCtx) {
+        void updateInventoryItemInFirestore(workspaceCtx, editingId, {
+          ...itemData,
+          ultimaAtualizacao: nowIso,
+        }).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao atualizar item.", "error")
+        );
+      }
+      mirrorInventoryToSupabase(updated);
+      logAudit("Estoque", `Atualizou cadastro do material ${itemData.sku} (${itemData.nome}).`);
+      showToast("Item do estoque atualizado!");
+    } else {
+      const created: InventoryItem = {
+        id: `inv-${Date.now()}`,
+        ...itemData,
+        ultimaAtualizacao: nowIso,
+        reservas: [],
+        movimentacoes:
+          itemData.quantidadeAtual > 0
+            ? [
+                {
+                  id: `mov-${Date.now()}`,
+                  tipo: "entrada",
+                  motivo: "Saldo Inicial de Cadastro",
+                  qtd: itemData.quantidadeAtual,
+                  custoUnitario: itemData.custoMedioUnitario,
+                  nfCompra: itemData.nfCompra,
+                  licitacaoId: itemData.licitacaoId,
+                  numeroPregao: itemData.numeroPregao,
+                  usuario: currentActorName,
+                  data: nowIso,
+                },
+              ]
+            : [],
+      };
+      setInventory((prev) => [created, ...prev]);
+      if (workspaceCtx) {
+        void createInventoryItemInFirestore(workspaceCtx, created).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao cadastrar item.", "error")
+        );
+      }
+      mirrorInventoryToSupabase(created);
+      logAudit(
+        "Estoque",
+        `Cadastrou "${created.nome}" (SKU ${created.sku}) com ${created.quantidadeAtual} ${created.unidade}.`
+      );
+      showToast("Item cadastrado no estoque!");
+    }
+  };
+
+  const handleDeleteInventoryItem = (itemId: string) => {
+    const target = inventory.find((it) => it.id === itemId);
+    setInventory((prev) => prev.filter((it) => it.id !== itemId));
+    if (workspaceCtx) {
+      void deleteInventoryItemInFirestore(workspaceCtx, itemId).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao excluir item.", "error")
+      );
+    }
+    if (supabaseUserIdRef.current) {
+      void deleteInventoryItemInSupabase(itemId).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao excluir item no Supabase.", "error")
+      );
+    }
+    logAudit("Estoque", `Excluiu o material ${target?.nome || itemId} do estoque.`);
+    showToast("Item removido do estoque.", "info");
+  };
+
+  const handleStockEntry = (payload: StockEntryPayload) => {
+    const target = inventory.find((it) => it.id === payload.itemId);
+    if (!target || payload.qtd <= 0) return;
+
+    const nowIso = new Date().toISOString();
+    const oldQty = Number(target.quantidadeAtual) || 0;
+    const oldCost = Number(target.custoMedioUnitario) || 0;
+    const addQty = Number(payload.qtd) || 0;
+    const newQty = oldQty + addQty;
+    const entryCost =
+      payload.custoUnitario !== undefined && payload.custoUnitario > 0
+        ? Number(payload.custoUnitario)
+        : oldCost;
+    const nextAvgCost =
+      newQty > 0 ? Number(((oldQty * oldCost + addQty * entryCost) / newQty).toFixed(2)) : oldCost;
+
+    const linkedTender = payload.licitacaoId
+      ? tenders.find((t) => t.id === payload.licitacaoId)
+      : undefined;
+
+    const mov: InventoryMovement = {
+      id: `mov-${Date.now()}`,
+      tipo: "entrada",
+      motivo: payload.motivo,
+      qtd: addQty,
+      custoUnitario: entryCost,
+      nfCompra: payload.nfCompra,
+      licitacaoId: linkedTender?.id,
+      numeroPregao: linkedTender?.numeroPregao,
+      usuario: currentActorName,
+      data: nowIso,
+      observacao: payload.observacao,
+    };
+
+    const nextMovs = [mov, ...(target.movimentacoes || [])].slice(0, 200);
+    const patch: Partial<InventoryItem> = {
+      quantidadeAtual: newQty,
+      custoMedioUnitario: nextAvgCost,
+      nfCompra: payload.nfCompra || target.nfCompra,
+      ultimaAtualizacao: nowIso,
+      movimentacoes: nextMovs,
+    };
+    const updatedItem: InventoryItem = { ...target, ...patch };
+
+    setInventory((prev) =>
+      prev.map((it) => (it.id === target.id ? updatedItem : it))
+    );
+    if (workspaceCtx) {
+      void updateInventoryItemInFirestore(workspaceCtx, target.id, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao registrar entrada.", "error")
+      );
+    }
+    mirrorInventoryToSupabase(updatedItem);
+
+    logAudit(
+      "Estoque • Entrada",
+      `+${addQty} ${target.unidade} de "${target.nome}" (${payload.motivo}). Novo saldo: ${newQty} ${target.unidade}.`
+    );
+    showToast(`Entrada de +${addQty} ${target.unidade} registrada!`);
+  };
+
+  const handleStockExit = (payload: StockExitPayload) => {
+    const target = inventory.find((it) => it.id === payload.itemId);
+    if (!target || payload.qtd <= 0) return;
+
+    const deductQty = Math.min(Number(payload.qtd) || 0, Number(target.quantidadeAtual) || 0);
+    if (deductQty <= 0) {
+      showToast("Saldo físico insuficiente para dar baixa.", "error");
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newQty = Math.max(0, (Number(target.quantidadeAtual) || 0) - deductQty);
+    const linkedTender = payload.licitacaoId
+      ? tenders.find((t) => t.id === payload.licitacaoId)
+      : undefined;
+
+    let nextReservas = [...(target.reservas || [])];
+    if (payload.consumirReserva && payload.licitacaoId) {
+      let remainingToRelease = deductQty;
+      nextReservas = nextReservas
+        .map((r) => {
+          if (r.licitacaoId !== payload.licitacaoId || remainingToRelease <= 0) return r;
+          const used = Math.min(r.qtd, remainingToRelease);
+          remainingToRelease -= used;
+          return { ...r, qtd: r.qtd - used };
+        })
+        .filter((r) => r.qtd > 0);
+    } else {
+      // Ensure total reserved never exceeds physical quantity
+      let totalRes = nextReservas.reduce((acc, r) => acc + r.qtd, 0);
+      if (totalRes > newQty) {
+        let excess = totalRes - newQty;
+        nextReservas = nextReservas
+          .map((r) => {
+            if (excess <= 0) return r;
+            const cut = Math.min(r.qtd, excess);
+            excess -= cut;
+            return { ...r, qtd: r.qtd - cut };
+          })
+          .filter((r) => r.qtd > 0);
+      }
+    }
+
+    const mov: InventoryMovement = {
+      id: `mov-${Date.now()}`,
+      tipo: "saida",
+      motivo: payload.motivo,
+      qtd: deductQty,
+      licitacaoId: linkedTender?.id,
+      numeroPregao: linkedTender?.numeroPregao,
+      usuario: currentActorName,
+      data: nowIso,
+      observacao: payload.observacao,
+    };
+
+    const nextMovs = [mov, ...(target.movimentacoes || [])].slice(0, 200);
+    const patch: Partial<InventoryItem> = {
+      quantidadeAtual: newQty,
+      reservas: nextReservas,
+      ultimaAtualizacao: nowIso,
+      movimentacoes: nextMovs,
+    };
+    const updatedItem: InventoryItem = { ...target, ...patch };
+
+    setInventory((prev) =>
+      prev.map((it) => (it.id === target.id ? updatedItem : it))
+    );
+    if (workspaceCtx) {
+      void updateInventoryItemInFirestore(workspaceCtx, target.id, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao registrar baixa.", "error")
+      );
+    }
+    mirrorInventoryToSupabase(updatedItem);
+
+    logAudit(
+      linkedTender?.numeroPregao || "Estoque • Saída",
+      `-${deductQty} ${target.unidade} de "${target.nome}" (${payload.motivo}). Saldo atual: ${newQty} ${target.unidade}.`
+    );
+    showToast(`Baixa de -${deductQty} ${target.unidade} registrada!`);
+  };
+
+  const handleReserveStock = (payload: StockReservePayload) => {
+    const target = inventory.find((it) => it.id === payload.itemId);
+    const tender = tenders.find((t) => t.id === payload.licitacaoId);
+    if (!target || !tender || payload.qtd <= 0) return;
+
+    const reservedTotal = (target.reservas || []).reduce((acc, r) => acc + (Number(r.qtd) || 0), 0);
+    const available = Math.max(0, (Number(target.quantidadeAtual) || 0) - reservedTotal);
+    const reserveQty = Math.min(Number(payload.qtd) || 0, available);
+    if (reserveQty <= 0) {
+      showToast("Não há saldo disponível para reserva neste material.", "error");
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingIdx = (target.reservas || []).findIndex(
+      (r) => r.licitacaoId === tender.id
+    );
+    const nextReservas = [...(target.reservas || [])];
+    if (existingIdx >= 0) {
+      nextReservas[existingIdx] = {
+        ...nextReservas[existingIdx],
+        qtd: nextReservas[existingIdx].qtd + reserveQty,
+        dataReserva: nowIso.slice(0, 10),
+        observacao: payload.observacao || nextReservas[existingIdx].observacao,
+      };
+    } else {
+      nextReservas.push({
+        id: `res-${Date.now()}`,
+        licitacaoId: tender.id,
+        numeroPregao: tender.numeroPregao,
+        orgao: tender.orgao,
+        qtd: reserveQty,
+        dataReserva: nowIso.slice(0, 10),
+        observacao: payload.observacao,
+      });
+    }
+
+    const mov: InventoryMovement = {
+      id: `mov-${Date.now()}`,
+      tipo: "reserva",
+      motivo: "Reserva para Licitação",
+      qtd: reserveQty,
+      licitacaoId: tender.id,
+      numeroPregao: tender.numeroPregao,
+      usuario: currentActorName,
+      data: nowIso,
+      observacao: payload.observacao,
+    };
+
+    const patch: Partial<InventoryItem> = {
+      reservas: nextReservas,
+      ultimaAtualizacao: nowIso,
+      movimentacoes: [mov, ...(target.movimentacoes || [])].slice(0, 200),
+    };
+    const updatedItem: InventoryItem = { ...target, ...patch };
+
+    setInventory((prev) =>
+      prev.map((it) => (it.id === target.id ? updatedItem : it))
+    );
+    if (workspaceCtx) {
+      void updateInventoryItemInFirestore(workspaceCtx, target.id, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao reservar estoque.", "error")
+      );
+    }
+    mirrorInventoryToSupabase(updatedItem);
+
+    logAudit(
+      tender.numeroPregao,
+      `Reservou ${reserveQty} ${target.unidade} de "${target.nome}" no estoque para esta disputa.`
+    );
+    showToast(`${reserveQty} ${target.unidade} reservado(s) para ${tender.numeroPregao}!`);
+  };
+
+  const handleReleaseReservation = (itemId: string, reservationId: string) => {
+    const target = inventory.find((it) => it.id === itemId);
+    if (!target) return;
+    const resObj = (target.reservas || []).find((r) => r.id === reservationId);
+    if (!resObj) return;
+
+    const nowIso = new Date().toISOString();
+    const nextReservas = (target.reservas || []).filter((r) => r.id !== reservationId);
+    const mov: InventoryMovement = {
+      id: `mov-${Date.now()}`,
+      tipo: "liberacao",
+      motivo: "Liberação de Reserva",
+      qtd: resObj.qtd,
+      licitacaoId: resObj.licitacaoId,
+      numeroPregao: resObj.numeroPregao,
+      usuario: currentActorName,
+      data: nowIso,
+      observacao: "Reserva devolvida ao saldo disponível",
+    };
+
+    const patch: Partial<InventoryItem> = {
+      reservas: nextReservas,
+      ultimaAtualizacao: nowIso,
+      movimentacoes: [mov, ...(target.movimentacoes || [])].slice(0, 200),
+    };
+    const updatedItem: InventoryItem = { ...target, ...patch };
+
+    setInventory((prev) =>
+      prev.map((it) => (it.id === target.id ? updatedItem : it))
+    );
+    if (workspaceCtx) {
+      void updateInventoryItemInFirestore(workspaceCtx, target.id, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao liberar reserva.", "error")
+      );
+    }
+    mirrorInventoryToSupabase(updatedItem);
+
+    logAudit(
+      resObj.numeroPregao,
+      `Liberou reserva de ${resObj.qtd} ${target.unidade} de "${target.nome}" para saldo livre.`
+    );
+    showToast("Reserva liberada para o saldo disponível!", "info");
+  };
+
+  const handleSaveCatalogMaterial = (payload: CatalogMaterialSavePayload) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const matchKey = (payload.originalMaterialKey || payload.nome).trim().toLowerCase();
+    const updatedSuppliers: Supplier[] = [];
+
+    const nextList = suppliers.map((sup) => {
+      const isSelected = payload.supplierIds.includes(sup.id);
+      const existingMatchIdx = (sup.produtos || []).findIndex(
+        (p) => p.nome.trim().toLowerCase() === matchKey || p.nome.trim().toLowerCase() === payload.nome.trim().toLowerCase()
+      );
+
+      let nextProdutos = [...(sup.produtos || [])];
+      let changed = false;
+
+      if (isSelected) {
+        const chosenPrice = payload.perSupplierPrices?.[sup.id] ?? payload.preco;
+        const entry = {
+          id: existingMatchIdx >= 0 ? nextProdutos[existingMatchIdx].id : `p-${Date.now()}-${sup.id.slice(-4)}`,
+          nome: payload.nome,
+          sku: payload.sku,
+          unidade: payload.unidade,
+          categoria: payload.categoria,
+          prazoEntrega: payload.prazoEntrega,
+          preco: Number(chosenPrice) || 0,
+          dataCotacao: today,
+          link: payload.link,
+        };
+        if (existingMatchIdx >= 0) {
+          nextProdutos[existingMatchIdx] = entry;
+        } else {
+          nextProdutos = [entry, ...nextProdutos];
+        }
+        changed = true;
+      } else if (payload.originalMaterialKey && existingMatchIdx >= 0) {
+        nextProdutos = nextProdutos.filter((_, idx) => idx !== existingMatchIdx);
+        changed = true;
+      }
+
+      if (changed) {
+        const updatedSup = { ...sup, produtos: nextProdutos };
+        updatedSuppliers.push(updatedSup);
+        return updatedSup;
+      }
+      return sup;
+    });
+
+    setSuppliers(nextList);
+    if (workspaceCtx) {
+      for (const sup of updatedSuppliers) {
+        void updateSupplierInFirestore(workspaceCtx, sup.id, {
+          produtos: sup.produtos,
+        }).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao sincronizar catálogo.", "error")
+        );
+      }
+    }
+
+    logAudit(
+      "Catálogo de Materiais",
+      `Vinculou "${payload.nome}" (${payload.unidade}) a ${payload.supplierIds.length} fornecedor(es).`
+    );
+    showToast(`Material "${payload.nome}" salvo e disponível com 1 clique na Cotação!`);
+  };
 
   // Handlers
   const handleSearchPNCP = async () => {
@@ -413,6 +1577,7 @@ export default function App() {
       dataSessao: op.dataEncerramento,
       prazoImpugnacao: op.dataEncerramento,
       valorEstimado: op.valorEstimado,
+      categoria: op.categoria,
       criterioJulgamento: "Menor Preço por Item",
       status: "Em Cotação",
       resultado: "Em Andamento",
@@ -479,6 +1644,7 @@ export default function App() {
         showToast(e instanceof Error ? e.message : "Erro ao salvar licitação.", "error")
       );
     }
+    mirrorTenderToSupabase(newTender);
     setSelectedTenderId(newId);
     setAnalysisSubTab("cotacao");
     setActiveTab("analisador");
@@ -504,15 +1670,21 @@ export default function App() {
       prev.map((t) => (t.id === tenderId ? { ...t, itens: nextItens } : t))
     );
 
-    if (workspaceCtx) {
+    if (workspaceCtx || supabaseUserIdRef.current) {
       const existingTimer = tenderItemsTimerRef.current.get(tenderId);
       if (existingTimer) clearTimeout(existingTimer);
       tenderItemsTimerRef.current.set(
         tenderId,
         setTimeout(() => {
-          void updateTenderInFirestore(workspaceCtx, tenderId, { itens: nextItens }).catch((e) =>
-            showToast(e instanceof Error ? e.message : "Erro ao atualizar item.", "error")
-          );
+          if (workspaceCtx) {
+            void updateTenderInFirestore(workspaceCtx, tenderId, { itens: nextItens }).catch((e) =>
+              showToast(e instanceof Error ? e.message : "Erro ao atualizar item.", "error")
+            );
+          }
+          const latest = tendersRef.current.find((t) => t.id === tenderId);
+          if (latest) {
+            mirrorTenderToSupabase({ ...latest, itens: nextItens });
+          }
         }, 350)
       );
     }
@@ -525,14 +1697,16 @@ export default function App() {
       margemPerc: Number(batchMarginInput),
       impostoPerc: Number(batchTaxInput),
     }));
+    const updatedTender: Tender = { ...selectedTender, itens: nextItens };
     setTenders((prev) =>
-      prev.map((t) => (t.id === selectedTender.id ? { ...t, itens: nextItens } : t))
+      prev.map((t) => (t.id === selectedTender.id ? updatedTender : t))
     );
     if (workspaceCtx) {
       void updateTenderInFirestore(workspaceCtx, selectedTender.id, { itens: nextItens }).catch((e) =>
         showToast(e instanceof Error ? e.message : "Erro ao salvar margem.", "error")
       );
     }
+    mirrorTenderToSupabase(updatedTender);
     logAudit(
       selectedTender.numeroPregao,
       `Aplicou margem global de ${batchMarginInput}% e imposto de ${batchTaxInput}% em todos os itens.`
@@ -640,6 +1814,7 @@ export default function App() {
       if (workspaceCtx) {
         await createTenderInFirestore(workspaceCtx, created);
       }
+      mirrorTenderToSupabase(created);
       setSelectedTenderId(newId);
       setShowNewTenderModal(false);
       setExternalImportOpen(false);
@@ -651,7 +1826,7 @@ export default function App() {
         created.numeroPregao,
         `Analisou edital via IA e extraiu ${created.itens.length} itens.`
       );
-      showToast("Edital analisado com IA e salvo no Firestore!");
+      showToast("Edital analisado com IA e salvo!");
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Erro ao processar edital com IA.";
       showToast(msg, "error");
@@ -811,8 +1986,9 @@ export default function App() {
     };
 
     const nextHistory = [newEntry, ...(tender.historicoLances || [])].slice(0, 100);
+    const updatedTender: Tender = { ...tender, historicoLances: nextHistory };
     setTenders((prev) =>
-      prev.map((t) => (t.id === tender.id ? { ...t, historicoLances: nextHistory } : t))
+      prev.map((t) => (t.id === tender.id ? updatedTender : t))
     );
 
     if (workspaceCtx) {
@@ -822,6 +1998,7 @@ export default function App() {
         showToast(e instanceof Error ? e.message : "Erro ao registrar lance.", "error")
       );
     }
+    mirrorTenderToSupabase(updatedTender);
 
     logAudit(
       tender.numeroPregao,
@@ -860,6 +2037,17 @@ export default function App() {
         }).catch((e) =>
           showToast(e instanceof Error ? e.message : "Erro ao aprovar cotação.", "error")
         );
+      }
+    }
+    for (const t of tenders) {
+      if (idsToApprove.includes(t.id)) {
+        mirrorTenderToSupabase({
+          ...t,
+          status: "Aprovado para Disputa",
+          aprovadoPor: approver,
+          dataAprovacao: approvedAt,
+          observacaoFinanceiro: obs,
+        });
       }
     }
 
@@ -1102,8 +2290,166 @@ export default function App() {
     }
   };
 
+  const handleUploadDossieFile = async (tenderId: string, docId: string, file: File) => {
+    const current = tenders.find((t) => t.id === tenderId);
+    if (!current) return;
+    try {
+      const uploaded = await uploadDocumentToSupabaseStorage(
+        file,
+        `disputa/${tenderId}/${docId}`
+      );
+      const nextDossie = current.dossieDisputa.map((d) =>
+        d.id === docId
+          ? {
+              ...d,
+              status: "Anexado",
+              arquivoNome: uploaded.fileName,
+              arquivoPath: uploaded.path,
+            }
+          : d
+      );
+      const updatedTender: Tender = { ...current, dossieDisputa: nextDossie };
+      setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
+      if (workspaceCtx) {
+        void updateTenderInFirestore(workspaceCtx, tenderId, { dossieDisputa: nextDossie }).catch(
+          () => {}
+        );
+      }
+      mirrorTenderToSupabase(updatedTender);
+      logAudit(
+        current.numeroPregao,
+        `Anexou documento de disputa "${uploaded.fileName}" no bucket documentos-nfs.`
+      );
+      showToast(`Arquivo "${uploaded.fileName}" salvo no Supabase Storage!`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Erro ao enviar documento para o Supabase Storage.",
+        "error"
+      );
+    }
+  };
+
+  const handleUploadNfToRecord = async (
+    recordId: string,
+    kind: "compra" | "venda",
+    file: File
+  ) => {
+    const target = financialRecords.find((r) => r.id === recordId);
+    if (!target) return;
+    try {
+      const folder = kind === "compra" ? `nfs-compra/${recordId}` : `nfs-venda/${recordId}`;
+      const uploaded = await uploadDocumentToSupabaseStorage(file, folder);
+      const patch: Partial<FinancialRecord> =
+        kind === "compra"
+          ? { nfCompraNome: uploaded.fileName, nfCompraPath: uploaded.path }
+          : { nfVendaNome: uploaded.fileName, nfVendaPath: uploaded.path };
+      const updatedRec: FinancialRecord = { ...target, ...patch };
+      setFinancialRecords((prev) => prev.map((r) => (r.id === recordId ? updatedRec : r)));
+      if (workspaceCtx) {
+        void updateFinancialRecordInFirestore(workspaceCtx, recordId, patch).catch(() => {});
+      }
+      mirrorFinancialToSupabase(updatedRec);
+      logAudit(
+        target.numeroPregao,
+        `Anexou ${kind === "compra" ? "NF de Compra" : "NF de Venda"} "${uploaded.fileName}" no Storage.`
+      );
+      showToast(`Arquivo "${uploaded.fileName}" salvo na nuvem!`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Erro ao anexar NF no Supabase Storage.",
+        "error"
+      );
+    }
+  };
+
+  const handleDeleteFinancialRecord = (recordId: string) => {
+    const target = financialRecords.find((r) => r.id === recordId);
+    setFinancialRecords((prev) => prev.filter((r) => r.id !== recordId));
+    if (supabaseUserIdRef.current) {
+      void deleteFinancialRecordInSupabase(recordId).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao excluir NF no Supabase.", "error")
+      );
+    }
+    logAudit(
+      target?.numeroPregao || "Financeiro",
+      `Removeu lançamento fiscal ${target?.numeroNfVenda || target?.numeroNfCompra || recordId}.`
+    );
+    showToast("Lançamento fiscal removido.", "info");
+  };
+
+  const handleDownloadStorageFile = async (storagePath: string, fileName?: string) => {
+    try {
+      await downloadDocumentFromSupabaseStorage(storagePath, fileName);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Erro ao baixar arquivo do Supabase Storage.",
+        "error"
+      );
+    }
+  };
+
+  const handleToggleSupabaseUserAtivo = async (userId: string, currentAtivo: boolean) => {
+    if (activeRole !== "admin") {
+      showToast("Apenas o Administrador pode alterar o status dos usuários.", "error");
+      return;
+    }
+    if (userId === supabaseUser?.id && currentAtivo) {
+      showToast("Você não pode marcar o próprio usuário logado como Vago / Inativo.", "error");
+      return;
+    }
+    try {
+      const updated = await toggleSupabaseUserAtivo(userId, !currentAtivo);
+      setSupabaseProfiles((prev) =>
+        prev.map((p) => (p.id === updated.id ? updated : p))
+      );
+      logAudit(
+        "Usuários • Supabase",
+        `${updated.ativo ? "Ativou acesso de" : "Marcou como Vago / Inativo:"} ${updated.nome} (${updated.email}).`
+      );
+      showToast(
+        updated.ativo
+          ? `Acesso de ${updated.nome} ativado no Supabase!`
+          : `${updated.nome} marcado como Vago / Inativo!`,
+        updated.ativo ? "success" : "info"
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Erro ao atualizar status do usuário.",
+        "error"
+      );
+    }
+  };
+
+  const handleUpdateOwnPassword = async (newPassword: string) => {
+    await updateSupabaseUserPassword(newPassword);
+    logAudit("Minha Conta", "Atualizou a própria senha de acesso no Supabase Auth.");
+    showToast("Senha atualizada no Supabase com sucesso!");
+  };
+
+  if (showAuthScreen) {
+    return (
+      <AuthScreen
+        companyLogo={company.logoUrl}
+        companyName={company.nomeFantasia || company.razaoSocial}
+        initialError={authBlockedError}
+        onSupabaseAuthenticated={(profile) => {
+          setAuthBlockedError(null);
+          setAuthUser(profile);
+          setActiveRole(profile.role);
+          setShowAuthScreen(false);
+          setSupabaseConfigRevision((v) => v + 1);
+          showToast(`Sessão iniciada como ${profile.nome} (${profile.role.toUpperCase()})!`);
+        }}
+        onQuickEnter={() => {
+          setAuthBlockedError(null);
+          setShowAuthScreen(false);
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-800 flex font-sans">
       {/* TOAST */}
       {toast && (
         <div
@@ -1111,45 +2457,69 @@ export default function App() {
             toast.type === "error"
               ? "bg-rose-950 text-white border-rose-700"
               : toast.type === "info"
-                ? "bg-slate-900 text-white border-slate-700"
+                ? "bg-[#041128] text-white border-[#122B59]"
                 : "bg-emerald-950 text-white border-emerald-700"
           }`}
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <CheckCircle2 className="w-4 h-4 text-[#00D4AA] shrink-0" />
           <span>{toast.message}</span>
         </div>
       )}
 
-      <TopHeader
+      <Sidebar
         company={company}
+        activeTab={activeTab}
+        activeRole={activeRole}
+        tendersCount={tenders.length}
+        approvedForBiddingCount={approvedTendersForBidding.length}
         pendingCount={pendingApprovals.length}
-        onGoToPending={() => setActiveTab("painel-financeiro")}
+        lowStockCount={lowStockCount}
+        expiringArpCount={expiringArpCount}
         mobileMenuOpen={mobileMenuOpen}
-        onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
-        cloudConnected={Boolean(firebaseUser && workspaceCtx)}
-        cloudEmail={firebaseUser?.email}
-        onConnectCloud={() => void handleGoogleSignIn()}
-        onDisconnectCloud={() => void handleGoogleSignOut()}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          setMobileMenuOpen(false);
+        }}
       />
 
-      <div className="flex-1 flex max-w-[1600px] w-full mx-auto">
-        <Sidebar
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopHeader
           activeTab={activeTab}
           activeRole={activeRole}
-          tendersCount={tenders.length}
-          approvedForBiddingCount={approvedTendersForBidding.length}
+          authUser={authUser}
+          company={company}
           pendingCount={pendingApprovals.length}
+          onGoToPending={() => setActiveTab("painel-financeiro")}
           mobileMenuOpen={mobileMenuOpen}
-          onSelectTab={(tab) => {
-            setActiveTab(tab);
-            setMobileMenuOpen(false);
+          onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+          cloudConnected={Boolean(supabaseUser && supabaseRealtimeConnected)}
+          cloudEmail={supabaseUser?.email}
+          canChangePassword={Boolean(supabaseUser)}
+          onOpenChangePassword={() => {
+            setModalNewPassword("");
+            setModalConfirmPassword("");
+            setModalPasswordError(null);
+            setChangePasswordModalOpen(true);
           }}
+          onConnectCloud={() => setShowAuthScreen(true)}
+          onDisconnectCloud={() => void handleSupabaseSignOut()}
+          onSignOut={() => void handleSupabaseSignOut()}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-x-hidden">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-8 overflow-x-hidden">
           {activeTab === "dashboard" && (
             <DashboardView
+              activeRole={activeRole}
               tenders={tenders}
+              financialRecords={financialRecords}
+              issuedNfes={issuedNfes}
+              monthlyBillingGoal={monthlyBillingGoal}
+              monthlyProfitGoal={monthlyProfitGoal}
+              onUpdateBillingGoal={handleUpdateBillingGoal}
+              onUpdateProfitGoal={handleUpdateProfitGoal}
               pendingApprovalsCount={pendingApprovals.length}
               approvedForBiddingCount={approvedTendersForBidding.length}
               complianceDocs={complianceDocs}
@@ -1165,6 +2535,7 @@ export default function App() {
                 setBiddingTenderId(id);
                 setActiveTab("sala-lances");
               }}
+              onUpdateTenderResult={handleUpdateTenderResult}
             />
           )}
 
@@ -1206,6 +2577,7 @@ export default function App() {
               portalFees={portalFees}
               globalParams={globalParams}
               suppliers={suppliers}
+              inventory={inventory}
               company={company}
               batchMarginInput={batchMarginInput}
               batchTaxInput={batchTaxInput}
@@ -1214,12 +2586,12 @@ export default function App() {
               onApplyBatchMarginAndTax={handleApplyBatchMarginAndTax}
               onOpenNewTenderModal={() => setShowNewTenderModal(true)}
               onRequestApproval={(tender) => {
+                const updatedTender: Tender = {
+                  ...tender,
+                  status: "Aguardando Aprovação Financeira",
+                };
                 setTenders((prev) =>
-                  prev.map((t) =>
-                    t.id === tender.id
-                      ? { ...t, status: "Aguardando Aprovação Financeira" }
-                      : t
-                  )
+                  prev.map((t) => (t.id === tender.id ? updatedTender : t))
                 );
                 if (workspaceCtx) {
                   void updateTenderInFirestore(workspaceCtx, tender.id, {
@@ -1228,6 +2600,7 @@ export default function App() {
                     showToast(e instanceof Error ? e.message : "Erro ao atualizar status.", "error")
                   );
                 }
+                mirrorTenderToSupabase(updatedTender);
                 setApprovalWhatsappModal({ open: true, tender });
                 logAudit(tender.numeroPregao, "Solicitou aprovação financeira de preços.");
               }}
@@ -1242,16 +2615,20 @@ export default function App() {
                 });
               }}
               onOpenProposalModal={() => setProposalModal({ open: true, validadeDias: 60 })}
+              onOpenFullDossier={() => setFullDossierOpen(true)}
               onOpenAuditorModal={(item) =>
                 setAuditorModal({ open: true, item, adText: "", loading: false, result: null })
               }
+              onUpdateTenderResult={handleUpdateTenderResult}
+              onDeleteTender={handleDeleteTender}
               onUpdateItem={updateTenderItem}
               onUpdateEmpenho={(tenderId, patch: Partial<TenderEmpenho>) => {
                 const current = tenders.find((t) => t.id === tenderId);
                 if (!current) return;
                 const nextEmpenho = { ...current.empenho, ...patch };
+                const updatedTender: Tender = { ...current, empenho: nextEmpenho };
                 setTenders((prev) =>
-                  prev.map((t) => (t.id === tenderId ? { ...t, empenho: nextEmpenho } : t))
+                  prev.map((t) => (t.id === tenderId ? updatedTender : t))
                 );
                 if (workspaceCtx) {
                   void updateTenderInFirestore(workspaceCtx, tenderId, {
@@ -1260,7 +2637,26 @@ export default function App() {
                     showToast(e instanceof Error ? e.message : "Erro ao salvar empenho.", "error")
                   );
                 }
+                mirrorTenderToSupabase(updatedTender);
               }}
+              onReserveStockForTender={(inventoryItemId, tenderId, qtd) =>
+                handleReserveStock({
+                  itemId: inventoryItemId,
+                  licitacaoId: tenderId,
+                  qtd,
+                  observacao: "Reserva rápida direto da Cotação/Empenho",
+                })
+              }
+              onDeductStockForEmpenho={(inventoryItemId, tender, qtd) =>
+                handleStockExit({
+                  itemId: inventoryItemId,
+                  motivo: "Atendimento de Empenho / Entrega ao Órgão",
+                  qtd,
+                  licitacaoId: tender.id,
+                  consumirReserva: true,
+                  observacao: `Baixa automática na entrega (${tender.empenho?.numero || tender.numeroPregao})`,
+                })
+              }
               onNotifyToast={showToast}
             />
           )}
@@ -1273,6 +2669,7 @@ export default function App() {
               activeRole={activeRole}
               portalFees={portalFees}
               globalParams={globalParams}
+              supabaseConnected={Boolean(supabaseUser)}
               onUpdateItem={updateTenderItem}
               onQuickUndercut={handleQuickUndercut}
               onRegisterBidLog={handleRegisterBidLog}
@@ -1282,10 +2679,9 @@ export default function App() {
                 const nextDossie = current.dossieDisputa.map((d) =>
                   d.id === docId ? { ...d, status } : d
                 );
+                const updatedTender: Tender = { ...current, dossieDisputa: nextDossie };
                 setTenders((prev) =>
-                  prev.map((t) =>
-                    t.id === tenderId ? { ...t, dossieDisputa: nextDossie } : t
-                  )
+                  prev.map((t) => (t.id === tenderId ? updatedTender : t))
                 );
                 if (workspaceCtx) {
                   void updateTenderInFirestore(workspaceCtx, tenderId, {
@@ -1294,7 +2690,10 @@ export default function App() {
                     showToast(e instanceof Error ? e.message : "Erro ao salvar dossiê.", "error")
                   );
                 }
+                mirrorTenderToSupabase(updatedTender);
               }}
+              onUploadDossieFile={handleUploadDossieFile}
+              onDownloadStorageFile={handleDownloadStorageFile}
               onNotifyToast={showToast}
             />
           )}
@@ -1302,11 +2701,23 @@ export default function App() {
           {activeTab === "fornecedores" && (
             <SuppliersView
               suppliers={suppliers}
-              onAddSupplier={(sup) => {
+              inventory={inventory}
+              onAddSupplier={(sup, initialProducts?: SupplierDraftProduct[]) => {
+                const today = new Date().toISOString().slice(0, 10);
                 const created: Supplier = {
                   ...sup,
                   id: `sup-${Date.now()}`,
-                  produtos: [],
+                  produtos: (initialProducts || []).map((ip, idx) => ({
+                    id: `p-${Date.now()}-${idx}`,
+                    nome: ip.nome,
+                    sku: ip.sku,
+                    unidade: ip.unidade,
+                    categoria: ip.categoria || sup.categoria,
+                    prazoEntrega: ip.prazoEntrega || sup.prazoEntrega,
+                    preco: ip.preco,
+                    dataCotacao: today,
+                    link: ip.link,
+                  })),
                   ocorrencias: [],
                 };
                 setSuppliers((prev) => [created, ...prev]);
@@ -1315,8 +2726,23 @@ export default function App() {
                     showToast(e instanceof Error ? e.message : "Erro ao salvar fornecedor.", "error")
                   );
                 }
-                logAudit("Fornecedores", `Cadastrou fornecedor ${sup.nomeFantasia}.`);
-                showToast("Fornecedor cadastrado!");
+                logAudit(
+                  "Fornecedores",
+                  `Cadastrou fornecedor ${sup.nomeFantasia} com ${created.produtos.length} item(ns) no catálogo.`
+                );
+                showToast("Fornecedor cadastrado e pronto para cotação!");
+              }}
+              onUpdateSupplier={(supId, patch) => {
+                setSuppliers((prev) =>
+                  prev.map((s) => (s.id === supId ? { ...s, ...patch } : s))
+                );
+                if (workspaceCtx) {
+                  void updateSupplierInFirestore(workspaceCtx, supId, patch).catch((e) =>
+                    showToast(e instanceof Error ? e.message : "Erro ao atualizar fornecedor.", "error")
+                  );
+                }
+                logAudit("Fornecedores", `Atualizou dados do fornecedor ${supId}.`);
+                showToast("Dados do fornecedor atualizados!");
               }}
               onDeleteSupplier={(supId) => {
                 setSuppliers((prev) => prev.filter((s) => s.id !== supId));
@@ -1329,16 +2755,21 @@ export default function App() {
                 showToast("Fornecedor excluído.", "info");
               }}
               onLookupCnpj={handleLookupReceitaCnpj}
-              onAddProduct={(supId, nome, preco) => {
+              onAddProduct={(supId, product: SupplierDraftProduct) => {
                 const target = suppliers.find((s) => s.id === supId);
                 if (!target) return;
                 const nextProdutos = [
                   ...target.produtos,
                   {
                     id: `p-${Date.now()}`,
-                    nome,
-                    preco,
+                    nome: product.nome,
+                    sku: product.sku,
+                    unidade: product.unidade,
+                    categoria: product.categoria || target.categoria,
+                    prazoEntrega: product.prazoEntrega || target.prazoEntrega,
+                    preco: product.preco,
                     dataCotacao: new Date().toISOString().slice(0, 10),
+                    link: product.link,
                   },
                 ];
                 setSuppliers((prev) =>
@@ -1351,8 +2782,25 @@ export default function App() {
                     showToast(e instanceof Error ? e.message : "Erro ao salvar produto.", "error")
                   );
                 }
-                showToast("Preço salvo no catálogo do fornecedor!");
+                showToast("Material salvo e disponível na Cotação!");
               }}
+              onDeleteProduct={(supId, productId) => {
+                const target = suppliers.find((s) => s.id === supId);
+                if (!target) return;
+                const nextProdutos = target.produtos.filter((p) => p.id !== productId);
+                setSuppliers((prev) =>
+                  prev.map((s) => (s.id === supId ? { ...s, produtos: nextProdutos } : s))
+                );
+                if (workspaceCtx) {
+                  void updateSupplierInFirestore(workspaceCtx, supId, {
+                    produtos: nextProdutos,
+                  }).catch((e) =>
+                    showToast(e instanceof Error ? e.message : "Erro ao remover item.", "error")
+                  );
+                }
+                showToast("Material removido do fornecedor.", "info");
+              }}
+              onSaveCatalogMaterial={handleSaveCatalogMaterial}
               onAddIncident={(supId, tipo, obs) => {
                 const target = suppliers.find((s) => s.id === supId);
                 if (!target) return;
@@ -1378,6 +2826,19 @@ export default function App() {
                 }
                 showToast("Ocorrência registrada no histórico do fornecedor.", "info");
               }}
+            />
+          )}
+
+          {activeTab === "estoque" && (
+            <InventoryView
+              inventory={inventory}
+              tenders={tenders}
+              onSaveItem={handleSaveInventoryItem}
+              onDeleteItem={handleDeleteInventoryItem}
+              onStockEntry={handleStockEntry}
+              onStockExit={handleStockExit}
+              onReserveStock={handleReserveStock}
+              onReleaseReservation={handleReleaseReservation}
             />
           )}
 
@@ -1407,21 +2868,76 @@ export default function App() {
             />
           )}
 
-          {activeTab === "atas" && <AtasView atas={homologatedAtas} />}
+          {activeTab === "atas" && (
+            <AtasView
+              company={company}
+              atas={homologatedAtas}
+              arpContracts={arpContracts}
+              tenders={tenders}
+              inventory={inventory}
+              onCreateArpContract={handleCreateArpContract}
+              onDeleteArpContract={handleDeleteArpContract}
+              onRegisterPartialEmpenho={handleRegisterPartialEmpenho}
+              onLogReequilibrio={handleLogReequilibrio}
+              onNotifyToast={showToast}
+            />
+          )}
 
           {activeTab === "compras-nfs" && (
             <PurchasesView
               tenders={tenders}
               financialRecords={financialRecords}
               defaultImposto={globalParams.defaultImposto}
+              supabaseConnected={Boolean(supabaseUser)}
               onLookupCnpj={handleLookupReceitaCnpj}
-              onAddFinancialRecord={(record, supplierInfo?: SupplierAutoRegisterInfo) => {
-                setFinancialRecords((prev) => [record, ...prev]);
+              onAddFinancialRecord={async (
+                record,
+                supplierInfo?: SupplierAutoRegisterInfo,
+                files?: { compraFile?: File | null; vendaFile?: File | null }
+              ) => {
+                let enrichedRecord: FinancialRecord = { ...record };
+
+                if (supabaseUserIdRef.current) {
+                  try {
+                    if (files?.compraFile) {
+                      const upCompra = await uploadDocumentToSupabaseStorage(
+                        files.compraFile,
+                        `nfs-compra/${record.id}`
+                      );
+                      enrichedRecord = {
+                        ...enrichedRecord,
+                        nfCompraNome: upCompra.fileName,
+                        nfCompraPath: upCompra.path,
+                      };
+                    }
+                    if (files?.vendaFile) {
+                      const upVenda = await uploadDocumentToSupabaseStorage(
+                        files.vendaFile,
+                        `nfs-venda/${record.id}`
+                      );
+                      enrichedRecord = {
+                        ...enrichedRecord,
+                        nfVendaNome: upVenda.fileName,
+                        nfVendaPath: upVenda.path,
+                      };
+                    }
+                  } catch (err) {
+                    showToast(
+                      err instanceof Error
+                        ? err.message
+                        : "Erro ao enviar arquivos das NFs para o Supabase Storage.",
+                      "error"
+                    );
+                  }
+                }
+
+                setFinancialRecords((prev) => [enrichedRecord, ...prev]);
                 if (workspaceCtx) {
-                  void createFinancialRecordInFirestore(workspaceCtx, record).catch((e) =>
+                  void createFinancialRecordInFirestore(workspaceCtx, enrichedRecord).catch((e) =>
                     showToast(e instanceof Error ? e.message : "Erro ao salvar registro financeiro.", "error")
                   );
                 }
+                mirrorFinancialToSupabase(enrichedRecord);
 
                 // Auto-register or update supplier when NF is inserted
                 let autoCreated = false;
@@ -1439,12 +2955,12 @@ export default function App() {
                   });
 
                   const newProd =
-                    record.itensCobertos && record.valorCompra > 0
+                    enrichedRecord.itensCobertos && enrichedRecord.valorCompra > 0
                       ? {
                           id: `p-${Date.now()}`,
-                          nome: `${record.itensCobertos.slice(0, 70)} (NF #${record.numeroNfCompra})`,
-                          preco: record.valorCompra,
-                          dataCotacao: record.dataRegistro,
+                          nome: `${enrichedRecord.itensCobertos.slice(0, 70)} (NF #${enrichedRecord.numeroNfCompra})`,
+                          preco: enrichedRecord.valorCompra,
+                          dataCotacao: enrichedRecord.dataRegistro,
                         }
                       : null;
 
@@ -1494,16 +3010,17 @@ export default function App() {
                 }
 
                 logAudit(
-                  record.numeroPregao,
-                  `Registrou NF Compra #${record.numeroNfCompra} (${record.fornecedor}) e NF Venda #${record.numeroNfVenda}.`
+                  enrichedRecord.numeroPregao,
+                  `Registrou NF Compra #${enrichedRecord.numeroNfCompra} (${enrichedRecord.fornecedor}) e NF Venda #${enrichedRecord.numeroNfVenda}.`
                 );
                 showToast(
                   autoCreated
-                    ? `NF salva e fornecedor "${record.fornecedor}" cadastrado automaticamente!`
+                    ? `NF salva e fornecedor "${enrichedRecord.fornecedor}" cadastrado automaticamente!`
                     : "Notas Fiscais de Entrada/Saída e custos salvos!"
                 );
               }}
               onUpdateRecordStatus={(recordId, status) => {
+                const target = financialRecords.find((r) => r.id === recordId);
                 setFinancialRecords((prev) =>
                   prev.map((r) =>
                     r.id === recordId ? { ...r, statusRecebimento: status } : r
@@ -1514,7 +3031,13 @@ export default function App() {
                     showToast(e instanceof Error ? e.message : "Erro ao atualizar status.", "error")
                   );
                 }
+                if (target) {
+                  mirrorFinancialToSupabase({ ...target, statusRecebimento: status });
+                }
               }}
+              onDeleteFinancialRecord={handleDeleteFinancialRecord}
+              onUploadNfToRecord={handleUploadNfToRecord}
+              onDownloadStorageFile={handleDownloadStorageFile}
             />
           )}
 
@@ -1535,8 +3058,11 @@ export default function App() {
                   );
                 }
 
+                const linkedTender = tenders.find((t) => t.id === nfe.licitacaoId);
+                const finRecId = `fin-nfe-${Date.now()}`;
+                const xmlFileName = `NFe_${nfe.numero}_Serie${nfe.serie}.xml`;
                 const finRec: FinancialRecord = {
-                  id: `fin-nfe-${Date.now()}`,
+                  id: finRecId,
                   licitacaoId: nfe.licitacaoId,
                   numeroPregao: nfe.numeroPregao || `NF-e ${nfe.numero}`,
                   orgao: nfe.destinatarioNome,
@@ -1546,7 +3072,7 @@ export default function App() {
                   numeroNfCompra: "-",
                   nfCompraNome: "Emissão Própria",
                   numeroNfVenda: nfe.numero,
-                  nfVendaNome: `NFe_${nfe.numero}_Serie${nfe.serie}.xml`,
+                  nfVendaNome: xmlFileName,
                   numeroEmpenho: nfe.numeroEmpenho,
                   valorVenda: nfe.valorTotal,
                   valorCompra: 0,
@@ -1555,12 +3081,29 @@ export default function App() {
                   impostosValor: nfe.valorImpostosEstimados,
                   statusRecebimento: "NF Emitida",
                   dataRegistro: nfe.dataEmissao.slice(0, 10),
+                  dataEntregaAtesto: nfe.dataEmissao.slice(0, 10),
+                  prazoPagamentoDias: 30,
+                  categoria: linkedTender?.categoria,
                 };
                 setFinancialRecords((prev) => [finRec, ...prev]);
                 if (workspaceCtx) {
                   void createFinancialRecordInFirestore(workspaceCtx, finRec).catch((e) =>
                     showToast(e instanceof Error ? e.message : "Erro ao lançar no faturamento.", "error")
                   );
+                }
+                if (supabaseUserIdRef.current) {
+                  const xmlBlob = new Blob([nfe.xmlContent], { type: "application/xml" });
+                  void uploadDocumentToSupabaseStorage(xmlBlob, `nfs-venda/${finRecId}`, xmlFileName)
+                    .then((uploaded) => {
+                      const withPath: FinancialRecord = { ...finRec, nfVendaPath: uploaded.path };
+                      setFinancialRecords((prev) =>
+                        prev.map((r) => (r.id === finRecId ? withPath : r))
+                      );
+                      mirrorFinancialToSupabase(withPath);
+                    })
+                    .catch(() => {
+                      mirrorFinancialToSupabase(finRec);
+                    });
                 }
 
                 logAudit(
@@ -1600,24 +3143,23 @@ export default function App() {
 
           {activeTab === "painel-financeiro" && (
             <FinanceView
+              company={company}
+              tenders={tenders}
               pendingApprovals={pendingApprovals}
               portalFees={portalFees}
               globalParams={globalParams}
               financialRecords={financialRecords}
+              financeiroLancamentos={financeiroLancamentos}
+              supabaseConnected={Boolean(supabaseUser)}
               issuedNfes={issuedNfes}
               certificate={certificate}
               monthlyBillingGoal={monthlyBillingGoal}
-              onUpdateBillingGoal={(nextGoal) => {
-                setMonthlyBillingGoal(nextGoal);
-                if (workspaceCtx) {
-                  if (billingGoalTimerRef.current) clearTimeout(billingGoalTimerRef.current);
-                  billingGoalTimerRef.current = setTimeout(() => {
-                    void saveWorkspaceBillingGoal(workspaceCtx, nextGoal).catch((e) =>
-                      showToast(e instanceof Error ? e.message : "Erro ao salvar meta.", "error")
-                    );
-                  }, 400);
-                }
-              }}
+              monthlyProfitGoal={monthlyProfitGoal}
+              onUpdateBillingGoal={handleUpdateBillingGoal}
+              onUpdateProfitGoal={handleUpdateProfitGoal}
+              onUpdateReceivable={handleUpdateReceivable}
+              onSaveFinanceiroLancamento={handleSaveFinanceiroLancamento}
+              onDeleteFinanceiroLancamento={handleDeleteFinanceiroLancamento}
               onGoToNfeBilling={() => setActiveTab("faturamento-nfe")}
               onBatchApprove={handleBatchApproveTenders}
               onOpenQuotation={(id) => {
@@ -1643,6 +3185,7 @@ export default function App() {
                   );
                 }
               }}
+              onNotifyToast={showToast}
             />
           )}
 
@@ -1651,6 +3194,26 @@ export default function App() {
               company={company}
               users={users}
               currentAuthUser={authUser}
+              activeRole={activeRole}
+              supabaseConnected={Boolean(supabaseUser)}
+              supabaseUserEmail={supabaseUser?.email}
+              supabaseProfiles={supabaseProfiles}
+              loadingSupabaseProfiles={loadingSupabaseProfiles}
+              onRefreshSupabaseProfiles={refreshSupabaseProfiles}
+              onToggleSupabaseUserAtivo={handleToggleSupabaseUserAtivo}
+              onUpdateOwnPassword={handleUpdateOwnPassword}
+              onOpenSupabaseAuth={() => setShowAuthScreen(true)}
+              onSyncLocalToSupabase={async () => {
+                await seedLocalWorkspaceToSupabase({
+                  tenders,
+                  inventory,
+                  financialRecords,
+                  financeiroLancamentos,
+                  auditLogs,
+                  userId: supabaseUser?.id,
+                });
+                showToast("Base local sincronizada com o Supabase!");
+              }}
               onUpdateCompany={(patch) => {
                 const nextCompany = { ...company, ...patch };
                 setCompany(nextCompany);
@@ -1665,11 +3228,12 @@ export default function App() {
               }}
               onCreateUser={handleCreateServerUser}
               onDeleteUser={handleDeleteServerUser}
+              onNotifyToast={showToast}
             />
           )}
 
           {activeTab === "auditoria" && (
-            <AuditView auditLogs={auditLogs} onExportCSV={handleExportAuditCSV} />
+            <AuditView company={company} auditLogs={auditLogs} onExportCSV={handleExportAuditCSV} />
           )}
         </main>
       </div>
@@ -1718,6 +3282,7 @@ export default function App() {
         onClose={() => setRejectModal({ open: false, tenderId: null })}
         onConfirm={(reason) => {
           const targetId = rejectModal.tenderId;
+          const targetTender = targetId ? tenders.find((t) => t.id === targetId) : undefined;
           setTenders((prev) =>
             prev.map((t) =>
               t.id === targetId
@@ -1733,6 +3298,13 @@ export default function App() {
               showToast(e instanceof Error ? e.message : "Erro ao devolver cotação.", "error")
             );
           }
+          if (targetTender) {
+            mirrorTenderToSupabase({
+              ...targetTender,
+              status: "Ajuste Solicitado",
+              observacaoFinanceiro: reason,
+            });
+          }
           logAudit("Aprovação Financeira", `Devolveu cotação solicitando ajuste: ${reason}`);
           setRejectModal({ open: false, tenderId: null });
           showToast("Cotação devolvida para ajuste.", "info");
@@ -1742,6 +3314,7 @@ export default function App() {
       <LegalDocModal
         open={legalModal.open}
         tender={selectedTender}
+        company={company}
         docType={legalModal.docType}
         motivo={legalModal.motivo}
         generatedText={legalModal.generatedText}
@@ -1784,6 +3357,149 @@ export default function App() {
         }
         onClose={() => setProposalModal({ open: false, validadeDias: 60 })}
       />
+
+      <FullDossierModal
+        open={fullDossierOpen}
+        tender={selectedTender}
+        company={company}
+        activeRole={activeRole}
+        globalParams={globalParams}
+        activePortalFee={activePortalFee}
+        financialRecords={financialRecords}
+        issuedNfes={issuedNfes}
+        onCopy={(txt) => {
+          navigator.clipboard?.writeText(txt);
+          showToast("Dossiê consolidado copiado para a área de transferência!");
+        }}
+        onClose={() => setFullDossierOpen(false)}
+      />
+
+      {changePasswordModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="bg-[#041128] text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-4 h-4 text-[#00D4AA]" />
+                <div>
+                  <h3 className="text-sm font-bold">Minha Conta • Alterar Senha</h3>
+                  <p className="text-[11px] text-slate-300 truncate max-w-[260px]">
+                    {supabaseUser?.email || authUser.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePasswordModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setModalPasswordError(null);
+                if (modalNewPassword.length < 6) {
+                  setModalPasswordError("A nova senha deve ter pelo menos 6 caracteres.");
+                  return;
+                }
+                if (modalNewPassword !== modalConfirmPassword) {
+                  setModalPasswordError("A confirmação não confere com a nova senha.");
+                  return;
+                }
+                setModalUpdatingPassword(true);
+                try {
+                  await handleUpdateOwnPassword(modalNewPassword);
+                  setModalNewPassword("");
+                  setModalConfirmPassword("");
+                  setChangePasswordModalOpen(false);
+                } catch (err) {
+                  setModalPasswordError(
+                    err instanceof Error
+                      ? err.message
+                      : "Não foi possível atualizar a senha no Supabase."
+                  );
+                } finally {
+                  setModalUpdatingPassword(false);
+                }
+              }}
+              className="p-5 space-y-4 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Nova Senha *</label>
+                <div className="relative">
+                  <input
+                    type={modalShowPassword ? "text" : "password"}
+                    required
+                    minLength={6}
+                    placeholder="Mínimo 6 caracteres"
+                    value={modalNewPassword}
+                    onChange={(e) => setModalNewPassword(e.target.value)}
+                    className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setModalShowPassword((prev) => !prev)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Mostrar ou ocultar senha"
+                  >
+                    {modalShowPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Confirmar Nova Senha *
+                </label>
+                <input
+                  type={modalShowPassword ? "text" : "password"}
+                  required
+                  minLength={6}
+                  placeholder="Repita a nova senha"
+                  value={modalConfirmPassword}
+                  onChange={(e) => setModalConfirmPassword(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                />
+              </div>
+
+              {modalPasswordError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 font-semibold text-rose-800">
+                  {modalPasswordError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setChangePasswordModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={modalUpdatingPassword}
+                  className="px-5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {modalUpdatingPassword ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5" />
+                  )}
+                  {modalUpdatingPassword ? "Atualizando..." : "Salvar Nova Senha"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
