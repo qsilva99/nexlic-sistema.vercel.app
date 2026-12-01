@@ -917,6 +917,7 @@ export default function App() {
   const [radarMinVal, setRadarMinVal] = useState("");
   const [radarMaxVal, setRadarMaxVal] = useState("");
   const [radarUf, setRadarUf] = useState("TODOS");
+  const [radarMunicipio, setRadarMunicipio] = useState<{ nome: string; ibge: string } | null>(null);
   const [radarPortalFilter, setRadarPortalFilter] = useState("TODOS");
   const [radarModalidade, setRadarModalidade] = useState("8");
   const [radarNiche, setRadarNiche] = useState("TODOS");
@@ -2117,6 +2118,7 @@ export default function App() {
     modalidade?: string;
     niche?: string;
     keyword?: string;
+    municipio?: { nome: string; ibge: string } | null;
     silent?: boolean;
   }) => {
     const minStr = (overrides?.minVal ?? radarMinVal).trim();
@@ -2126,6 +2128,12 @@ export default function App() {
     const modVal = overrides?.modalidade ?? radarModalidade;
     const nicheVal = overrides?.niche ?? radarNiche;
     const kwVal = (overrides?.keyword ?? radarKeyword).trim().toLowerCase();
+    const munVal =
+      overrides && "municipio" in overrides ? overrides.municipio ?? null : radarMunicipio;
+    const normCity = (t: string) =>
+      t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    const matchCity = (cityName: string) =>
+      !munVal || ufVal === "TODOS" || normCity(cityName) === normCity(munVal.nome);
 
     const parsedMin = minStr !== "" && Number.isFinite(Number(minStr)) && Number(minStr) > 0 ? Number(minStr) : null;
     const parsedMax = maxStr !== "" && Number.isFinite(Number(maxStr)) && Number(maxStr) > 0 ? Number(maxStr) : null;
@@ -2163,6 +2171,7 @@ export default function App() {
               opportunities: RadarOpportunity[];
             };
             if (data.source === "live" && Array.isArray(data.opportunities)) {
+              data.opportunities = data.opportunities.filter((o) => matchCity(String(o.municipio || "")));
               const freshIds = markRadarSeenAndComputeNew(data.opportunities);
               setRadarOpportunities(data.opportunities);
               setRadarStatusBanner({
@@ -2223,29 +2232,46 @@ export default function App() {
       };
 
       const fetchPncpDirectOrProxy = async (code: string): Promise<Array<Record<string, unknown>>> => {
-        const pncpUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
+        const baseUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
           sevenDaysAgo
         )}&dataFinal=${fmtDate(today)}&codigoModalidadeContratacao=${encodeURIComponent(
           code
         )}${ufParam}&pagina=1&tamanhoPagina=50`;
+        // Com cidade escolhida, tenta filtrar já na API do PNCP; se ela recusar, repete sem o filtro (a cidade é filtrada na tela)
+        const urlCandidates =
+          munVal && ufVal !== "TODOS"
+            ? [`${baseUrl}&codigoMunicipioIbge=${encodeURIComponent(munVal.ibge)}`, baseUrl]
+            : [baseUrl];
 
-        try {
-          const direct = await fetch(pncpUrl, { headers: { Accept: "application/json" } });
-          if (direct.ok) {
-            const payload = (await direct.json()) as { data?: Array<Record<string, unknown>> };
-            if (Array.isArray(payload.data)) return payload.data;
+        let lastStatus = 0;
+        for (const pncpUrl of urlCandidates) {
+          try {
+            const direct = await fetch(pncpUrl, { headers: { Accept: "application/json" } });
+            if (direct.ok) {
+              const payload = (await direct.json()) as { data?: Array<Record<string, unknown>> };
+              if (Array.isArray(payload.data)) return payload.data;
+            } else {
+              lastStatus = direct.status;
+              continue;
+            }
+          } catch {
+            // CORS bloqueado no navegador — tenta proxy público AllOrigins
           }
-        } catch {
-          // CORS bloqueado no navegador — tenta proxy público AllOrigins
-        }
 
-        const proxiedUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(pncpUrl)}`;
-        const proxyRes = await fetch(proxiedUrl, { headers: { Accept: "application/json" } });
-        if (!proxyRes.ok) {
-          throw new Error(`PNCP / Proxy retornou status ${proxyRes.status}`);
+          try {
+            const proxiedUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(pncpUrl)}`;
+            const proxyRes = await fetch(proxiedUrl, { headers: { Accept: "application/json" } });
+            if (proxyRes.ok) {
+              const payload = (await proxyRes.json()) as { data?: Array<Record<string, unknown>> };
+              if (Array.isArray(payload.data)) return payload.data;
+            } else {
+              lastStatus = proxyRes.status;
+            }
+          } catch {
+            // tenta o próximo formato de URL
+          }
         }
-        const payload = (await proxyRes.json()) as { data?: Array<Record<string, unknown>> };
-        return Array.isArray(payload.data) ? payload.data : [];
+        throw new Error(`PNCP / Proxy retornou status ${lastStatus || "desconhecido"}`);
       };
 
       const settled = await Promise.allSettled(modCodes.map((c) => fetchPncpDirectOrProxy(c)));
@@ -2319,7 +2345,7 @@ export default function App() {
             !kwVal ||
             item.objeto.toLowerCase().includes(kwVal) ||
             item.orgao.toLowerCase().includes(kwVal);
-          return matchPortal && matchNiche && matchKw;
+          return matchPortal && matchNiche && matchKw && matchCity(item.municipio);
         });
 
       const freshIds = markRadarSeenAndComputeNew(liveMapped);
@@ -2351,7 +2377,7 @@ export default function App() {
           !kwVal ||
           op.objeto.toLowerCase().includes(kwVal) ||
           op.orgao.toLowerCase().includes(kwVal);
-        return matchMin && matchMax && matchUf && matchPortal && matchNiche && matchKw;
+        return matchMin && matchMax && matchUf && matchPortal && matchNiche && matchKw && matchCity(op.municipio);
       });
       markRadarSeenAndComputeNew(filtered);
       setRadarOpportunities(filtered);
@@ -2402,6 +2428,7 @@ export default function App() {
     setRadarMinVal("");
     setRadarMaxVal("");
     setRadarUf("TODOS");
+    setRadarMunicipio(null);
     setRadarPortalFilter("TODOS");
     setRadarModalidade("8");
     setRadarNiche("TODOS");
@@ -2411,6 +2438,7 @@ export default function App() {
       minVal: "",
       maxVal: "",
       uf: "TODOS",
+      municipio: null,
       portal: "TODOS",
       modalidade: "8",
       niche: "TODOS",
@@ -3161,28 +3189,107 @@ export default function App() {
   };
 
   const handleLookupReceitaCnpj = async (cnpj: string): Promise<ReceitaCnpjData | null> => {
-    const token = await ensureAdminToken();
-    if (!token) return null;
-    const clean = cnpj.replace(/\D/g, "");
+    // Aceita o CNPJ tradicional (14 números) e o novo alfanumérico (14 caracteres)
+    const clean = cnpj.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
     if (clean.length !== 14) {
-      showToast("Informe um CNPJ com 14 dígitos para consultar a Receita Federal.", "error");
+      showToast("Informe um CNPJ com 14 caracteres para consultar a Receita Federal.", "error");
       return null;
     }
-    try {
-      const res = await fetch(`/api/receita/cnpj/${clean}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = (await res.json().catch(() => ({}))) as ReceitaCnpjData & { error?: string };
-      if (!res.ok) {
-        showToast(data.error || "Não foi possível consultar o CNPJ na Receita Federal.", "error");
-        return null;
+    const cnpjFmt = clean.replace(/^(.{2})(.{3})(.{3})(.{4})(.{2})$/, "$1.$2.$3/$4-$5");
+    const stamp = new Date().toLocaleString("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const mapOpenData = (d: Record<string, unknown>, fonte: string): ReceitaCnpjData => ({
+      cnpj: cnpjFmt,
+      razaoSocial: String(d.razao_social || ""),
+      nomeFantasia: String(d.nome_fantasia || d.razao_social || ""),
+      situacaoCadastral: String(d.descricao_situacao_cadastral || "DESCONHECIDA"),
+      dataAbertura: String(d.data_inicio_atividade || ""),
+      cnaePrincipal: `${String(d.cnae_fiscal || "")} - ${String(d.cnae_fiscal_descricao || "")}`.trim(),
+      naturezaJuridica: String(d.natureza_juridica || ""),
+      porte: String(d.porte || d.descricao_porte || ""),
+      simplesNacional: typeof d.opcao_pelo_simples === "boolean" ? d.opcao_pelo_simples : null,
+      mei: typeof d.opcao_pelo_mei === "boolean" ? d.opcao_pelo_mei : null,
+      logradouro: String(d.logradouro || ""),
+      numero: String(d.numero || ""),
+      bairro: String(d.bairro || ""),
+      municipio: String(d.municipio || ""),
+      uf: String(d.uf || ""),
+      cep: String(d.cep || ""),
+      telefone: String(d.ddd_telefone_1 || ""),
+      email: String(d.email || ""),
+      fonte: `${fonte} • consultado em ${stamp}`,
+    });
+
+    const fetchJson = async (url: string, headers?: Record<string, string>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      try {
+        const res = await fetch(url, {
+          headers: { Accept: "application/json", ...(headers || {}) },
+          signal: controller.signal,
+        });
+        const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        return { ok: res.ok, status: res.status, body };
+      } finally {
+        clearTimeout(timer);
       }
-      showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
-      return data;
+    };
+
+    let notFound = false;
+
+    // 1) BrasilAPI (dados abertos da Receita Federal) — direto do navegador
+    try {
+      const r = await fetchJson(`https://brasilapi.com.br/api/cnpj/v1/${clean}`);
+      if (r.ok && r.body) {
+        const data = mapOpenData(r.body, "Receita Federal (via BrasilAPI)");
+        showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
+        return data;
+      }
+      if (r.status === 400 || r.status === 404) notFound = true;
     } catch {
-      showToast("Falha de conexão com o serviço da Receita Federal.", "error");
-      return null;
+      // segue para o próximo serviço
     }
+
+    // 2) Minha Receita (mesma base aberta da Receita) — alternativa
+    try {
+      const r = await fetchJson(`https://minhareceita.org/${clean}`);
+      if (r.ok && r.body && r.body.razao_social) {
+        const data = mapOpenData(r.body, "Receita Federal (via Minha Receita)");
+        showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
+        return data;
+      }
+      if (r.status === 400 || r.status === 404) notFound = true;
+    } catch {
+      // segue para o servidor, se existir
+    }
+
+    // 3) Servidor do app (só existe quando o app roda com server.ts, como no AI Studio)
+    try {
+      const token = await ensureAdminToken().catch(() => null);
+      if (token) {
+        const r = await fetchJson(`/api/receita/cnpj/${clean}`, { Authorization: `Bearer ${token}` });
+        if (r.ok && r.body) {
+          const data = r.body as unknown as ReceitaCnpjData;
+          showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
+          return data;
+        }
+      }
+    } catch {
+      // sem servidor
+    }
+
+    showToast(
+      notFound
+        ? "CNPJ não encontrado na base aberta da Receita Federal. Confira os números."
+        : "Não foi possível consultar a Receita agora (serviço instável ou sem internet). Tente novamente em instantes.",
+      "error"
+    );
+    return null;
   };
 
   const handleUpdateComplianceCategory = (
@@ -3721,6 +3828,8 @@ export default function App() {
               onChangeMaxVal={setRadarMaxVal}
               radarUf={radarUf}
               onChangeUf={setRadarUf}
+              radarMunicipio={radarMunicipio}
+              onChangeMunicipio={setRadarMunicipio}
               radarPortalFilter={radarPortalFilter}
               onChangePortalFilter={setRadarPortalFilter}
               radarModalidade={radarModalidade}

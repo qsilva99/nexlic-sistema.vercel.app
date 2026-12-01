@@ -271,8 +271,7 @@ export function NfeBillingView({
   };
 
   const handleRfbCheck = async (cnpjToQuery: string, target: "tester" | "dest") => {
-    const clean = cnpjToQuery.replace(/\D/g, "");
-    if (clean.length !== 14) return;
+    const clean = cnpjToQuery.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
     if (target === "tester") setRfbLoading(true);
     else setDestLookupLoading(true);
     try {

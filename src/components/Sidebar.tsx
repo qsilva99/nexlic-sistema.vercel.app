@@ -224,7 +224,7 @@ export function Sidebar({
     badgeAccent?: "blue" | "rose" | "amber" | "neutral";
   }> = [
     { id: "dashboard", label: "Dashboard de Editais", icon: LayoutDashboard, badge: tendersCount, badgeAccent: "neutral" },
-    { id: "radar", label: "Radar PNCP / Compras.gov", icon: Search, badge: "6k", badgeAccent: "blue" },
+    { id: "radar", label: "Radar PNCP / Compras.gov", icon: Search },
     { id: "analisador", label: "Analisador & Cotação IA", icon: Sparkles },
     { id: "sala-lances", label: "Sala de Lances (Disputa)", icon: Gavel, badge: approvedForBiddingCount, badgeAccent: "rose" },
     { id: "fornecedores", label: "Fornecedores & Catálogo", icon: Package },
