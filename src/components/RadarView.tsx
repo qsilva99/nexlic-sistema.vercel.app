@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   BellRing,
@@ -36,6 +36,8 @@ interface RadarViewProps {
   onChangeMaxVal: (v: string) => void;
   radarUf: string;
   onChangeUf: (v: string) => void;
+  radarMunicipio?: { nome: string; ibge: string } | null;
+  onChangeMunicipio?: (m: { nome: string; ibge: string } | null) => void;
   radarPortalFilter: string;
   onChangePortalFilter: (v: string) => void;
   radarModalidade: string;
@@ -65,6 +67,8 @@ interface RadarViewProps {
   onSelectOpportunityDetail?: (op: RadarOpportunity) => void;
 }
 
+const IBGE_CITY_CACHE = new Map<string, Array<{ nome: string; ibge: string }>>();
+
 function formatCountdownMMSS(totalSec: number): string {
   const sec = Math.max(0, Math.floor(totalSec));
   const m = Math.floor(sec / 60);
@@ -81,6 +85,8 @@ export function RadarView({
   onChangeMaxVal,
   radarUf,
   onChangeUf,
+  radarMunicipio = null,
+  onChangeMunicipio,
   radarPortalFilter,
   onChangePortalFilter,
   radarModalidade,
@@ -111,6 +117,69 @@ export function RadarView({
   const [newKwTerm, setNewKwTerm] = useState("");
   const [newKwCat, setNewKwCat] = useState("Geral");
   const [showKeywordsPanel, setShowKeywordsPanel] = useState(true);
+
+  // Cidades do estado selecionado (API pública do IBGE, com cache em memória)
+  const [cityOptions, setCityOptions] = useState<Array<{ nome: string; ibge: string }>>([]);
+  const [cityLoading, setCityLoading] = useState(false);
+  const [cityError, setCityError] = useState(false);
+  const [cityText, setCityText] = useState(radarMunicipio?.nome ?? "");
+
+  useEffect(() => {
+    setCityText(radarMunicipio?.nome ?? "");
+  }, [radarMunicipio]);
+
+  useEffect(() => {
+    let active = true;
+    const uf = (radarUf || "").toUpperCase();
+    if (!uf || uf === "TODOS") {
+      setCityOptions([]);
+      setCityError(false);
+      return;
+    }
+    const cached = IBGE_CITY_CACHE.get(uf);
+    if (cached) {
+      setCityOptions(cached);
+      setCityError(false);
+      return;
+    }
+    setCityLoading(true);
+    setCityError(false);
+    fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${uf}/municipios?orderBy=nome`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`IBGE ${r.status}`);
+        return r.json() as Promise<Array<{ id: number; nome: string }>>;
+      })
+      .then((rows) => {
+        const list = rows.map((m) => ({ nome: m.nome, ibge: String(m.id) }));
+        IBGE_CITY_CACHE.set(uf, list);
+        if (active) setCityOptions(list);
+      })
+      .catch(() => {
+        if (active) {
+          setCityOptions([]);
+          setCityError(true);
+        }
+      })
+      .finally(() => {
+        if (active) setCityLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [radarUf]);
+
+  const handleCityTextChange = (text: string) => {
+    setCityText(text);
+    if (!onChangeMunicipio) return;
+    if (!text.trim()) {
+      onChangeMunicipio(null);
+      return;
+    }
+    const norm = (t: string) =>
+      t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    const hit = cityOptions.find((c) => norm(c.nome) === norm(text));
+    if (hit) onChangeMunicipio(hit);
+  };
 
   const activeKeywords = radarKeywords.filter((k) => k.ativo);
   const newIdSet = new Set(newOpportunityIds);
@@ -440,23 +509,72 @@ export function RadarView({
             <label className="block text-xs font-bold text-slate-600 mb-1">Estado / UF</label>
             <select
               value={radarUf}
-              onChange={(e) => onChangeUf(e.target.value)}
+              onChange={(e) => {
+                onChangeUf(e.target.value);
+                onChangeMunicipio?.(null);
+              }}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
             >
               <option value="TODOS">Todo o Brasil</option>
+              <option value="AC">Acre (AC)</option>
+              <option value="AL">Alagoas (AL)</option>
+              <option value="AP">Amapá (AP)</option>
+              <option value="AM">Amazonas (AM)</option>
               <option value="BA">Bahia (BA)</option>
-              <option value="SP">São Paulo (SP)</option>
-              <option value="MG">Minas Gerais (MG)</option>
-              <option value="RJ">Rio de Janeiro (RJ)</option>
-              <option value="PE">Pernambuco (PE)</option>
               <option value="CE">Ceará (CE)</option>
-              <option value="SE">Sergipe (SE)</option>
-              <option value="PR">Paraná (PR)</option>
-              <option value="RS">Rio Grande do Sul (RS)</option>
-              <option value="SC">Santa Catarina (SC)</option>
-              <option value="GO">Goiás (GO)</option>
               <option value="DF">Distrito Federal (DF)</option>
+              <option value="ES">Espírito Santo (ES)</option>
+              <option value="GO">Goiás (GO)</option>
+              <option value="MA">Maranhão (MA)</option>
+              <option value="MT">Mato Grosso (MT)</option>
+              <option value="MS">Mato Grosso do Sul (MS)</option>
+              <option value="MG">Minas Gerais (MG)</option>
+              <option value="PA">Pará (PA)</option>
+              <option value="PB">Paraíba (PB)</option>
+              <option value="PR">Paraná (PR)</option>
+              <option value="PE">Pernambuco (PE)</option>
+              <option value="PI">Piauí (PI)</option>
+              <option value="RJ">Rio de Janeiro (RJ)</option>
+              <option value="RN">Rio Grande do Norte (RN)</option>
+              <option value="RS">Rio Grande do Sul (RS)</option>
+              <option value="RO">Rondônia (RO)</option>
+              <option value="RR">Roraima (RR)</option>
+              <option value="SC">Santa Catarina (SC)</option>
+              <option value="SP">São Paulo (SP)</option>
+              <option value="SE">Sergipe (SE)</option>
+              <option value="TO">Tocantins (TO)</option>
             </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Cidade {cityLoading ? "(carregando...)" : ""}
+            </label>
+            <input
+              type="text"
+              list="radar-cidades-list"
+              disabled={radarUf === "TODOS" || !onChangeMunicipio}
+              placeholder={
+                radarUf === "TODOS"
+                  ? "Escolha um estado primeiro"
+                  : cityError
+                    ? "Lista indisponível — digite a cidade"
+                    : "Digite para buscar a cidade"
+              }
+              value={cityText}
+              onChange={(e) => handleCityTextChange(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
+            />
+            <datalist id="radar-cidades-list">
+              {cityOptions.map((c) => (
+                <option key={c.ibge} value={c.nome} />
+              ))}
+            </datalist>
+            {cityText.trim() && !radarMunicipio && cityOptions.length > 0 && (
+              <p className="text-[10px] text-amber-600 mt-0.5 font-semibold">
+                Selecione uma cidade da lista para aplicar o filtro.
+              </p>
+            )}
           </div>
 
           <div>
