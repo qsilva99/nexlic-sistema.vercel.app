@@ -14,14 +14,16 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { formatCurrency } from "../data/seed";
+import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
 import type {
   CompanyProfile,
   DigitalCertificateInfo,
   IssuedNfe,
   NfeItemDraft,
   ReceitaCnpjData,
+  SupplierWarranty,
   Tender,
+  WarrantyUnit,
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
 
@@ -40,6 +42,7 @@ interface NfeBillingViewProps {
   onIssueNfe: (nfe: IssuedNfe) => void;
   onCancelNfe: (nfeId: string) => void;
   onAddCorrectionLetter: (nfeId: string, texto: string) => void;
+  onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
 }
 
 function escapeXml(value: string): string {
@@ -157,6 +160,7 @@ export function NfeBillingView({
   onIssueNfe,
   onCancelNfe,
   onAddCorrectionLetter,
+  onRegisterWarranty,
 }: NfeBillingViewProps) {
   // Certificate A1 state
   const [certFileName, setCertFileName] = useState("");
@@ -222,6 +226,13 @@ export function NfeBillingView({
   const [destLookupLoading, setDestLookupLoading] = useState(false);
   const [previewDanfe, setPreviewDanfe] = useState<IssuedNfe | null>(null);
   const [cceTarget, setCceTarget] = useState<{ id: string; text: string } | null>(null);
+  const [possuiGarantia, setPossuiGarantia] = useState(false);
+  const [garantiaFornecedor, setGarantiaFornecedor] = useState("");
+  const [garantiaPrazoValor, setGarantiaPrazoValor] = useState("12");
+  const [garantiaPrazoUnidade, setGarantiaPrazoUnidade] = useState<WarrantyUnit>("Meses");
+  const [garantiaDataInicio, setGarantiaDataInicio] = useState(
+    new Date().toISOString().slice(0, 10)
+  );
 
   const totals = useMemo(() => {
     const valorProdutos = itens.reduce((acc, it) => acc + it.qtd * it.valorUnitario, 0);
@@ -381,6 +392,28 @@ export function NfeBillingView({
     if (!destinatarioNome.trim() || itens.length === 0) return;
     const issued = buildDraftObject();
     onIssueNfe(issued);
+    if (possuiGarantia && onRegisterWarranty) {
+      const prazoNum = Math.max(1, Number(garantiaPrazoValor) || 12);
+      const start = garantiaDataInicio || new Date().toISOString().slice(0, 10);
+      const resumoItens = issued.itens
+        .map((it) => `${it.qtd}x ${it.descricao}`)
+        .filter(Boolean)
+        .slice(0, 4)
+        .join(", ");
+      onRegisterWarranty({
+        itemDescricao: resumoItens || `NF-e #${issued.numero}`,
+        fornecedor: garantiaFornecedor.trim() || "Fornecedor / Fabricante",
+        numeroNf: issued.numero,
+        orgao: issued.destinatarioNome,
+        numeroPregao: issued.numeroPregao,
+        origemTipo: "nfe",
+        origemId: issued.id,
+        dataInicio: start,
+        prazoValor: prazoNum,
+        prazoUnidade: garantiaPrazoUnidade,
+        dataFim: computeWarrantyEndDate(start, prazoNum, garantiaPrazoUnidade),
+      });
+    }
     setNumero(String(Number(numero.replace(/\D/g, "") || 100) + 1).padStart(6, "0"));
   };
 
@@ -1097,6 +1130,51 @@ export function NfeBillingView({
               onChange={(e) => setInformacoesComplementares(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-300"
             />
+          </div>
+
+          <div className="sm:col-span-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={possuiGarantia}
+                onChange={(e) => setPossuiGarantia(e.target.checked)}
+                className="accent-[#0077FF]"
+              />
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span>Possui garantia do fornecedor? (Registrar ao emitir NF-e)</span>
+            </label>
+            {possuiGarantia && (
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+                <input
+                  type="text"
+                  placeholder="Fornecedor responsável"
+                  value={garantiaFornecedor}
+                  onChange={(e) => setGarantiaFornecedor(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  value={garantiaPrazoValor}
+                  onChange={(e) => setGarantiaPrazoValor(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                />
+                <select
+                  value={garantiaPrazoUnidade}
+                  onChange={(e) => setGarantiaPrazoUnidade(e.target.value as WarrantyUnit)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="Meses">Meses</option>
+                  <option value="Dias">Dias</option>
+                </select>
+                <input
+                  type="date"
+                  value={garantiaDataInicio}
+                  onChange={(e) => setGarantiaDataInicio(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                />
+              </div>
+            )}
           </div>
         </div>
 

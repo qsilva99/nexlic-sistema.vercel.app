@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -6,21 +7,29 @@ import {
   Copy,
   ExternalLink,
   FileArchive,
+  Gavel,
+  Link2,
   Lock,
   Plus,
   Printer,
   Scale,
   Search,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  Truck,
   Warehouse,
 } from "lucide-react";
 import {
   calcularPrecificacaoItem,
+  computeEmpenhoDeadlineInfo,
+  computeWarrantyEndDate,
   formatCurrency,
   formatShortDate,
   getPortalFeeConfig,
+  resolvePortalUrl,
+  sanitizeHttpUrl,
   slugifyGoogle,
   slugifyML,
 } from "../data/seed";
@@ -32,10 +41,15 @@ import type {
   InventoryItem,
   PortalFee,
   Supplier,
+  SupplierQuoteOption,
+  SupplierWarranty,
   Tender,
   TenderEmpenho,
   TenderItem,
+  WarrantyUnit,
 } from "../types";
+import type { LegalDocType } from "./Modals";
+import { SupplierQuotesBlock } from "./SupplierQuotesBlock";
 import { TenderStatusBadge } from "./StatusBadge";
 
 interface LastPurchaseMatch {
@@ -78,10 +92,18 @@ interface WorkspaceViewProps {
   onOpenAuditorModal: (item: TenderItem) => void;
   onUpdateTenderResult: (tenderId: string, resultado: string, valorFinalVencedor?: number) => void;
   onDeleteTender?: (tenderId: string) => void;
-  onUpdateItem: (tenderId: string, itemId: string, field: keyof TenderItem, value: number | string) => void;
+  onGoToBiddingRoom?: (tenderId: string) => void;
+  onUpdateItem: (
+    tenderId: string,
+    itemId: string,
+    field: keyof TenderItem,
+    value: number | string | SupplierQuoteOption[]
+  ) => void;
   onUpdateEmpenho: (tenderId: string, patch: Partial<TenderEmpenho>) => void;
   onReserveStockForTender: (inventoryItemId: string, tenderId: string, qtd: number) => void;
   onDeductStockForEmpenho: (inventoryItemId: string, tender: Tender, qtd: number) => void;
+  onRegisterWarranty?: (w: Omit<SupplierWarranty, "id">) => void;
+  onGenerateLegalDocText?: (docType: LegalDocType, tender: Tender, motivo: string) => string;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -110,13 +132,58 @@ export function WorkspaceView({
   onOpenAuditorModal,
   onUpdateTenderResult,
   onDeleteTender,
+  onGoToBiddingRoom,
   onUpdateItem,
   onUpdateEmpenho,
   onReserveStockForTender,
   onDeductStockForEmpenho,
+  onRegisterWarranty,
+  onGenerateLegalDocText,
   onNotifyToast,
 }: WorkspaceViewProps) {
   const activePortalFee = getPortalFeeConfig(selectedTender?.portal, portalFees);
+  const directRoomUrl = selectedTender
+    ? resolvePortalUrl(selectedTender.portal, selectedTender.linkDisputa)
+    : null;
+  const hasCustomRoomLink = Boolean(sanitizeHttpUrl(selectedTender?.linkDisputa));
+
+  const [pieceType, setPieceType] = useState<LegalDocType>("esclarecimento");
+  const [pieceMotivo, setPieceMotivo] = useState("");
+  const [pieceText, setPieceText] = useState("");
+  const [pendingDeleteTender, setPendingDeleteTender] = useState<Tender | null>(null);
+
+  const [hasEmpenhoWarranty, setHasEmpenhoWarranty] = useState(false);
+  const [empWarFornecedor, setEmpWarFornecedor] = useState("");
+  const [empWarValor, setEmpWarValor] = useState(12);
+  const [empWarUnidade, setEmpWarUnidade] = useState<WarrantyUnit>("Meses");
+  const [empWarInicio, setEmpWarInicio] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const buildFallbackPiece = (t: Tender, type: LegalDocType, motivoStr: string): string => {
+    if (onGenerateLegalDocText) {
+      return onGenerateLegalDocText(type, t, motivoStr);
+    }
+    const rep =
+      company.sociosRepresentantes?.find((r) => r.principal) ||
+      company.sociosRepresentantes?.[0];
+    const repNome = rep?.nome || company.representante || "Representante Legal";
+    const repCpf = rep?.cpf || company.cpfRepresentante || "-";
+    const repCargo = rep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+    const titleMap: Record<LegalDocType, string> = {
+      esclarecimento: "PEDIDO DE ESCLARECIMENTO AO EDITAL",
+      impugnacao: "IMPUGNAÇÃO ADMINISTRATIVA AO EDITAL",
+      recurso: "RAZÕES DE RECURSO ADMINISTRATIVO",
+      contrarrazoes: "CONTRARRAZÕES DE RECURSO ADMINISTRATIVO",
+      declaracoes: "DECLARAÇÕES UNIFICADAS (LEI Nº 14.133/2021)",
+    };
+    return `ILUSTRÍSSIMO(A) SENHOR(A) PREGOEIRO(A) / AGENTE DE CONTRATAÇÃO DO(A) ${t.orgao}\n\nRef.: ${t.numeroPregao} (${t.portal})\nAssunto: ${titleMap[type]}\n\nA empresa ${company.razaoSocial}, inscrita no CNPJ sob nº ${company.cnpj || "______________"}, sediada em ${company.endereco || "-"}, por seu representante legal ${repNome} (${repCargo}, CPF ${repCpf}), vem respeitosamente apresentar:\n\n${motivoStr.trim() || "[Descreva aqui os fatos, cláusulas do edital e fundamentos jurídicos aplicáveis nos termos da Lei nº 14.133/2021.]"}\n\nDiante do exposto, requer o recebimento e provimento do presente pleito.\n\nNestes termos, pede deferimento.\n${new Date().toLocaleDateString("pt-BR")}\n\n________________________________________\n${repNome} — ${company.razaoSocial}`;
+  };
+
+  useEffect(() => {
+    if (selectedTender) {
+      setPieceText(buildFallbackPiece(selectedTender, pieceType, pieceMotivo));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTender?.id, pieceType, pieceMotivo]);
 
   const findLastPurchasePrice = (itemDescription: string): LastPurchaseMatch | null => {
     if (!itemDescription) return null;
@@ -208,28 +275,51 @@ export function WorkspaceView({
       </div>
 
       {/* SELETOR DE LICITAÇÕES */}
-      <div className="flex gap-2.5 overflow-x-auto pb-2">
-        {tenders.map((t) => {
-          const isSelected = selectedTender?.id === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => onSelectTender(t.id)}
-              className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition shrink-0 text-left cursor-pointer ${
-                isSelected
-                  ? "bg-[#041128] text-white border-[#041128] shadow-xs"
-                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-              }`}
-            >
-              <span className="block">{t.numeroPregao}</span>
-              <span className={`text-[11px] font-normal ${isSelected ? "text-slate-300" : "text-slate-500"}`}>
-                {t.orgao.slice(0, 28)} • {t.portal}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      {tenders.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-3 shadow-xs">
+          <p className="text-sm font-bold text-slate-800">
+            Nenhum processo licitatório cadastrado ainda.
+          </p>
+          <p className="text-xs text-slate-500 max-w-lg mx-auto">
+            Cadastre manualmente um pregão com o link direto da sala de disputa, envie um edital
+            para extração automática por IA ou importe uma oportunidade real do Radar PNCP.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenNewTenderModal}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Registrar / Analisar Primeiro Edital
+          </button>
+        </div>
+      ) : (
+        <div className="flex gap-2.5 overflow-x-auto pb-2">
+          {tenders.map((t) => {
+            const isSelected = selectedTender?.id === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onSelectTender(t.id)}
+                className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition shrink-0 text-left cursor-pointer ${
+                  isSelected
+                    ? "bg-[#041128] text-white border-[#041128] shadow-xs"
+                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <span className="block">{t.numeroPregao}</span>
+                <span
+                  className={`text-[11px] font-normal ${
+                    isSelected ? "text-slate-300" : "text-slate-500"
+                  }`}
+                >
+                  {t.orgao.slice(0, 28)} • {t.portal}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {selectedTender && (
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
@@ -256,6 +346,32 @@ export function WorkspaceView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onGoToBiddingRoom && (
+                  <button
+                    type="button"
+                    onClick={() => onGoToBiddingRoom(selectedTender.id)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                  >
+                    <Gavel className="w-4 h-4" /> Ir para Cockpit (Sala de Disputa)
+                  </button>
+                )}
+
+                {directRoomUrl && (
+                  <a
+                    href={directRoomUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition ${
+                      hasCustomRoomLink
+                        ? "bg-blue-50 text-[#0062D6] border-blue-200 hover:bg-blue-100"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Link2 className="w-4 h-4" />
+                    {hasCustomRoomLink ? "Link Direto da Sala" : `Abrir ${selectedTender.portal}`}
+                  </a>
+                )}
+
                 {(selectedTender.status === "Em Cotação" ||
                   selectedTender.status === "Ajuste Solicitado") && (
                   <button
@@ -281,7 +397,7 @@ export function WorkspaceView({
                     onClick={onOpenProposalModal}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer"
                   >
-                    <Printer className="w-4 h-4" /> Gerar Proposta (PDF)
+                    <Printer className="w-4 h-4" /> Gerar Proposta & Declarações (PDF)
                   </button>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-200 text-slate-500 text-xs font-bold">
@@ -298,14 +414,18 @@ export function WorkspaceView({
                   Processo
                 </button>
 
-                {onDeleteTender && activeRole !== "tecnico" && tenders.length > 1 && (
+                {onDeleteTender && (
                   <button
                     type="button"
-                    onClick={() => onDeleteTender(selectedTender.id)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setPendingDeleteTender(selectedTender);
+                    }}
                     title="Excluir licitação"
                     className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" /> Excluir
                   </button>
                 )}
               </div>
@@ -327,12 +447,18 @@ export function WorkspaceView({
                     className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-slate-800"
                   >
                     <option value="Em Andamento">Em Andamento</option>
+                    <option value="Em Disputa">Em Disputa</option>
+                    <option value="Aguardando Convocação">Aguardando Convocação</option>
+                    <option value="Ganho / Homologado">Ganho / Homologado</option>
+                    <option value="Em Recurso">Em Recurso</option>
+                    <option value="Perdido / Desclassificado">Perdido / Desclassificado</option>
                     <option value="Vencida">Vencida</option>
                     <option value="Perdida">Perdida</option>
                     <option value="Deserta / Cancelada">Deserta / Cancelada</option>
                   </select>
                 </div>
-                {selectedTender.resultado === "Vencida" && (
+                {(selectedTender.resultado === "Vencida" ||
+                  selectedTender.resultado === "Ganho / Homologado") && (
                   <div className="flex items-center gap-1.5">
                     <span className="font-bold text-emerald-800">Valor Adjudicado (R$):</span>
                     <input
@@ -342,7 +468,7 @@ export function WorkspaceView({
                       onChange={(e) =>
                         onUpdateTenderResult(
                           selectedTender.id,
-                          "Vencida",
+                          selectedTender.resultado || "Ganho / Homologado",
                           Number(e.target.value) || 0
                         )
                       }
@@ -380,8 +506,9 @@ export function WorkspaceView({
             <div className="flex flex-wrap gap-2 pt-1">
               {[
                 { id: "cotacao" as AnalysisSubTab, label: `Tabela de Cotação (${selectedTender.itens.length})` },
-                { id: "empenho" as AnalysisSubTab, label: "Execução, Empenho & Fornecedor" },
+                { id: "empenho" as AnalysisSubTab, label: "Entregas & Empenhos" },
                 { id: "riscos" as AnalysisSubTab, label: "Riscos & Habilitação" },
+                { id: "pecas-recursos" as AnalysisSubTab, label: "Peças & Recursos" },
               ].map((st) => (
                 <button
                   key={st.id}
@@ -591,6 +718,23 @@ export function WorkspaceView({
                           <Sparkles className="w-3 h-3 text-[#00D4AA]" /> Auditar
                         </button>
                       </div>
+
+                      <SupplierQuotesBlock
+                        item={item}
+                        suppliers={suppliers}
+                        deliveryCity={selectedTender.riscos?.entregaGarantia || company.endereco}
+                        disabled={isLocked}
+                        onUpdateQuotes={(quotes) =>
+                          onUpdateItem(selectedTender.id, item.id, "cotacoes", quotes)
+                        }
+                        onApplyQuote={(precoUnit, freteVal, forn) => {
+                          onUpdateItem(selectedTender.id, item.id, "custoFornecedor", precoUnit);
+                          onUpdateItem(selectedTender.id, item.id, "frete", freteVal);
+                          onNotifyToast(
+                            `Cotação de ${forn} aplicada (${formatCurrency(precoUnit)} + ${formatCurrency(freteVal)} frete)!`
+                          );
+                        }}
+                      />
 
                       <div className="grid grid-cols-2 gap-2.5 pt-1 text-xs">
                         <div>
@@ -884,6 +1028,23 @@ export function WorkspaceView({
                                 <Sparkles className="w-3 h-3 text-[#00D4AA]" /> Conferir Anúncio
                               </button>
                             </div>
+
+                            <SupplierQuotesBlock
+                              item={item}
+                              suppliers={suppliers}
+                              deliveryCity={selectedTender.riscos?.entregaGarantia || company.endereco}
+                              disabled={isLocked}
+                              onUpdateQuotes={(quotes) =>
+                                onUpdateItem(selectedTender.id, item.id, "cotacoes", quotes)
+                              }
+                              onApplyQuote={(precoUnit, freteVal, forn) => {
+                                onUpdateItem(selectedTender.id, item.id, "custoFornecedor", precoUnit);
+                                onUpdateItem(selectedTender.id, item.id, "frete", freteVal);
+                                onNotifyToast(
+                                  `Cotação de ${forn} aplicada (${formatCurrency(precoUnit)} + ${formatCurrency(freteVal)} frete)!`
+                                );
+                              }}
+                            />
                           </td>
                           <td className="p-3.5 text-center font-semibold tabular-nums">
                             {item.qtd} <span className="text-slate-400">{item.unidade}</span>
@@ -1005,178 +1166,384 @@ export function WorkspaceView({
             </div>
           )}
 
-          {/* SUB-ABA: CONFERÊNCIA DE EMPENHO E PEDIDO AO FORNECEDOR */}
-          {analysisSubTab === "empenho" && (
-            <div className="p-4 sm:p-6 space-y-5">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">
-                    Número da Nota de Empenho (NE)
-                  </label>
-                  <input
-                    type="text"
-                    value={selectedTender.empenho?.numero || ""}
-                    onChange={(e) =>
-                      onUpdateEmpenho(selectedTender.id, { numero: e.target.value })
-                    }
-                    placeholder="Ex: NE-2026/001489"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">
-                    Data Recebimento do Empenho
-                  </label>
-                  <input
-                    type="date"
-                    value={selectedTender.empenho?.dataRecebimento || ""}
-                    onChange={(e) =>
-                      onUpdateEmpenho(selectedTender.id, { dataRecebimento: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">
-                    Status de Execução & Entrega
-                  </label>
-                  <select
-                    value={selectedTender.empenho?.statusExecucao || "Aguardando Empenho"}
-                    onChange={(e) =>
-                      onUpdateEmpenho(selectedTender.id, { statusExecucao: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
-                  >
-                    <option value="Aguardando Empenho">Aguardando Empenho</option>
-                    <option value="Empenhado / Comprando">Empenhado / Comprando</option>
-                    <option value="Em Trânsito / Entrega">Em Trânsito / Entrega</option>
-                    <option value="Entregue / Aguardando Atesto">Entregue / Aguardando Atesto</option>
-                    <option value="Pago">Pago (Liquidado)</option>
-                  </select>
-                </div>
-              </div>
+          {/* SUB-ABA: ENTREGAS & EMPENHOS (LOGÍSTICA EM 5 ETAPAS + PRAZO + RASTREIO) */}
+          {analysisSubTab === "empenho" &&
+            (() => {
+              const empenhoStages = [
+                "Empenho Recebido",
+                "Comprado do Fornecedor",
+                "Em Trânsito",
+                "Entregue & Atestado",
+                "Faturado",
+              ];
+              const currentStage = selectedTender.empenho?.statusExecucao || "Empenho Recebido";
+              const deadlineInfo = computeEmpenhoDeadlineInfo(
+                selectedTender.empenho?.dataRecebimento,
+                selectedTender.empenho?.prazoEntregaDias,
+                currentStage
+              );
 
-              {/* ATENDIMENTO PELO ESTOQUE PRÓPRIO (BAIXA NA ENTREGA) */}
-              <div className="p-4 sm:p-5 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Warehouse className="w-4 h-4 text-emerald-700" />
-                    <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
-                      Atendimento pelo Estoque Próprio (Pronta Entrega & Baixa)
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-emerald-800 font-semibold">
-                    Dê baixa direta no estoque quando entregar itens deste empenho ao órgão
-                  </span>
-                </div>
-
-                <div className="space-y-2">
-                  {selectedTender.itens.map((it) => {
-                    const match = findStockMatch(it.descricao);
-                    if (!match) {
-                      return (
-                        <div
-                          key={it.id}
-                          className="p-3 rounded-xl bg-white/80 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+              return (
+                <div className="p-4 sm:p-6 space-y-5">
+                  {/* Barra Visual de 5 Etapas */}
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#041128] uppercase tracking-wider flex items-center gap-1.5">
+                        <Truck className="w-4 h-4 text-[#005FCC]" /> Fluxo Logístico da Entrega (5 Etapas)
+                      </span>
+                      {deadlineInfo.hasSchedule && (
+                        <span
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums ${
+                            deadlineInfo.isCompleted
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : deadlineInfo.isUrgent
+                                ? "bg-rose-600 text-white"
+                                : "bg-blue-50 text-[#005FCC] border border-blue-200"
+                          }`}
                         >
-                          <span className="text-slate-700">
-                            <strong>Item #{it.numero}:</strong> {it.qtd} {it.unidade} —{" "}
-                            {it.descricao.slice(0, 75)}
-                          </span>
-                          <span className="text-[11px] text-slate-500">
-                            Sem item correspondente no Estoque (comprar do fornecedor)
-                          </span>
-                        </div>
-                      );
-                    }
+                          {deadlineInfo.isCompleted
+                            ? `Concluído · Limite era ${formatShortDate(deadlineInfo.deadlineDateStr)}`
+                            : deadlineInfo.isOverdue
+                              ? `ATRASADO há ${Math.abs(deadlineInfo.daysRemaining || 0)} dia(s)! (Limite ${formatShortDate(deadlineInfo.deadlineDateStr)})`
+                              : `Faltam ${deadlineInfo.daysRemaining} dia(s) p/ entrega (Limite ${formatShortDate(deadlineInfo.deadlineDateStr)})`}
+                        </span>
+                      )}
+                    </div>
 
-                    const qtyToDeduct = Math.min(it.qtd, match.fisico);
-                    return (
-                      <div
-                        key={it.id}
-                        className="p-3 rounded-xl bg-white border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="font-bold text-slate-900">
-                            Item #{it.numero} ({it.qtd} {it.unidade}) ↔ Estoque:{" "}
-                            <span className="text-[#0062D6]">{match.item.sku}</span> ·{" "}
-                            {match.item.nome}
-                          </div>
-                          <div className="text-[11px] text-slate-600 tabular-nums">
-                            Saldo físico: <strong>{match.fisico}</strong> · Reservado p/ este
-                            edital: <strong className="text-indigo-700">{match.reservadoEsteEdital}</strong>{" "}
-                            · Disponível: <strong className="text-emerald-700">{match.disponivel}</strong>{" "}
-                            · Custo médio: <strong>{formatCurrency(match.item.custoMedioUnitario)}</strong>
-                          </div>
-                        </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      {empenhoStages.map((stage, idx) => {
+                        const activeIdx = empenhoStages.indexOf(currentStage);
+                        const isCurrent = currentStage === stage;
+                        const isPassed = activeIdx >= 0 && idx < activeIdx;
+                        return (
+                          <button
+                            key={stage}
+                            type="button"
+                            onClick={() =>
+                              onUpdateEmpenho(selectedTender.id, { statusExecucao: stage })
+                            }
+                            className={`px-3 py-2 rounded-xl border text-left text-[11px] font-bold transition cursor-pointer ${
+                              isCurrent
+                                ? "bg-[#041128] text-white border-[#041128] shadow-xs"
+                                : isPassed
+                                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                            }`}
+                          >
+                            <span className="block text-[10px] opacity-75">Etapa {idx + 1}</span>
+                            <span className="block truncate">{stage}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {match.disponivel > 0 && match.reservadoEsteEdital < it.qtd && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onReserveStockForTender(
-                                  match.item.id,
-                                  selectedTender.id,
-                                  Math.min(it.qtd - match.reservadoEsteEdital, match.disponivel)
-                                )
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold text-[11px] cursor-pointer"
-                            >
-                              <BookmarkCheck className="w-3.5 h-3.5 text-[#00D4AA]" /> Reservar
-                            </button>
-                          )}
+                  <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        Número da Nota de Empenho (NE)
+                      </label>
+                      <input
+                        type="text"
+                        value={selectedTender.empenho?.numero || ""}
+                        onChange={(e) =>
+                          onUpdateEmpenho(selectedTender.id, { numero: e.target.value })
+                        }
+                        placeholder="Ex: NE-2026/001489"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        Data Recebimento do Empenho
+                      </label>
+                      <input
+                        type="date"
+                        value={selectedTender.empenho?.dataRecebimento || ""}
+                        onChange={(e) =>
+                          onUpdateEmpenho(selectedTender.id, { dataRecebimento: e.target.value })
+                        }
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        Prazo de Entrega (dias)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={selectedTender.empenho?.prazoEntregaDias || 10}
+                        onChange={(e) =>
+                          onUpdateEmpenho(selectedTender.id, {
+                            prazoEntregaDias: Math.max(1, Number(e.target.value) || 1),
+                          })
+                        }
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        Transportadora
+                      </label>
+                      <input
+                        type="text"
+                        value={selectedTender.empenho?.transportadora || ""}
+                        onChange={(e) =>
+                          onUpdateEmpenho(selectedTender.id, { transportadora: e.target.value })
+                        }
+                        placeholder="Ex: Correios, Jadlog, Própria"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        Código de Rastreio
+                      </label>
+                      <input
+                        type="text"
+                        value={selectedTender.empenho?.codigoRastreio || ""}
+                        onChange={(e) =>
+                          onUpdateEmpenho(selectedTender.id, { codigoRastreio: e.target.value })
+                        }
+                        placeholder="Ex: BR123456789XX"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* REGISTRO OPCIONAL DE GARANTIA NA ENTREGA */}
+                  {onRegisterWarranty && (
+                    <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 font-bold text-[#041128] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hasEmpenhoWarranty}
+                            onChange={(e) => setHasEmpenhoWarranty(e.target.checked)}
+                            className="rounded border-slate-300"
+                          />
+                          <ShieldCheck className="w-4 h-4 text-[#005FCC]" />
+                          Possui garantia do fornecedor nesta entrega?
+                        </label>
+                        {selectedTender.empenho?.garantiaRegistrada && (
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            ✓ Garantia já registrada no monitor financeiro
+                          </span>
+                        )}
+                      </div>
+
+                      {hasEmpenhoWarranty && (
+                        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end pt-1">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                              Fornecedor / Fabricante
+                            </label>
+                            <input
+                              type="text"
+                              value={empWarFornecedor}
+                              onChange={(e) => setEmpWarFornecedor(e.target.value)}
+                              placeholder="Nome do fornecedor"
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                              Prazo
+                            </label>
+                            <div className="flex gap-1">
+                              <input
+                                type="number"
+                                min="1"
+                                value={empWarValor}
+                                onChange={(e) =>
+                                  setEmpWarValor(Math.max(1, Number(e.target.value) || 1))
+                                }
+                                className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold tabular-nums"
+                              />
+                              <select
+                                value={empWarUnidade}
+                                onChange={(e) =>
+                                  setEmpWarUnidade(e.target.value as WarrantyUnit)
+                                }
+                                className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                              >
+                                <option value="Meses">Meses</option>
+                                <option value="Dias">Dias</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                              Data de Início
+                            </label>
+                            <input
+                              type="date"
+                              value={empWarInicio}
+                              onChange={(e) => setEmpWarInicio(e.target.value)}
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs tabular-nums"
+                            />
+                          </div>
                           <button
                             type="button"
-                            disabled={qtyToDeduct <= 0}
-                            onClick={() =>
-                              onDeductStockForEmpenho(match.item.id, selectedTender, qtyToDeduct)
-                            }
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-bold text-[11px] cursor-pointer"
+                            onClick={() => {
+                              const end = computeWarrantyEndDate(
+                                empWarInicio,
+                                empWarValor,
+                                empWarUnidade
+                              );
+                              onRegisterWarranty({
+                                itemDescricao: selectedTender.objeto.slice(0, 120),
+                                fornecedor: empWarFornecedor.trim() || "Fornecedor do Empenho",
+                                numeroPregao: selectedTender.numeroPregao,
+                                orgao: selectedTender.orgao,
+                                numeroNf: selectedTender.empenho?.numero || "",
+                                origemTipo: "empenho",
+                                origemId: selectedTender.id,
+                                dataInicio: empWarInicio,
+                                prazoValor: empWarValor,
+                                prazoUnidade: empWarUnidade,
+                                dataFim: end,
+                              });
+                              onUpdateEmpenho(selectedTender.id, { garantiaRegistrada: true });
+                              setHasEmpenhoWarranty(false);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold text-xs cursor-pointer"
                           >
-                            <ArrowDownCircle className="w-3.5 h-3.5" /> Dar Baixa na Entrega (-
-                            {qtyToDeduct})
+                            Registrar Garantia
                           </button>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+                      )}
+                    </div>
+                  )}
 
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-800">
-                    Resumo de Pedido de Compra para Enviar ao Fornecedor
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const txt =
-                        `PEDIDO DE COMPRA - ${company.razaoSocial}\nRef. Licitação: ${selectedTender.numeroPregao} (${selectedTender.orgao})\n` +
-                        selectedTender.itens
-                          .map(
-                            (it) =>
-                              `• Item ${it.numero}: ${it.qtd} ${it.unidade} - ${it.descricao} (Marca: ${
-                                it.marcaModelo || "Conforme cotado"
-                              })`
-                          )
-                          .join("\n");
-                      navigator.clipboard?.writeText(txt);
-                      onNotifyToast("Resumo do pedido copiado para enviar ao fornecedor!");
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold cursor-pointer"
-                  >
-                    <Copy className="w-3.5 h-3.5" /> Copiar Pedido ao Fornecedor
-                  </button>
+                  {/* ATENDIMENTO PELO ESTOQUE PRÓPRIO (BAIXA NA ENTREGA) */}
+                  <div className="p-4 sm:p-5 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Warehouse className="w-4 h-4 text-emerald-700" />
+                        <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
+                          Atendimento pelo Estoque Próprio (Pronta Entrega & Baixa)
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-emerald-800 font-semibold">
+                        Dê baixa direta no estoque quando entregar itens deste empenho ao órgão
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {selectedTender.itens.map((it) => {
+                        const match = findStockMatch(it.descricao);
+                        if (!match) {
+                          return (
+                            <div
+                              key={it.id}
+                              className="p-3 rounded-xl bg-white/80 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="text-slate-700">
+                                <strong>Item #{it.numero}:</strong> {it.qtd} {it.unidade} —{" "}
+                                {it.descricao.slice(0, 75)}
+                              </span>
+                              <span className="text-[11px] text-slate-500">
+                                Sem item correspondente no Estoque (comprar do fornecedor)
+                              </span>
+                            </div>
+                          );
+                        }
+
+                        const qtyToDeduct = Math.min(it.qtd, match.fisico);
+                        return (
+                          <div
+                            key={it.id}
+                            className="p-3 rounded-xl bg-white border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="font-bold text-slate-900">
+                                Item #{it.numero} ({it.qtd} {it.unidade}) ↔ Estoque:{" "}
+                                <span className="text-[#0062D6]">{match.item.sku}</span> ·{" "}
+                                {match.item.nome}
+                              </div>
+                              <div className="text-[11px] text-slate-600 tabular-nums">
+                                Saldo físico: <strong>{match.fisico}</strong> · Reservado p/ este
+                                edital:{" "}
+                                <strong className="text-indigo-700">
+                                  {match.reservadoEsteEdital}
+                                </strong>{" "}
+                                · Disponível:{" "}
+                                <strong className="text-emerald-700">{match.disponivel}</strong> ·
+                                Custo médio:{" "}
+                                <strong>{formatCurrency(match.item.custoMedioUnitario)}</strong>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {match.disponivel > 0 && match.reservadoEsteEdital < it.qtd && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onReserveStockForTender(
+                                      match.item.id,
+                                      selectedTender.id,
+                                      Math.min(it.qtd - match.reservadoEsteEdital, match.disponivel)
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold text-[11px] cursor-pointer"
+                                >
+                                  <BookmarkCheck className="w-3.5 h-3.5 text-[#00D4AA]" /> Reservar
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={qtyToDeduct <= 0}
+                                onClick={() =>
+                                  onDeductStockForEmpenho(match.item.id, selectedTender, qtyToDeduct)
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-bold text-[11px] cursor-pointer"
+                              >
+                                <ArrowDownCircle className="w-3.5 h-3.5" /> Dar Baixa na Entrega (-
+                                {qtyToDeduct})
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        Resumo de Pedido de Compra para Enviar ao Fornecedor
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const txt =
+                            `PEDIDO DE COMPRA - ${company.razaoSocial}\nRef. Licitação: ${selectedTender.numeroPregao} (${selectedTender.orgao})\n` +
+                            selectedTender.itens
+                              .map(
+                                (it) =>
+                                  `• Item ${it.numero}: ${it.qtd} ${it.unidade} - ${it.descricao} (Marca: ${
+                                    it.marcaModelo || "Conforme cotado"
+                                  })`
+                              )
+                              .join("\n");
+                          navigator.clipboard?.writeText(txt);
+                          onNotifyToast("Resumo do pedido copiado para enviar ao fornecedor!");
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> Copiar Pedido ao Fornecedor
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Confira se a quantidade, marca e valor unitário da Nota de Empenho batem 100%
+                      com a proposta antes de faturar.
+                    </p>
+                  </div>
                 </div>
-                <p className="text-xs text-slate-600">
-                  Confira se a quantidade, marca e valor unitário da Nota de Empenho batem 100% com
-                  a proposta antes de faturar.
-                </p>
-              </div>
-            </div>
-          )}
+              );
+            })()}
 
           {/* SUB-ABA: RISCOS */}
           {analysisSubTab === "riscos" && (
@@ -1203,6 +1570,145 @@ export function WorkspaceView({
               </div>
             </div>
           )}
+
+          {/* SUB-ABA: PEÇAS & RECURSOS (ESCLARECIMENTO, IMPUGNAÇÃO, RECURSO, CONTRARRAZÕES) */}
+          {analysisSubTab === "pecas-recursos" && (
+            <div className="p-4 sm:p-6 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: "esclarecimento", label: "Pedido de Esclarecimento" },
+                      { id: "impugnacao", label: "Impugnação ao Edital" },
+                      { id: "recurso", label: "Razões de Recurso" },
+                      { id: "contrarrazoes", label: "Contrarrazões" },
+                    ] as Array<{ id: LegalDocType; label: string }>
+                  ).map((pt) => (
+                    <button
+                      key={pt.id}
+                      type="button"
+                      onClick={() => setPieceType(pt.id)}
+                      className={`px-3.5 py-2 rounded-xl font-bold transition cursor-pointer ${
+                        pieceType === pt.id
+                          ? "bg-[#041128] text-white"
+                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                      }`}
+                    >
+                      {pt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(pieceText);
+                      onNotifyToast("Peça jurídica copiada para a área de transferência!");
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 font-bold text-slate-700 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copiar Texto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Imprimir / Salvar PDF
+                  </button>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={pieceMotivo}
+                onChange={(e) => setPieceMotivo(e.target.value)}
+                placeholder="Descreva o ponto do edital, exigência técnica, desclassificação ou argumento principal..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+              />
+
+              <div id="printable-area" className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+                <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-[#041128] uppercase">{company.razaoSocial}</strong>
+                    <span className="text-slate-500 ml-2">CNPJ: {company.cnpj || "-"}</span>
+                  </div>
+                  <span className="font-bold text-[#005FCC]">
+                    {selectedTender.numeroPregao} · {selectedTender.orgao}
+                  </span>
+                </div>
+                <textarea
+                  rows={14}
+                  value={pieceText}
+                  onChange={(e) => setPieceText(e.target.value)}
+                  className="w-full p-4 font-mono text-xs leading-relaxed text-slate-900 focus:outline-none print:hidden"
+                />
+                <pre className="hidden print:block p-6 font-serif text-xs leading-relaxed text-slate-900 whitespace-pre-wrap">
+                  {pieceText}
+                </pre>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAL CONFIRMAÇÃO DE EXCLUSÃO DE LICITAÇÃO */}
+      {pendingDeleteTender && onDeleteTender && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingDeleteTender(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="bg-rose-950 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-300" />
+                <h3 className="text-sm font-bold">Confirmar Exclusão de Licitação</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteTender(null)}
+                className="p-1 rounded-lg text-rose-200 hover:text-white cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-700 font-semibold leading-relaxed">
+                Tem certeza que deseja excluir este registro?
+              </p>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <strong className="text-slate-900 block">{pendingDeleteTender.numeroPregao}</strong>
+                <span className="text-slate-500">
+                  {pendingDeleteTender.orgao} · {pendingDeleteTender.portal}
+                </span>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteTender(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteTender(pendingDeleteTender.id);
+                    setPendingDeleteTender(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Excluir Definitivamente
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

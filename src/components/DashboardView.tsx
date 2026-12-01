@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  AlertTriangle,
   Award,
   BarChart3,
   Building2,
@@ -9,21 +10,26 @@ import {
   Plus,
   Target,
   TrendingUp,
+  Truck,
 } from "lucide-react";
-import { formatCurrency, formatDate, getDeadlineBadge } from "../data/seed";
+import { computeEmpenhoDeadlineInfo, formatCurrency, formatDate, getDeadlineBadge } from "../data/seed";
 import type {
   ActiveRole,
   ComplianceDoc,
+  FinanceiroLancamento,
   FinancialRecord,
   IssuedNfe,
   Tender,
 } from "../types";
+import { ExecutiveCharts } from "./ExecutiveCharts";
+import { PendingFinancialDeletionsPanel } from "./PendingFinancialDeletionsPanel";
 import { TenderStatusBadge } from "./StatusBadge";
 
 interface DashboardViewProps {
   activeRole: ActiveRole;
   tenders: Tender[];
   financialRecords: FinancialRecord[];
+  financeiroLancamentos?: FinanceiroLancamento[];
   issuedNfes: IssuedNfe[];
   monthlyBillingGoal: number;
   monthlyProfitGoal: number;
@@ -42,6 +48,11 @@ interface DashboardViewProps {
     resultado: string,
     valorFinalVencedor?: number
   ) => void;
+  currentActorId?: string;
+  currentActorName?: string;
+  currentActorEmail?: string;
+  onApproveFinanceDeletion?: (entry: FinanceiroLancamento) => void;
+  onRejectFinanceDeletion?: (entry: FinanceiroLancamento) => void;
 }
 
 function inferCategory(rec: FinancialRecord, tenders: Tender[]): string {
@@ -82,6 +93,7 @@ export function DashboardView({
   activeRole,
   tenders,
   financialRecords,
+  financeiroLancamentos = [],
   issuedNfes,
   monthlyBillingGoal,
   monthlyProfitGoal,
@@ -96,6 +108,11 @@ export function DashboardView({
   onOpenQuotation,
   onGoToBiddingRoom,
   onUpdateTenderResult,
+  currentActorId = "",
+  currentActorName = "Administrador",
+  currentActorEmail,
+  onApproveFinanceDeletion,
+  onRejectFinanceDeletion,
 }: DashboardViewProps) {
   const expiringDocsCount = complianceDocs.filter(
     (d) => new Date(d.validade).getTime() < Date.now() + 15 * 86400000
@@ -106,11 +123,29 @@ export function DashboardView({
     return getDeadlineBadge(t.dataSessao)?.urgent;
   });
 
+  const urgentEmpenhos = useMemo(() => {
+    return tenders
+      .map((t) => {
+        const info = computeEmpenhoDeadlineInfo(
+          t.empenho?.dataRecebimento,
+          t.empenho?.prazoEntregaDias,
+          t.empenho?.statusExecucao
+        );
+        return { tender: t, info };
+      })
+      .filter((item) => item.info.hasSchedule && item.info.isUrgent);
+  }, [tenders]);
+
   const biMetrics = useMemo(() => {
     // 1. Conversion Rate & Ticket Médio & Average Discount
-    const wonTenders = tenders.filter((t) => t.resultado === "Vencida");
+    const wonTenders = tenders.filter(
+      (t) => t.resultado === "Vencida" || t.resultado === "Ganho / Homologado"
+    );
     const lostTenders = tenders.filter(
-      (t) => t.resultado === "Perdida" || t.resultado === "Deserta / Cancelada"
+      (t) =>
+        t.resultado === "Perdida" ||
+        t.resultado === "Perdido / Desclassificado" ||
+        t.resultado === "Deserta / Cancelada"
     );
 
     const tenderIdsInState = new Set(tenders.map((t) => t.id));
@@ -286,6 +321,64 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* SOLICITAÇÕES DE EXCLUSÃO FINANCEIRA PENDENTES (APENAS ADMIN) */}
+      {activeRole === "admin" && (
+        <PendingFinancialDeletionsPanel
+          entries={financeiroLancamentos}
+          activeRole={activeRole}
+          currentActorId={currentActorId}
+          currentActorName={currentActorName}
+          currentActorEmail={currentActorEmail}
+          onApproveDeletion={onApproveFinanceDeletion}
+          onRejectDeletion={onRejectFinanceDeletion}
+        />
+      )}
+
+      {/* ALERTA DE PRAZO DE ENTREGA DE EMPENHOS (<= 5 DIAS) */}
+      {urgentEmpenhos.length > 0 && (
+        <div className="bg-rose-50 border border-rose-300 rounded-2xl p-4 space-y-2.5 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                Alerta Crítico de Logística: {urgentEmpenhos.length} empenho(s) com entrega em até
+                5 dias ou vencida
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {urgentEmpenhos.map(({ tender, info }) => (
+              <div
+                key={tender.id}
+                className="bg-white rounded-xl border border-rose-200 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    {tender.numeroPregao} · {tender.empenho?.numero || "Empenho"}
+                  </p>
+                  <p className="text-[11px] text-rose-700 font-semibold tabular-nums">
+                    {info.isOverdue
+                      ? `Vencido há ${Math.abs(info.daysRemaining || 0)} dia(s)`
+                      : info.daysRemaining === 0
+                        ? "Entrega vence HOJE!"
+                        : `Faltam ${info.daysRemaining} dia(s) (Limite: ${info.deadlineDateStr})`}{" "}
+                    · {tender.orgao}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenQuotation(tender.id)}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold shrink-0 cursor-pointer"
+                >
+                  Abrir Entrega
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* CARDS OPERACIONAIS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -652,6 +745,14 @@ export function DashboardView({
               )}
             </div>
           </div>
+
+          <ExecutiveCharts
+            compact
+            lancamentos={financeiroLancamentos}
+            financialRecords={financialRecords}
+            tenders={tenders}
+            saldoAtualCaixa={0}
+          />
         </div>
       )}
 
@@ -664,12 +765,29 @@ export function DashboardView({
         </div>
 
         {visibleTenders.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500 shadow-xs">
-            Nenhum edital encontrado com prazo menor que 48 horas no momento.
+          <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-3 shadow-xs">
+            <p className="text-sm font-semibold text-slate-700">
+              {tenders.length === 0
+                ? "Nenhum processo licitatório cadastrado ainda. Comece registrando seu primeiro pregão ou importando uma oportunidade real do Radar PNCP."
+                : "Nenhum edital encontrado com prazo menor que 48 horas no momento."}
+            </p>
+            {tenders.length === 0 && (
+              <button
+                type="button"
+                onClick={onOpenNewTenderModal}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> Registrar Primeiro Pregão / Edital
+              </button>
+            )}
           </div>
         ) : (
           visibleTenders.map((t) => {
             const deadline = getDeadlineBadge(t.dataSessao);
+            const isWon = t.resultado === "Vencida" || t.resultado === "Ganho / Homologado";
+            const isLost =
+              t.resultado === "Perdida" || t.resultado === "Perdido / Desclassificado";
+            const isAppeal = t.resultado === "Em Recurso";
             return (
               <div
                 key={t.id}
@@ -684,11 +802,13 @@ export function DashboardView({
                     {t.resultado && (
                       <span
                         className={`px-2.5 py-0.5 rounded-md text-xs font-bold ${
-                          t.resultado === "Vencida"
+                          isWon
                             ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                            : t.resultado === "Perdida"
+                            : isLost
                               ? "bg-rose-50 text-rose-800 border border-rose-200"
-                              : "bg-slate-100 text-slate-600"
+                              : isAppeal
+                                ? "bg-amber-50 text-amber-800 border border-amber-200"
+                                : "bg-slate-100 text-slate-600"
                         }`}
                       >
                         {t.resultado}
@@ -728,10 +848,12 @@ export function DashboardView({
                       value={t.resultado || "Em Andamento"}
                       onChange={(e) => {
                         const res = e.target.value;
+                        const isWonChoice =
+                          res === "Vencida" || res === "Ganho / Homologado";
                         onUpdateTenderResult(
                           t.id,
                           res,
-                          res === "Vencida" && !t.valorFinalVencedor
+                          isWonChoice && !t.valorFinalVencedor
                             ? t.empenho?.valorConferido || t.valorEstimado
                             : t.valorFinalVencedor
                         );
@@ -740,6 +862,9 @@ export function DashboardView({
                       className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700"
                     >
                       <option value="Em Andamento">Em Andamento</option>
+                      <option value="Ganho / Homologado">Ganho / Homologado</option>
+                      <option value="Em Recurso">Em Recurso</option>
+                      <option value="Perdido / Desclassificado">Perdido / Desclassificado</option>
                       <option value="Vencida">Vencida</option>
                       <option value="Perdida">Perdida</option>
                       <option value="Deserta / Cancelada">Deserta / Cancelada</option>

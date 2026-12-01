@@ -1,7 +1,13 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
-import { Download, Loader2, Search, Trash2, Upload } from "lucide-react";
-import { formatCurrency } from "../data/seed";
-import type { FinancialRecord, ReceitaCnpjData, Tender } from "../types";
+import { Download, Loader2, Search, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
+import type {
+  FinancialRecord,
+  ReceitaCnpjData,
+  SupplierWarranty,
+  Tender,
+  WarrantyUnit,
+} from "../types";
 
 export interface SupplierAutoRegisterInfo {
   nome: string;
@@ -30,6 +36,7 @@ interface PurchasesViewProps {
   ) => Promise<void>;
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
+  onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
 }
 
 export function PurchasesView({
@@ -43,6 +50,7 @@ export function PurchasesView({
   onUploadNfToRecord,
   onDownloadStorageFile,
   onLookupCnpj,
+  onRegisterWarranty,
 }: PurchasesViewProps) {
   const [nfWarrantySearch, setNfWarrantySearch] = useState("");
   const [lookingUp, setLookingUp] = useState(false);
@@ -69,6 +77,10 @@ export function PurchasesView({
     freteTotal: "",
     custoParticipacao: "",
     statusRecebimento: "NF Emitida",
+    possuiGarantia: true,
+    garantiaPrazoValor: "12",
+    garantiaPrazoUnidade: "Meses" as WarrantyUnit,
+    garantiaDataInicio: new Date().toISOString().slice(0, 10),
   });
 
   const handleLookupSupplierCnpj = async () => {
@@ -173,7 +185,11 @@ export function PurchasesView({
       orgao: linked?.orgao || "Órgão Público",
       fornecedor: newPurchase.fornecedor.trim(),
       itensCobertos: newPurchase.itensCobertos || linked?.objeto || "Itens da licitação",
-      garantiaMeses: Number(newPurchase.garantiaMeses) || 12,
+      garantiaMeses: newPurchase.possuiGarantia
+        ? newPurchase.garantiaPrazoUnidade === "Meses"
+          ? Math.max(1, Number(newPurchase.garantiaPrazoValor) || 12)
+          : Math.max(1, Math.round((Number(newPurchase.garantiaPrazoValor) || 30) / 30))
+        : 0,
       numeroNfCompra: newPurchase.numeroNfCompra || "S/N",
       nfCompraNome: newPurchase.nfCompraNome || "Anexo_NF_Entrada.pdf",
       numeroNfVenda: newPurchase.numeroNfVenda || "Pendente",
@@ -208,6 +224,24 @@ export function PurchasesView({
         }
       );
 
+      if (newPurchase.possuiGarantia && onRegisterWarranty) {
+        const prazoNum = Math.max(1, Number(newPurchase.garantiaPrazoValor) || 12);
+        const start = newPurchase.garantiaDataInicio || todayIso;
+        onRegisterWarranty({
+          itemDescricao: record.itensCobertos,
+          fornecedor: record.fornecedor || "Fornecedor não informado",
+          numeroNf: record.numeroNfCompra !== "S/N" ? record.numeroNfCompra : record.numeroNfVenda,
+          orgao: record.orgao,
+          numeroPregao: record.numeroPregao,
+          origemTipo: "compra",
+          origemId: record.id,
+          dataInicio: start,
+          prazoValor: prazoNum,
+          prazoUnidade: newPurchase.garantiaPrazoUnidade,
+          dataFim: computeWarrantyEndDate(start, prazoNum, newPurchase.garantiaPrazoUnidade),
+        });
+      }
+
       setNfCompraFile(null);
       setNfVendaFile(null);
       setNewPurchase({
@@ -229,6 +263,10 @@ export function PurchasesView({
         freteTotal: "",
         custoParticipacao: "",
         statusRecebimento: "NF Emitida",
+        possuiGarantia: true,
+        garantiaPrazoValor: "12",
+        garantiaPrazoUnidade: "Meses",
+        garantiaDataInicio: new Date().toISOString().slice(0, 10),
       });
     } finally {
       setSubmitting(false);
@@ -444,7 +482,76 @@ export function PurchasesView({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums"
             />
           </div>
-          <div className="sm:col-span-2 lg:col-span-3 flex items-end justify-end">
+          {/* BLOCO DE GARANTIA DO FORNECEDOR */}
+          <div className="sm:col-span-2 lg:col-span-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newPurchase.possuiGarantia}
+                onChange={(e) =>
+                  setNewPurchase({ ...newPurchase, possuiGarantia: e.target.checked })
+                }
+                className="accent-[#0077FF]"
+              />
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span>Possui garantia do fornecedor? (Registrar automaticamente no Monitor Financeiro)</span>
+            </label>
+            {newPurchase.possuiGarantia && (
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Prazo</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={newPurchase.garantiaPrazoValor}
+                    onChange={(e) =>
+                      setNewPurchase({ ...newPurchase, garantiaPrazoValor: e.target.value })
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Unidade</label>
+                  <select
+                    value={newPurchase.garantiaPrazoUnidade}
+                    onChange={(e) =>
+                      setNewPurchase({
+                        ...newPurchase,
+                        garantiaPrazoUnidade: e.target.value as WarrantyUnit,
+                      })
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                  >
+                    <option value="Meses">Meses</option>
+                    <option value="Dias">Dias</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Data de Início</label>
+                  <input
+                    type="date"
+                    value={newPurchase.garantiaDataInicio}
+                    onChange={(e) =>
+                      setNewPurchase({ ...newPurchase, garantiaDataInicio: e.target.value })
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <span className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg w-full font-semibold tabular-nums">
+                    Vence em:{" "}
+                    {computeWarrantyEndDate(
+                      newPurchase.garantiaDataInicio,
+                      Number(newPurchase.garantiaPrazoValor) || 12,
+                      newPurchase.garantiaPrazoUnidade
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-4 flex items-end justify-end">
             <button
               type="submit"
               disabled={submitting}

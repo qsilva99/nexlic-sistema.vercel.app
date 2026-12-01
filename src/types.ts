@@ -15,7 +15,7 @@ export type TabId =
   | "perfil-usuarios"
   | "auditoria";
 
-export type AnalysisSubTab = "cotacao" | "empenho" | "riscos";
+export type AnalysisSubTab = "cotacao" | "empenho" | "riscos" | "pecas-recursos";
 
 export type TenderStatus =
   | "Em Cotação"
@@ -39,6 +39,16 @@ export interface PortalFeeConfig {
   label: string;
 }
 
+export interface LegalRepresentative {
+  id: string;
+  nome: string;
+  cpf: string;
+  rg?: string;
+  cargo: string;
+  principal?: boolean;
+  assinaturaDataUrl?: string;
+}
+
 export interface CompanyProfile {
   razaoSocial: string;
   nomeFantasia: string;
@@ -59,6 +69,8 @@ export interface CompanyProfile {
   cpfRepresentante: string;
   cargoRepresentante: string;
   logoUrl?: string;
+  custoFixoPerc?: number;
+  sociosRepresentantes?: LegalRepresentative[];
 }
 
 export interface RbacUser {
@@ -72,9 +84,15 @@ export interface RbacUser {
   ativo?: boolean;
 }
 
+export type ComplianceDocCategory =
+  | "Certidões Negativas"
+  | "Documentos Fixos"
+  | "Atestados de Capacidade Técnica";
+
 export interface ComplianceDoc {
   id: string;
   nome: string;
+  categoria?: ComplianceDocCategory;
   emissao: string;
   validade: string;
   orgaoEmissor: string;
@@ -124,6 +142,7 @@ export interface ReceitaCnpjData {
 
 export interface NfeItemDraft {
   id: string;
+  inventoryItemId?: string;
   codigo: string;
   descricao: string;
   ncm: string;
@@ -227,6 +246,35 @@ export interface RadarSuggestedItem {
   marcaModelo: string;
 }
 
+export interface PncpItemDetail {
+  numeroItem: number;
+  descricao: string;
+  materialOuServicoNome?: string;
+  quantidade: number;
+  unidadeMedida: string;
+  valorUnitarioEstimado: number;
+  valorTotal: number;
+  situacaoCompraItemNome?: string;
+  criterioJulgamentoNome?: string;
+  ncm?: string;
+}
+
+export interface PncpFileDetail {
+  sequencialDocumento: number;
+  titulo: string;
+  tipoDocumentoNome: string;
+  dataPublicacaoPncp?: string;
+  downloadUrl: string;
+}
+
+export interface RadarKeyword {
+  id: string;
+  termo: string;
+  categoria?: string;
+  ativo: boolean;
+  criadoEm: string;
+}
+
 export interface RadarOpportunity {
   id: string;
   numeroControlePNCP: string;
@@ -236,13 +284,27 @@ export interface RadarOpportunity {
   orgao: string;
   uf: string;
   municipio: string;
+  unidadeCodigo?: string;
+  unidadeNome?: string;
   portal: string;
   modalidade: string;
+  amparoLegal?: string;
+  tipoInstrumento?: string;
+  modoDisputa?: string;
+  srp?: boolean;
+  fonteOrcamentaria?: string;
+  situacaoCompra?: string;
+  sistemaOrigemNome?: string;
   objeto: string;
+  informacaoComplementar?: string;
   categoria: string;
   valorEstimado: number;
+  valorHomologado?: number;
+  dataPublicacaoPncp?: string;
+  dataAberturaProposta?: string;
   dataEncerramento: string;
   linkPncp: string;
+  linkSistemaOrigem?: string;
   itensSugeridos: RadarSuggestedItem[];
 }
 
@@ -253,6 +315,9 @@ export interface TenderEmpenho {
   qtdConferida: string;
   valorConferido: number;
   statusExecucao: string;
+  codigoRastreio?: string;
+  transportadora?: string;
+  garantiaRegistrada?: boolean;
 }
 
 export interface DossieItem {
@@ -278,6 +343,15 @@ export interface TenderRisks {
   alertasCriticos: string;
 }
 
+export interface SupplierQuoteOption {
+  id: string;
+  fornecedor: string;
+  whatsapp?: string;
+  precoUnitario: number;
+  frete: number;
+  prazoEntrega: string;
+}
+
 export interface TenderItem {
   id: string;
   numero: number;
@@ -293,6 +367,7 @@ export interface TenderItem {
   marcaModelo: string;
   concorrenteAtual: number;
   meuLanceAtual: number;
+  cotacoes?: SupplierQuoteOption[];
 }
 
 export interface Tender {
@@ -300,6 +375,7 @@ export interface Tender {
   orgao: string;
   numeroPregao: string;
   portal: string;
+  linkDisputa?: string;
   objeto: string;
   dataSessao: string;
   prazoImpugnacao: string;
@@ -317,6 +393,21 @@ export interface Tender {
   historicoLances: BidHistoryEntry[];
   riscos: TenderRisks;
   itens: TenderItem[];
+  responsavel_id?: string;
+  responsavel_nome?: string;
+  responsavel_cargo?: string;
+}
+
+export interface InvoiceLineItem {
+  id: string;
+  inventoryItemId?: string;
+  sku?: string;
+  ncm?: string;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  valorUnitario: number;
+  valorTotal: number;
 }
 
 export interface FinancialRecord {
@@ -325,6 +416,7 @@ export interface FinancialRecord {
   numeroPregao: string;
   orgao: string;
   fornecedor: string;
+  fornecedorCnpj?: string;
   itensCobertos: string;
   garantiaMeses: number;
   numeroNfCompra: string;
@@ -341,9 +433,18 @@ export interface FinancialRecord {
   impostosValor: number;
   statusRecebimento: string;
   dataRegistro: string;
+  dataEmissao?: string;
   dataEntregaAtesto?: string;
   prazoPagamentoDias?: number;
   categoria?: string;
+  tipoRegistro?: "entrada" | "saida" | "completo";
+  itensEntrada?: InvoiceLineItem[];
+  itensSaida?: InvoiceLineItem[];
+  formaPagamentoCompra?: string;
+  linhaDigitavelOuPix?: string;
+  dataVencimentoCompra?: string;
+  boletoNome?: string;
+  boletoPath?: string;
 }
 
 export interface ArpContractItem {
@@ -414,6 +515,8 @@ export interface AuditLog {
 export interface GlobalParams {
   defaultImposto: number;
   defaultMargem: number;
+  regimeTributario?: string;
+  custoFixoPerc?: number;
 }
 
 export interface ToastState {
@@ -463,6 +566,7 @@ export interface InventoryMovement {
 export interface InventoryItem {
   id: string;
   sku: string;
+  ncm?: string;
   nome: string;
   categoria: string;
   unidade: string;
@@ -470,6 +574,8 @@ export interface InventoryItem {
   quantidadeAtual: number;
   estoqueMinimo: number;
   custoMedioUnitario: number;
+  precoBaseVenda?: number;
+  linkCompra?: string;
   licitacaoId?: string;
   numeroPregao?: string;
   nfCompra?: string;
@@ -481,6 +587,13 @@ export interface InventoryItem {
 
 export type FinanceiroLancamentoTipo = "pagar" | "receber";
 export type FinanceiroLancamentoStatus = "Pendente" | "Liquidado" | "Cancelado";
+
+export interface FinanceDeletionApproval {
+  userId: string;
+  nome: string;
+  email?: string;
+  aprovadoEm: string;
+}
 
 export interface FinanceiroLancamento {
   id: string;
@@ -497,10 +610,71 @@ export interface FinanceiroLancamento {
   status: FinanceiroLancamentoStatus;
   contaBancaria: string;
   formaPagamento: string;
+  linhaDigitavelOuPix?: string;
+  boletoNome?: string;
+  boletoPath?: string;
   conciliadoBancario: boolean;
   dataConciliacao?: string;
   extratoRef?: string;
   observacao?: string;
   atualizadoEm?: string;
+  exclusao_solicitada?: boolean;
+  motivo_exclusao?: string;
+  solicitado_por?: string;
+  solicitado_por_id?: string;
+  solicitado_em?: string;
+  aprovacoes_exclusao?: FinanceDeletionApproval[];
 }
 
+export interface BankAccountPJ {
+  id: string;
+  banco: string;
+  agencia: string;
+  conta: string;
+  chavePix: string;
+  saldoInicial: number;
+  ativo: boolean;
+}
+
+export interface BankStatementItem {
+  id: string;
+  data: string;
+  descricao: string;
+  valor: number;
+  tipo: "credito" | "debito";
+  fitId?: string;
+  matchedLancamentoId?: string;
+  conciliado: boolean;
+}
+
+export interface BankWebhookConfig {
+  banco: string;
+  ambiente: "sandbox" | "producao";
+  clientId: string;
+  webhookUrl: string;
+  eventos: {
+    pixRecebido: boolean;
+    boletoLiquidado: boolean;
+    extratoAutomatico: boolean;
+  };
+  ativo: boolean;
+}
+
+export type WarrantyUnit = "Dias" | "Meses";
+
+export interface SupplierWarranty {
+  id: string;
+  itemDescricao: string;
+  fornecedor: string;
+  numeroNf?: string;
+  orgao?: string;
+  numeroPregao?: string;
+  origemTipo: "compra" | "estoque" | "nfe" | "empenho";
+  origemId?: string;
+  dataInicio: string;
+  prazoValor: number;
+  prazoUnidade: WarrantyUnit;
+  dataFim: string;
+  observacao?: string;
+  criadoEm?: string;
+}

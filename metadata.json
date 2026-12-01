@@ -1,6 +1,6 @@
 {
-  "name": "LicitPro",
-  "description": "Análise inteligente de editais (Lei 14.133/2021), Radar PNCP, cotação rápida, gestão de fornecedores e DRE financeiro para licitações.",
+  "name": "NEXLIC",
+  "description": "Gestão inteligente de licitações (Lei 14.133/2021), Radar PNCP, Cockpit de Disputa ao vivo, estoque, fornecedores e DRE financeiro em tempo real.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

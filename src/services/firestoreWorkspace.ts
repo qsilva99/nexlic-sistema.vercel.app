@@ -229,7 +229,9 @@ function prepareComplianceDocPayload(docItem: ComplianceDoc, ownerUid: string, i
     updatedAt: serverTimestamp(),
   };
 
+  if (docItem.categoria) payload.categoria = truncateStr(docItem.categoria, 80);
   if (docItem.arquivoNome) payload.arquivoNome = truncateStr(docItem.arquivoNome, 255);
+  if (docItem.arquivoPath) payload.arquivoPath = truncateStr(docItem.arquivoPath, 500);
   if (docItem.arquivoDataUrl && !hasLargeDataUrl) {
     payload.arquivoDataUrl = docItem.arquivoDataUrl;
   }
@@ -425,7 +427,7 @@ export async function ensureWorkspaceInitialized(user: User): Promise<WorkspaceC
       await setDoc(userRef, {
         uid: user.uid,
         email: user.email || "",
-        displayName: user.displayName || user.email || "Usuário LicitPro",
+        displayName: user.displayName || user.email || "Usuário NEXLIC",
         workspaceId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -851,6 +853,21 @@ export async function saveWorkspaceCompany(
   }
 }
 
+export async function saveWorkspaceGlobalParams(
+  ctx: WorkspaceContext,
+  globalParams: GlobalParams
+): Promise<void> {
+  const path = `workspaces/${ctx.workspaceId}`;
+  try {
+    await updateDoc(doc(db, "workspaces", ctx.workspaceId), {
+      globalParams: sanitizeForFirestore(globalParams),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function saveWorkspaceBillingGoal(
   ctx: WorkspaceContext,
   monthlyBillingGoal: number
@@ -1003,6 +1020,23 @@ export async function updateComplianceValidityInFirestore(
   try {
     await updateDoc(doc(db, "workspaces", ctx.workspaceId, "complianceDocs", id), {
       validade: truncateStr(validade, 32),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateComplianceCategoryInFirestore(
+  ctx: WorkspaceContext,
+  docId: string,
+  categoria: string
+): Promise<void> {
+  const id = sanitizeId(docId);
+  const path = `workspaces/${ctx.workspaceId}/complianceDocs/${id}`;
+  try {
+    await updateDoc(doc(db, "workspaces", ctx.workspaceId, "complianceDocs", id), {
+      categoria: truncateStr(categoria, 80),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

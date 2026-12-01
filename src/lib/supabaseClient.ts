@@ -275,6 +275,22 @@ create policy "Acesso autenticado financeiro"
   using (true)
   with check (true);
 
+create table if not exists public.garantias_vendas (
+  id text primary key,
+  dados jsonb not null,
+  atualizado_em timestamptz default now()
+);
+
+alter table public.garantias_vendas enable row level security;
+
+drop policy if exists "Garantias autenticadas" on public.garantias_vendas;
+create policy "Garantias autenticadas"
+  on public.garantias_vendas
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
 create policy "Licitacoes autenticadas" on public.licitacoes
   for all to authenticated using (true) with check (true);
 
@@ -289,6 +305,7 @@ create policy "Auditoria autenticada" on public.auditoria_logs
 
 alter publication supabase_realtime add table public.perfis_usuarios;
 alter publication supabase_realtime add table public.financeiro_lancamentos;
+alter publication supabase_realtime add table public.garantias_vendas;
 alter publication supabase_realtime add table public.licitacoes;
 alter publication supabase_realtime add table public.estoque_itens;
 alter publication supabase_realtime add table public.notas_fiscais;

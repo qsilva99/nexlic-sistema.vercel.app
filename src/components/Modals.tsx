@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import {
   PORTAL_LINKS,
-  SAMPLE_EDITAL_TEXT,
   calcularPrecificacaoItem,
   formatCurrency,
   formatDate,
@@ -33,18 +32,40 @@ import type {
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
 
+export interface ManualTenderDraft {
+  numeroPregao: string;
+  orgao: string;
+  portal: string;
+  linkDisputa: string;
+  dataSessao: string;
+  objeto: string;
+  itens: Array<{
+    descricao: string;
+    unidade: string;
+    qtd: number;
+    valorRef: number;
+    custoFornecedor: number;
+    frete: number;
+    impostoPerc: number;
+    margemPerc: number;
+  }>;
+}
+
 interface NewEditalModalProps {
   open: boolean;
   isExternalMode: boolean;
   portal: string;
   editalText: string;
   analyzing: boolean;
+  defaultImposto?: number;
+  defaultMargem?: number;
   onChangePortal: (v: string) => void;
   onChangeText: (v: string) => void;
   onSelectPdf: (base64: string, fileName: string) => void;
   pdfName: string;
   onClose: () => void;
-  onSubmit: () => void;
+  onSubmit: (linkDisputa?: string) => void;
+  onCreateManual?: (draft: ManualTenderDraft) => void;
 }
 
 export function NewEditalModal({
@@ -53,13 +74,38 @@ export function NewEditalModal({
   portal,
   editalText,
   analyzing,
+  defaultImposto = 6,
+  defaultMargem = 18,
   onChangePortal,
   onChangeText,
   onSelectPdf,
   pdfName,
   onClose,
   onSubmit,
+  onCreateManual,
 }: NewEditalModalProps) {
+  const [mode, setMode] = useState<"manual" | "ia">(isExternalMode ? "ia" : "manual");
+  const [numeroPregao, setNumeroPregao] = useState("");
+  const [orgao, setOrgao] = useState("");
+  const [linkDisputa, setLinkDisputa] = useState("");
+  const [dataSessao, setDataSessao] = useState(() => {
+    const dt = new Date(Date.now() + 48 * 3600 * 1000);
+    return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
+  const [objeto, setObjeto] = useState("");
+  const [manualItems, setManualItems] = useState<ManualTenderDraft["itens"]>([
+    {
+      descricao: "",
+      unidade: "UN",
+      qtd: 1,
+      valorRef: 0,
+      custoFornecedor: 0,
+      frete: 0,
+      impostoPerc: defaultImposto,
+      margemPerc: defaultMargem,
+    },
+  ]);
+
   if (!open) return null;
 
   const handleFileChange = (file: File | undefined) => {
@@ -73,99 +119,418 @@ export function NewEditalModal({
     reader.readAsDataURL(file);
   };
 
+  const handleSubmitManual = () => {
+    if (!onCreateManual) return;
+    const validItems = manualItems
+      .map((it) => ({
+        ...it,
+        descricao: it.descricao.trim() || objeto.trim() || "Item do Edital",
+        qtd: Math.max(1, Number(it.qtd) || 1),
+        valorRef: Math.max(0, Number(it.valorRef) || 0),
+        custoFornecedor: Math.max(0, Number(it.custoFornecedor) || 0),
+        frete: Math.max(0, Number(it.frete) || 0),
+        impostoPerc: Math.max(0, Number(it.impostoPerc) || 0),
+        margemPerc: Math.max(0, Number(it.margemPerc) || 0),
+      }));
+
+    onCreateManual({
+      numeroPregao: numeroPregao.trim() || `Pregão/Dispensa ${new Date().toLocaleDateString("pt-BR")}`,
+      orgao: orgao.trim() || "Órgão Público Licitante",
+      portal,
+      linkDisputa: linkDisputa.trim(),
+      dataSessao: dataSessao ? new Date(dataSessao).toISOString() : new Date().toISOString(),
+      objeto: objeto.trim() || validItems[0]?.descricao || "Fornecimento de materiais/serviços",
+      itens: validItems,
+    });
+    setNumeroPregao("");
+    setOrgao("");
+    setLinkDisputa("");
+    setObjeto("");
+    setManualItems([
+      {
+        descricao: "",
+        unidade: "UN",
+        qtd: 1,
+        valorRef: 0,
+        custoFornecedor: 0,
+        frete: 0,
+        impostoPerc: defaultImposto,
+        margemPerc: defaultMargem,
+      },
+    ]);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl space-y-4 my-6">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-[#0077FF]" />
             {isExternalMode
-              ? "Importar de Portal Externo (ComprasNet BA / PDF)"
-              : "Analisar Novo Edital com IA"}
+              ? "Importar de Portal Externo (PDF / Texto)"
+              : "1. Registro & Preparação de Licitação / Pregão"}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-700"
+            className="text-slate-400 hover:text-slate-700 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
+        {/* MODO DE REGISTRO */}
+        {onCreateManual && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setMode("manual")}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                mode === "manual"
+                  ? "bg-[#041128] text-white"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Cadastro Manual (Pregão + Link da Sala + Itens)
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("ia")}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                mode === "ia"
+                  ? "bg-[#0077FF] text-white"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Extrair Automaticamente com IA (PDF ou Texto)
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">
-              Portal de Origem da Disputa
+              Portal de Disputa *
             </label>
             <select
               value={portal}
               onChange={(e) => onChangePortal(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
             >
-              {PORTAL_LINKS.filter((p) => p.name !== "PNCP").map((p) => (
+              {PORTAL_LINKS.map((p) => (
                 <option key={p.name} value={p.name}>
                   {p.name}
                 </option>
               ))}
             </select>
           </div>
-          <div className="flex items-end justify-between gap-2 pb-1">
-            <button
-              type="button"
-              onClick={() => onChangeText(SAMPLE_EDITAL_TEXT)}
-              className="text-xs font-bold text-[#0077FF] hover:underline"
-            >
-              Carregar Edital de Exemplo (UEFS - Limpeza)
-            </button>
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Link Direto da Proposta / Sala de Disputa (URL)
+            </label>
+            <input
+              type="url"
+              value={linkDisputa}
+              onChange={(e) => setLinkDisputa(e.target.value)}
+              placeholder="https://cnetmobile.estaleiro.serpro.gov.br/..."
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+            />
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs">
-          <span className="text-slate-600 flex items-center gap-1.5">
-            <FileText className="w-4 h-4 text-slate-500" />
-            {pdfName ? (
-              <strong className="text-[#0062D6]">PDF anexado: {pdfName}</strong>
-            ) : (
-              "Opcional: anexe o PDF oficial do edital ou cole o texto abaixo"
-            )}
-          </span>
-          <label className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 cursor-pointer hover:bg-slate-100">
-            Selecionar PDF
-            <input
-              type="file"
-              accept=".pdf"
-              className="hidden"
-              onChange={(e) => handleFileChange(e.target.files?.[0])}
+        {mode === "manual" && onCreateManual ? (
+          <div className="space-y-3 text-xs max-h-[60vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Nº Edital / Pregão *</label>
+                <input
+                  type="text"
+                  value={numeroPregao}
+                  onChange={(e) => setNumeroPregao(e.target.value)}
+                  placeholder="Ex: Pregão Eletrônico nº 015/2026"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Órgão Licitante *</label>
+                <input
+                  type="text"
+                  value={orgao}
+                  onChange={(e) => setOrgao(e.target.value)}
+                  placeholder="Ex: Prefeitura Municipal / UASG..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Data / Hora da Sessão</label>
+                <input
+                  type="datetime-local"
+                  value={dataSessao}
+                  onChange={(e) => setDataSessao(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Objeto da Licitação</label>
+              <input
+                type="text"
+                value={objeto}
+                onChange={(e) => setObjeto(e.target.value)}
+                placeholder="Descrição resumida do objeto do edital..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300"
+              />
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between">
+                <strong className="text-slate-800 uppercase tracking-wide text-[11px]">
+                  Itens para Disputa & Precificação ({manualItems.length})
+                </strong>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setManualItems((prev) => [
+                      ...prev,
+                      {
+                        descricao: "",
+                        unidade: "UN",
+                        qtd: 1,
+                        valorRef: 0,
+                        custoFornecedor: 0,
+                        frete: 0,
+                        impostoPerc: defaultImposto,
+                        margemPerc: defaultMargem,
+                      },
+                    ])
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0062D6] border border-blue-200 font-bold hover:bg-blue-100 cursor-pointer"
+                >
+                  + Adicionar Item
+                </button>
+              </div>
+
+              {manualItems.map((it, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-700">Item #{idx + 1}</span>
+                    {manualItems.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualItems((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-rose-600 font-bold hover:underline cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Descrição do item / material *"
+                      value={it.descricao}
+                      onChange={(e) =>
+                        setManualItems((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, descricao: e.target.value } : row
+                          )
+                        )
+                      }
+                      className="sm:col-span-6 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Unid."
+                      value={it.unidade}
+                      onChange={(e) =>
+                        setManualItems((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, unidade: e.target.value } : row
+                          )
+                        )
+                      }
+                      className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-bold"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="Qtd"
+                      value={it.qtd}
+                      onChange={(e) =>
+                        setManualItems((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, qtd: Number(e.target.value) } : row
+                          )
+                        )
+                      }
+                      className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="Ref. Edital R$"
+                      value={it.valorRef || ""}
+                      onChange={(e) =>
+                        setManualItems((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, valorRef: Number(e.target.value) } : row
+                          )
+                        )
+                      }
+                      className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500">
+                        Custo Unit. (R$)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={it.custoFornecedor || ""}
+                        onChange={(e) =>
+                          setManualItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, custoFornecedor: Number(e.target.value) } : row
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500">
+                        Frete Unit. (R$)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={it.frete || ""}
+                        onChange={(e) =>
+                          setManualItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, frete: Number(e.target.value) } : row
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500">
+                        Imposto (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={it.impostoPerc}
+                        onChange={(e) =>
+                          setManualItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, impostoPerc: Number(e.target.value) } : row
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-emerald-700">
+                        Margem Mín. (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={it.margemPerc}
+                        onChange={(e) =>
+                          setManualItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, margemPerc: Number(e.target.value) } : row
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-400 bg-emerald-50/40 font-bold text-emerald-900 tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitManual}
+                className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold cursor-pointer"
+              >
+                Salvar Licitação & Ir para Cotação / Disputa
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs">
+              <span className="text-slate-600 flex items-center gap-1.5">
+                <FileText className="w-4 h-4 text-slate-500" />
+                {pdfName ? (
+                  <strong className="text-[#0062D6]">PDF anexado: {pdfName}</strong>
+                ) : (
+                  "Opcional: anexe o PDF oficial do edital ou cole o texto abaixo"
+                )}
+              </span>
+              <label className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 cursor-pointer hover:bg-slate-100">
+                Selecionar PDF
+                <input
+                  type="file"
+                  accept=".pdf"
+                  className="hidden"
+                  onChange={(e) => handleFileChange(e.target.files?.[0])}
+                />
+              </label>
+            </div>
+
+            <textarea
+              rows={8}
+              value={editalText}
+              onChange={(e) => onChangeText(e.target.value)}
+              placeholder="Cole aqui o texto copiado do Compras.gov.br, Licitações-e, BLL, Portal de Compras Públicas ou Termo de Referência..."
+              className="w-full p-3.5 rounded-xl border border-slate-300 text-xs leading-relaxed"
             />
-          </label>
-        </div>
 
-        <textarea
-          rows={8}
-          value={editalText}
-          onChange={(e) => onChangeText(e.target.value)}
-          placeholder="Cole aqui o texto copiado do ComprasNet BA, BLL, Compras.gov ou do Termo de Referência..."
-          className="w-full p-3.5 rounded-xl border border-slate-300 text-xs leading-relaxed"
-        />
-
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={analyzing}
-            className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-2 disabled:opacity-60"
-          >
-            <Sparkles className="w-4 h-4" />
-            {analyzing ? "Processando com IA..." : "Extrair Itens & Abrir Cotação"}
-          </button>
-        </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => onSubmit(linkDisputa.trim())}
+                disabled={analyzing}
+                className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" />
+                {analyzing ? "Processando com IA..." : "Extrair Itens & Abrir Cotação"}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -263,7 +628,7 @@ export function WhatsappApprovalModal({
     users.find((u) => u.isDefaultApprover || u.role === "admin")?.whatsapp || company.whatsapp
   ).replace(/\D/g, "");
   const message = encodeURIComponent(
-    `Olá! Solicito aprovação de preço no *LicitPro*:\n• Licitação: ${tender.numeroPregao} - ${tender.orgao}\n• Portal: ${tender.portal}\nAcesse o Painel Financeiro para revisar e liberar.`
+    `Olá! Solicito aprovação de preço no *NEXLIC*:\n• Licitação: ${tender.numeroPregao} - ${tender.orgao}\n• Portal: ${tender.portal}\nAcesse o Painel Financeiro para revisar e liberar.`
   );
 
   return (
@@ -346,7 +711,12 @@ export function RejectApprovalModal({ open, onClose, onConfirm }: RejectApproval
   );
 }
 
-export type LegalDocType = "esclarecimento" | "impugnacao" | "recurso" | "declaracoes";
+export type LegalDocType =
+  | "esclarecimento"
+  | "impugnacao"
+  | "recurso"
+  | "contrarrazoes"
+  | "declaracoes";
 
 interface LegalDocModalProps {
   open: boolean;
@@ -381,6 +751,7 @@ export function LegalDocModal({
     { id: "esclarecimento", label: "Pedido de Esclarecimento" },
     { id: "impugnacao", label: "Impugnação ao Edital" },
     { id: "recurso", label: "Recurso Administrativo" },
+    { id: "contrarrazoes", label: "Contrarrazões de Recurso" },
     { id: "declaracoes", label: "Declarações Unificadas & ME/EPP" },
   ];
 
@@ -421,13 +792,12 @@ export function LegalDocModal({
             type="text"
             value={motivo}
             onChange={(e) => onChangeMotivo(e.target.value)}
-            placeholder="Descreva o ponto questionado ou motivo do recurso..."
+            placeholder="Descreva o ponto questionado, argumento ou motivo do recurso/contrarrazões..."
             className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs no-print"
           />
         )}
 
         <div id="printable-area" className="border border-slate-200 rounded-xl bg-white overflow-hidden">
-          {/* Corporate Letterhead Header with Logo for Documents & PDFs */}
           <div className="p-4 sm:p-5 border-b-2 border-[#041128] bg-slate-50/70 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <BrandLogo
@@ -506,6 +876,14 @@ export function ProposalPdfModal({
 }: ProposalPdfModalProps) {
   if (!open || !tender) return null;
 
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+  const repSignature = principalRep?.assinaturaDataUrl;
+
   const totalGlobal = tender.itens.reduce((acc, it) => {
     const c = calcularPrecificacaoItem(
       it,
@@ -518,13 +896,19 @@ export function ProposalPdfModal({
     return acc + c.precoMinimoTotal;
   }, 0);
 
+  const formattedTodayLong = new Date().toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden my-8">
         <div className="p-4 bg-[#041128] text-white flex flex-wrap items-center justify-between gap-3 no-print border-b border-[#122B59]">
           <span className="font-bold text-sm flex items-center gap-2">
-            <Printer className="w-4 h-4 text-[#00D4AA]" /> Proposta Comercial Oficial (Pronta para
-            Assinar no Gov.br)
+            <Printer className="w-4 h-4 text-[#00D4AA]" /> Proposta Comercial & Declarações
+            Unificadas (Lei 14.133/2021)
           </span>
           <div className="flex items-center gap-3">
             <span className="text-xs">Validade (dias):</span>
@@ -549,137 +933,221 @@ export function ProposalPdfModal({
 
         <div
           id="printable-area"
-          className="p-8 sm:p-10 text-slate-900 space-y-6 text-xs leading-relaxed max-h-[80vh] overflow-y-auto"
+          className="p-8 sm:p-10 text-slate-900 space-y-6 text-xs leading-relaxed max-h-[82vh] overflow-y-auto print:max-h-none"
         >
-          <div className="border-b-2 border-[#041128] pb-4 flex flex-wrap sm:flex-nowrap items-start justify-between gap-4">
-            <div className="flex flex-col sm:flex-row items-start gap-4">
-              <BrandLogo
-                logoUrl={company.logoUrl}
-                companyName={company.nomeFantasia || company.razaoSocial}
-                surface="light"
-                className="shrink-0"
-              />
-              <div>
-                <h1 className="text-base sm:text-lg font-extrabold uppercase text-[#041128]">
-                  {company.razaoSocial}
-                </h1>
-                <p className="font-semibold">
-                  CNPJ: {company.cnpj} • IE: {company.ie}
-                </p>
-                <p>{company.endereco}</p>
-                <p>
-                  Tel: {company.telefone} • E-mail: {company.email}
+          {/* BLOCO A: PROPOSTA COMERCIAL OFICIAL */}
+          <div className="space-y-5">
+            <div className="border-b-2 border-[#041128] pb-4 flex flex-wrap sm:flex-nowrap items-start justify-between gap-4">
+              <div className="flex flex-col sm:flex-row items-start gap-4">
+                <BrandLogo
+                  logoUrl={company.logoUrl}
+                  companyName={company.nomeFantasia || company.razaoSocial}
+                  surface="light"
+                  className="shrink-0"
+                />
+                <div>
+                  <h1 className="text-base sm:text-lg font-extrabold uppercase text-[#041128]">
+                    {company.razaoSocial}
+                  </h1>
+                  <p className="font-semibold">
+                    CNPJ: {company.cnpj || "Não informado"} • IE: {company.ie || "Isento"}
+                  </p>
+                  <p>{company.endereco || "Endereço da sede"}</p>
+                  <p>
+                    Tel/WhatsApp: {company.telefone || company.whatsapp || "-"} • E-mail:{" "}
+                    {company.email}
+                  </p>
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <span className="inline-block px-3 py-1 bg-[#041128] text-white font-bold uppercase rounded">
+                  Proposta Comercial Oficial
+                </span>
+                <p className="font-bold mt-2">{tender.numeroPregao}</p>
+                <p>Portal: {tender.portal}</p>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <p>
+                <strong>À(O):</strong> {tender.orgao}
+              </p>
+              <p>
+                <strong>OBJETO:</strong> {tender.objeto}
+              </p>
+            </div>
+
+            <table className="w-full border-collapse border border-slate-400 text-[11px]">
+              <thead>
+                <tr className="bg-slate-100">
+                  <th className="border border-slate-400 p-2 text-center">Item</th>
+                  <th className="border border-slate-400 p-2 text-left">Descrição</th>
+                  <th className="border border-slate-400 p-2 text-left w-36">Marca / Modelo</th>
+                  <th className="border border-slate-400 p-2 text-center">Unid.</th>
+                  <th className="border border-slate-400 p-2 text-center">Qtd</th>
+                  <th className="border border-slate-400 p-2 text-right">V. Unitário</th>
+                  <th className="border border-slate-400 p-2 text-right">V. Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tender.itens.map((item) => {
+                  const calc = calcularPrecificacaoItem(
+                    item,
+                    globalParams.defaultImposto,
+                    globalParams.defaultMargem,
+                    "financeiro",
+                    activePortalFee,
+                    tender.itens.length
+                  );
+                  return (
+                    <tr key={item.id}>
+                      <td className="border border-slate-400 p-2 text-center font-bold">
+                        {item.numero}
+                      </td>
+                      <td className="border border-slate-400 p-2">{item.descricao}</td>
+                      <td className="border border-slate-400 p-1.5">
+                        <input
+                          type="text"
+                          value={item.marcaModelo || ""}
+                          placeholder="Marca/Modelo"
+                          onChange={(e) =>
+                            onUpdateMarcaModelo(tender.id, item.id, e.target.value)
+                          }
+                          className="w-full px-1.5 py-1 border border-slate-300 rounded text-[11px] font-bold print:border-none print:p-0"
+                        />
+                      </td>
+                      <td className="border border-slate-400 p-2 text-center">{item.unidade}</td>
+                      <td className="border border-slate-400 p-2 text-center tabular-nums">
+                        {item.qtd}
+                      </td>
+                      <td className="border border-slate-400 p-2 text-right font-semibold tabular-nums">
+                        {formatCurrency(calc.precoMinimoUnitario)}
+                      </td>
+                      <td className="border border-slate-400 p-2 text-right font-bold tabular-nums">
+                        {formatCurrency(calc.precoMinimoTotal)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            <div className="p-3.5 bg-slate-100 border border-slate-400 font-bold tabular-nums">
+              VALOR GLOBAL DA PROPOSTA: {formatCurrency(totalGlobal)} ({valorPorExtenso(totalGlobal)}).
+            </div>
+
+            <div className="space-y-1 text-[11px]">
+              <p>
+                <strong>1. Validade da Proposta:</strong> {validadeDias} dias corridos contados da
+                data da sessão pública.
+              </p>
+              <p>
+                <strong>2. Prazo de Entrega e Garantia:</strong>{" "}
+                {tender.riscos?.entregaGarantia || "Conforme especificações do Termo de Referência e Edital."}
+              </p>
+              <p>
+                <strong>3. Declaração de Preços:</strong> Nos preços propostos estão inclusos todos os
+                custos diretos e indiretos, materiais, mão de obra, tributos, frete CIF e encargos nos
+                termos da Lei nº 14.133/2021.
+              </p>
+            </div>
+
+            <div className="p-3 border border-slate-300 rounded text-[11px]">
+              <strong>DADOS BANCÁRIOS PARA PAGAMENTO:</strong> Banco: {company.banco || "-"} | Ag:{" "}
+              {company.agencia || "-"} | CC: {company.conta || "-"} | Chave PIX: {company.pix || "-"}
+            </div>
+
+            <div className="pt-6 text-center">
+              <p className="mb-4">{formattedTodayLong}</p>
+              {repSignature && (
+                <img
+                  src={repSignature}
+                  alt="Assinatura digital do representante"
+                  className="h-14 mx-auto mb-1 object-contain"
+                />
+              )}
+              <div className={`w-72 border-t border-slate-800 mx-auto pt-1.5 ${repSignature ? "" : "mt-8"}`}>
+                <p className="font-bold uppercase">{repName}</p>
+                <p className="text-[11px]">
+                  {repCargo} • CPF: {repCpf}
                 </p>
               </div>
             </div>
-            <div className="text-right shrink-0">
-              <span className="inline-block px-3 py-1 bg-[#041128] text-white font-bold uppercase rounded">
-                Proposta Comercial
+          </div>
+
+          {/* BLOCO B: DECLARAÇÕES UNIFICADAS (LEI Nº 14.133/2021) */}
+          <div className="pt-8 mt-8 border-t-2 border-dashed border-slate-300 print:break-before-page print:border-none print:pt-0 print:mt-0 space-y-5">
+            <div className="border-b-2 border-[#041128] pb-3 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold uppercase text-[#041128]">
+                  Declarações Unificadas de Habilitação (Lei nº 14.133/2021)
+                </h2>
+                <p className="text-[11px] text-slate-600">
+                  Processo: <strong>{tender.numeroPregao}</strong> · Órgão: <strong>{tender.orgao}</strong>
+                </p>
+              </div>
+              <span className="px-2.5 py-1 bg-slate-100 border border-slate-300 rounded text-[10px] font-bold uppercase text-slate-700">
+                Anexo Unificado
               </span>
-              <p className="font-bold mt-2">{tender.numeroPregao}</p>
-              <p>Portal: {tender.portal}</p>
             </div>
-          </div>
 
-          <div className="space-y-1">
-            <p>
-              <strong>À(O):</strong> {tender.orgao}
+            <p className="text-xs leading-relaxed text-justify">
+              A empresa <strong>{company.razaoSocial}</strong>, inscrita no CNPJ sob o nº{" "}
+              <strong>{company.cnpj || "______________"}</strong>, sediada em{" "}
+              {company.endereco || "endereço registrado no cadastro"}, por intermédio de seu
+              representante legal infra-assinado, Sr.(a) <strong>{repName}</strong>,{" "}
+              {repCargo}, inscrito(a) no CPF sob o nº <strong>{repCpf}</strong>, para fins de
+              participação no certame <strong>{tender.numeroPregao}</strong> promovido pelo(a){" "}
+              <strong>{tender.orgao}</strong>, <strong>DECLARA</strong>, sob as penas da Lei:
             </p>
-            <p>
-              <strong>OBJETO:</strong> {tender.objeto}
-            </p>
-          </div>
 
-          <table className="w-full border-collapse border border-slate-400 text-[11px]">
-            <thead>
-              <tr className="bg-slate-100">
-                <th className="border border-slate-400 p-2 text-center">Item</th>
-                <th className="border border-slate-400 p-2 text-left">Descrição</th>
-                <th className="border border-slate-400 p-2 text-left w-36">Marca / Modelo</th>
-                <th className="border border-slate-400 p-2 text-center">Unid.</th>
-                <th className="border border-slate-400 p-2 text-center">Qtd</th>
-                <th className="border border-slate-400 p-2 text-right">V. Unitário</th>
-                <th className="border border-slate-400 p-2 text-right">V. Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tender.itens.map((item) => {
-                const calc = calcularPrecificacaoItem(
-                  item,
-                  globalParams.defaultImposto,
-                  globalParams.defaultMargem,
-                  "financeiro",
-                  activePortalFee,
-                  tender.itens.length
-                );
-                return (
-                  <tr key={item.id}>
-                    <td className="border border-slate-400 p-2 text-center font-bold">
-                      {item.numero}
-                    </td>
-                    <td className="border border-slate-400 p-2">{item.descricao}</td>
-                    <td className="border border-slate-400 p-1.5">
-                      <input
-                        type="text"
-                        value={item.marcaModelo || ""}
-                        placeholder="Marca/Modelo"
-                        onChange={(e) =>
-                          onUpdateMarcaModelo(tender.id, item.id, e.target.value)
-                        }
-                        className="w-full px-1.5 py-1 border border-slate-300 rounded text-[11px] font-bold"
-                      />
-                    </td>
-                    <td className="border border-slate-400 p-2 text-center">{item.unidade}</td>
-                    <td className="border border-slate-400 p-2 text-center tabular-nums">
-                      {item.qtd}
-                    </td>
-                    <td className="border border-slate-400 p-2 text-right font-semibold tabular-nums">
-                      {formatCurrency(calc.precoMinimoUnitario)}
-                    </td>
-                    <td className="border border-slate-400 p-2 text-right font-bold tabular-nums">
-                      {formatCurrency(calc.precoMinimoTotal)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+            <ol className="list-decimal pl-5 space-y-2.5 text-[11px] leading-relaxed text-justify text-slate-800">
+              <li>
+                <strong>Declaração de Habilitação (Art. 63, inciso I, da Lei nº 14.133/2021):</strong>{" "}
+                que atende plenamente aos requisitos de habilitação jurídica, fiscal, social,
+                trabalhista e econômico-financeira exigidos no Edital e seus anexos, respondendo pela
+                veracidade das informações prestadas.
+              </li>
+              <li>
+                <strong>Declaração de Menor (Art. 7º, inciso XXXIII, da CF/88 e Art. 68, VI, da Lei nº 14.133/2021):</strong>{" "}
+                que não emprega menor de dezoito anos em trabalho noturno, perigoso ou insalubre e não
+                emprega menor de dezesseis anos, salvo na condição de aprendiz, a partir de quatorze anos.
+              </li>
+              <li>
+                <strong>Declaração de Inexistência de Fatos Impeditivos:</strong> que até a presente
+                data inexistem fatos supervenientes impeditivos para sua habilitação no presente
+                processo licitatório, não estando declarada inidônea ou suspensa de contratar com a
+                Administração Pública (art. 14 e art. 156 da Lei nº 14.133/2021).
+              </li>
+              <li>
+                <strong>Reserva de Cargos e Integralidade de Custos (Art. 63, IV e § 1º):</strong>{" "}
+                que cumpre as exigências de reserva de cargos para pessoa com deficiência e reabilitado
+                da Previdência Social, bem como que a proposta apresentada compreende a integralidade dos
+                custos para atendimento dos direitos trabalhistas vigentes.
+              </li>
+              <li>
+                <strong>Declaração de Porte ME/EPP (LC nº 123/2006 e Art. 4º da Lei nº 14.133/2021):</strong>{" "}
+                que se enquadra como <strong>{company.enquadramento}</strong>, fazendo jus ao tratamento
+                diferenciado e favorecido previsto na Lei Complementar nº 123/2006, sem extrapolação dos
+                limites de receita bruta ou contratos públicos no ano-calendário.
+              </li>
+            </ol>
 
-          <div className="p-3.5 bg-slate-100 border border-slate-400 font-bold tabular-nums">
-            VALOR GLOBAL DA PROPOSTA: {formatCurrency(totalGlobal)} ({valorPorExtenso(totalGlobal)}).
-          </div>
-
-          <div className="space-y-1 text-[11px]">
-            <p>
-              <strong>1. Validade da Proposta:</strong> {validadeDias} dias corridos.
-            </p>
-            <p>
-              <strong>2. Entrega e Garantia:</strong> {tender.riscos?.entregaGarantia}
-            </p>
-            <p>
-              <strong>3. Declaração:</strong> Nos preços propostos estão inclusos todos os custos
-              diretos e indiretos, tributos, frete CIF e encargos nos termos da Lei nº 14.133/2021.
-            </p>
-          </div>
-
-          <div className="p-3 border border-slate-300 rounded text-[11px]">
-            <strong>DADOS BANCÁRIOS:</strong> {company.banco} | Ag: {company.agencia} | CC:{" "}
-            {company.conta} | PIX: {company.pix}
-          </div>
-
-          <div className="pt-8 text-center">
-            <p className="mb-8">
-              {new Date().toLocaleDateString("pt-BR", {
-                day: "2-digit",
-                month: "long",
-                year: "numeric",
-              })}
-            </p>
-            <div className="w-72 border-t border-slate-800 mx-auto pt-1.5">
-              <p className="font-bold uppercase">{company.representante}</p>
-              <p className="text-[11px]">
-                {company.cargoRepresentante} • CPF: {company.cpfRepresentante}
-              </p>
+            <div className="pt-6 text-center">
+              <p className="mb-4">{formattedTodayLong}</p>
+              {repSignature && (
+                <img
+                  src={repSignature}
+                  alt="Assinatura digital do representante"
+                  className="h-14 mx-auto mb-1 object-contain"
+                />
+              )}
+              <div className={`w-72 border-t border-slate-800 mx-auto pt-1.5 ${repSignature ? "" : "mt-8"}`}>
+                <p className="font-bold uppercase">{repName}</p>
+                <p className="text-[11px]">
+                  {company.razaoSocial} · CNPJ: {company.cnpj || "-"}
+                </p>
+              </div>
             </div>
           </div>
         </div>

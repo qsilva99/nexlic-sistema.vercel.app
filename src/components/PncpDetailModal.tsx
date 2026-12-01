@@ -1,0 +1,806 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Building2,
+  CalendarClock,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  FileText,
+  Gavel,
+  Loader2,
+  Package,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import {
+  buildExactPncpUrl,
+  formatCurrency,
+  formatDate,
+  parsePncpControlNumber,
+  sanitizeHttpUrl,
+} from "../data/seed";
+import type { PncpFileDetail, PncpItemDetail, RadarOpportunity } from "../types";
+
+interface PncpDetailModalProps {
+  opportunity: RadarOpportunity | null;
+  onClose: () => void;
+  onImportWithItems: (opp: RadarOpportunity, items: PncpItemDetail[]) => void;
+  getAuthHeaders?: () => Record<string, string>;
+}
+
+type ModalTab = "ficha" | "itens" | "arquivos";
+
+async function fetchJsonWithCorsFallbacks(targetUrl: string): Promise<unknown> {
+  const candidates = [
+    targetUrl,
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+    `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
+  ];
+
+  let lastError: Error | null = null;
+  for (const url of candidates) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const res = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          lastError = new Error(`HTTP ${res.status}`);
+          continue;
+        }
+        const text = await res.text();
+        if (!text || !text.trim()) {
+          return [];
+        }
+        return JSON.parse(text);
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error("Falha de rede");
+    }
+  }
+  throw lastError || new Error("API pública indisponível");
+}
+
+function normalizePncpItemsPayload(raw: unknown): PncpItemDetail[] {
+  const rawRecord = raw as { data?: unknown } | null;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rawRecord?.data)
+      ? rawRecord.data
+      : [];
+
+  return list
+    .filter((entry) => entry && typeof entry === "object")
+    .map((entry, idx) => {
+      const rec = entry as Record<string, unknown>;
+      const qtd = Number(rec?.quantidade ?? 1) || 1;
+      const unit = Number(rec?.valorUnitarioEstimado ?? 0) || 0;
+      const total = Number(rec?.valorTotal ?? unit * qtd) || unit * qtd;
+      return {
+        numeroItem: Number(rec?.numeroItem) || idx + 1,
+        descricao: String(rec?.descricao || `Item ${idx + 1}`),
+        materialOuServicoNome: String(rec?.materialOuServicoNome || ""),
+        quantidade: qtd,
+        unidadeMedida: String(rec?.unidadeMedida || "UN"),
+        valorUnitarioEstimado: unit,
+        valorTotal: total,
+        situacaoCompraItemNome: String(rec?.situacaoCompraItemNome || ""),
+        criterioJulgamentoNome: String(rec?.criterioJulgamentoNome || ""),
+        ncm: String(rec?.ncmNbsCodigo || rec?.ncm || ""),
+      };
+    });
+}
+
+function normalizePncpFilesPayload(
+  raw: unknown,
+  cnpj: string,
+  ano: number,
+  sequencial: number
+): PncpFileDetail[] {
+  const rawRecord = raw as { data?: unknown } | null;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rawRecord?.data)
+      ? rawRecord.data
+      : [];
+
+  return list
+    .filter((entry) => entry && typeof entry === "object")
+    .map((entry, idx) => {
+      const rec = entry as Record<string, unknown>;
+      const seqDoc = Number(rec?.sequencialDocumento) || idx + 1;
+      const fallbackDl = `https://pncp.gov.br/api/pncp/v1/orgaos/${cnpj}/compras/${ano}/${sequencial}/arquivos/${seqDoc}`;
+      return {
+        sequencialDocumento: seqDoc,
+        titulo: String(rec?.titulo || rec?.nomeArquivo || `Documento ${seqDoc}`),
+        tipoDocumentoNome: String(rec?.tipoDocumentoNome || "Anexo PNCP"),
+        dataPublicacaoPncp: rec?.dataPublicacaoPncp ? String(rec.dataPublicacaoPncp) : undefined,
+        downloadUrl: sanitizeHttpUrl(String(rec?.url || rec?.uri || rec?.downloadUrl || "")) || fallbackDl,
+      };
+    });
+}
+
+export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
+  opportunity,
+  onClose,
+  onImportWithItems,
+  getAuthHeaders,
+}) => {
+  const [activeTab, setActiveTab] = useState<ModalTab>("ficha");
+  const [items, setItems] = useState<PncpItemDetail[]>([]);
+  const [files, setFiles] = useState<PncpFileDetail[]>([]);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [itemsError, setItemsError] = useState("");
+  const [filesError, setFilesError] = useState("");
+
+  const getAuthHeadersRef = useRef(getAuthHeaders);
+  getAuthHeadersRef.current = getAuthHeaders;
+
+  const loadPncpLiveDetails = useCallback(async (opp: RadarOpportunity) => {
+    const parsed = parsePncpControlNumber(
+      opp.numeroControlePNCP,
+      opp.cnpjOrgao,
+      opp.anoCompra,
+      opp.sequencialCompra
+    );
+    if (parsed.cnpj.length !== 14) {
+      setItemsError(
+        "Itens indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
+      );
+      setFilesError(
+        "Arquivos indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
+      );
+      return;
+    }
+
+    const headers = getAuthHeadersRef.current ? getAuthHeadersRef.current() : {};
+    setLoadingItems(true);
+    setLoadingFiles(true);
+    setItemsError("");
+    setFilesError("");
+
+    const seqNum = Math.max(1, Number(parsed.sequencial) || 1);
+
+    // 1) Fetch Items (server proxy -> direct PNCP -> allorigins -> corsproxy)
+    const fetchItems = async () => {
+      try {
+        const qs = new URLSearchParams({
+          cnpj: parsed.cnpj,
+          ano: String(parsed.ano),
+          sequencial: String(seqNum),
+        });
+        try {
+          const res = await fetch(`/api/pncp/items?${qs.toString()}`, { headers });
+          if (res.ok) {
+            const payload = (await res.json()) as { items?: unknown };
+            if (Array.isArray(payload?.items)) {
+              setItems(normalizePncpItemsPayload(payload.items));
+              return;
+            }
+          }
+        } catch {
+          // Segue para consulta direta / proxy CORS
+        }
+
+        const directUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${seqNum}/itens?pagina=1&tamanhoPagina=200`;
+        const raw = await fetchJsonWithCorsFallbacks(directUrl);
+        setItems(normalizePncpItemsPayload(raw));
+      } catch {
+        setItemsError(
+          "Itens indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
+        );
+        setItems([]);
+      } finally {
+        setLoadingItems(false);
+      }
+    };
+
+    // 2) Fetch Files (server proxy -> direct PNCP -> allorigins -> corsproxy)
+    const fetchFiles = async () => {
+      try {
+        const qs = new URLSearchParams({
+          cnpj: parsed.cnpj,
+          ano: String(parsed.ano),
+          sequencial: String(seqNum),
+        });
+        try {
+          const res = await fetch(`/api/pncp/files?${qs.toString()}`, { headers });
+          if (res.ok) {
+            const payload = (await res.json()) as { files?: unknown };
+            if (Array.isArray(payload?.files)) {
+              setFiles(normalizePncpFilesPayload(payload.files, parsed.cnpj, parsed.ano, seqNum));
+              return;
+            }
+          }
+        } catch {
+          // Segue para consulta direta / proxy CORS
+        }
+
+        const directUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${seqNum}/arquivos`;
+        const raw = await fetchJsonWithCorsFallbacks(directUrl);
+        setFiles(normalizePncpFilesPayload(raw, parsed.cnpj, parsed.ano, seqNum));
+      } catch {
+        setFilesError(
+          "Arquivos indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
+        );
+        setFiles([]);
+      } finally {
+        setLoadingFiles(false);
+      }
+    };
+
+    await Promise.all([fetchItems(), fetchFiles()]);
+  }, []);
+
+  const opportunityId = opportunity?.id || "";
+  const latestOppRef = useRef(opportunity);
+  latestOppRef.current = opportunity;
+
+  useEffect(() => {
+    if (!opportunityId || !latestOppRef.current) return;
+    setActiveTab("ficha");
+    setItems([]);
+    setFiles([]);
+    void loadPncpLiveDetails(latestOppRef.current);
+  }, [opportunityId, loadPncpLiveDetails]);
+
+  if (!opportunity) return null;
+
+  const exactPncpUrl =
+    sanitizeHttpUrl(opportunity.linkPncp) ||
+    buildExactPncpUrl(
+      opportunity.numeroControlePNCP,
+      opportunity.cnpjOrgao,
+      opportunity.anoCompra,
+      opportunity.sequencialCompra
+    );
+  const safeOriginUrl = sanitizeHttpUrl(opportunity.linkSistemaOrigem);
+  const safeItems = Array.isArray(items) ? items : [];
+  const safeFiles = Array.isArray(files) ? files : [];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white w-full max-w-5xl max-h-[92vh] rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+      >
+        {/* Header */}
+        <div className="bg-[#041128] text-white px-5 py-4 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-sky-300 font-semibold">
+              <span className="font-mono bg-white/10 px-2 py-0.5 rounded">
+                PNCP: {opportunity.numeroControlePNCP}
+              </span>
+              <span>·</span>
+              <span>{opportunity.portal}</span>
+              {opportunity.situacaoCompra && (
+                <>
+                  <span>·</span>
+                  <span className="text-emerald-300">{opportunity.situacaoCompra}</span>
+                </>
+              )}
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-white mt-1 leading-snug">
+              {opportunity.orgao}
+            </h2>
+            <p className="text-xs text-slate-300 mt-0.5">
+              {opportunity.municipio}/{opportunity.uf} · {opportunity.modalidade}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+            aria-label="Fechar ficha PNCP"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Barra de ações externas + abas */}
+        <div className="bg-slate-50 border-b border-slate-200 px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setActiveTab("ficha");
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === "ficha"
+                  ? "bg-[#041128] text-white"
+                  : "text-slate-600 hover:bg-slate-200/60"
+              }`}
+            >
+              Ficha Completa PNCP
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setActiveTab("itens");
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === "itens"
+                  ? "bg-[#041128] text-white"
+                  : "text-slate-600 hover:bg-slate-200/60"
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              Itens ({loadingItems ? "..." : safeItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setActiveTab("arquivos");
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === "arquivos"
+                  ? "bg-[#041128] text-white"
+                  : "text-slate-600 hover:bg-slate-200/60"
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Arquivos ({loadingFiles ? "..." : safeFiles.length})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={exactPncpUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-bold text-[#041128] hover:bg-slate-100 inline-flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-[#005FCC]" />
+              Abrir Página Oficial do Edital ↗
+            </a>
+            {safeOriginUrl && safeOriginUrl !== exactPncpUrl && (
+              <a
+                href={safeOriginUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-xs font-bold text-[#005FCC] hover:bg-sky-100 inline-flex items-center gap-1.5"
+              >
+                <Gavel className="w-3.5 h-3.5" />
+                Ir para Proposta / Disputa ↗
+              </a>
+            )}
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {activeTab === "ficha" && (
+            <>
+              {/* Identificação do Órgão */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mb-3">
+                  <Building2 className="w-4 h-4 text-[#005FCC]" />
+                  Identificação do Órgão
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                  <div>
+                    <span className="text-slate-400 block">Órgão / Entidade</span>
+                    <span className="font-bold text-[#041128] block mt-0.5">
+                      {opportunity.orgao || "Órgão Público"}
+                    </span>
+                    <span className="font-mono text-slate-500">
+                      CNPJ: {opportunity.cnpjOrgao || "Não informado"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Unidade Compradora</span>
+                    <span className="font-semibold text-slate-800 block mt-0.5">
+                      {opportunity.unidadeNome || "Não especificada"}
+                    </span>
+                    {opportunity.unidadeCodigo && (
+                      <span className="font-mono text-slate-500">
+                        Código UASG/Unidade: {opportunity.unidadeCodigo}
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Localidade</span>
+                    <span className="font-semibold text-slate-800 block mt-0.5">
+                      {opportunity.municipio || "-"} / {opportunity.uf || "-"}
+                    </span>
+                    <span className="text-slate-500">
+                      Categoria: {opportunity.categoria || "Geral"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Dados da Contratação */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mb-3">
+                  <ShieldCheck className="w-4 h-4 text-[#005FCC]" />
+                  Dados da Contratação
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <span className="text-slate-400 block">Modalidade</span>
+                    <span className="font-bold text-slate-800">
+                      {opportunity.modalidade || "Não informado"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Amparo Legal</span>
+                    <span className="font-semibold text-slate-800">
+                      {opportunity.amparoLegal || "Lei nº 14.133/2021"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Tipo / Instrumento</span>
+                    <span className="font-semibold text-slate-800">
+                      {opportunity.tipoInstrumento || "Edital / Aviso"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Modo de Disputa</span>
+                    <span className="font-semibold text-slate-800">
+                      {opportunity.modoDisputa || "Não informado"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Registro de Preço (SRP)</span>
+                    <span className="font-bold text-slate-800">
+                      {opportunity.srp ? "Sim (Ata de Registro de Preços)" : "Não"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Fonte Orçamentária</span>
+                    <span className="font-semibold text-slate-800">
+                      {opportunity.fonteOrcamentaria || "Recursos Ordinários / Órgão"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Situação no PNCP</span>
+                    <span className="font-bold text-emerald-700">
+                      {opportunity.situacaoCompra || "Divulgada no PNCP"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Fonte / Sistema de Origem</span>
+                    <span className="font-semibold text-slate-800">
+                      {opportunity.sistemaOrigemNome || opportunity.portal}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Prazos e Valores */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mb-3">
+                  <CalendarClock className="w-4 h-4 text-[#005FCC]" />
+                  Prazos e Valores (Horário de Brasília)
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-4 text-xs tabular-nums">
+                  <div>
+                    <span className="text-slate-400 block">Divulgação PNCP</span>
+                    <span className="font-semibold text-slate-800">
+                      {formatDate(opportunity.dataPublicacaoPncp)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Início Propostas</span>
+                    <span className="font-semibold text-slate-800">
+                      {formatDate(opportunity.dataAberturaProposta)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Fim Recebimento Propostas</span>
+                    <span className="font-bold text-rose-700">
+                      {formatDate(opportunity.dataEncerramento)}
+                    </span>
+                  </div>
+                  <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                    <span className="text-slate-500 block">Valor Total Estimado</span>
+                    <span className="text-sm font-extrabold text-[#041128]">
+                      {(Number(opportunity.valorEstimado) || 0) > 0
+                        ? formatCurrency(Number(opportunity.valorEstimado))
+                        : "Sigiloso / Não inf."}
+                    </span>
+                  </div>
+                  <div className="bg-emerald-50/70 p-2.5 rounded-lg border border-emerald-200">
+                    <span className="text-emerald-700 block">Valor Total Homologado</span>
+                    <span className="text-sm font-extrabold text-emerald-800">
+                      {opportunity.valorHomologado && opportunity.valorHomologado > 0
+                        ? formatCurrency(opportunity.valorHomologado)
+                        : "Aguardando homologação"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Objeto e Informação Complementar */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Objeto da Contratação
+                  </h4>
+                  <p className="text-sm text-slate-800 leading-relaxed">
+                    {opportunity.objeto || "Sem descrição de objeto."}
+                  </p>
+                </div>
+                {opportunity.informacaoComplementar && (
+                  <div className="pt-3 border-t border-slate-100">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
+                      Informação Complementar
+                    </h4>
+                    <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                      {opportunity.informacaoComplementar}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {activeTab === "itens" && (
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-bold text-[#041128]">
+                  Itens Registrados no PNCP ({safeItems.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void loadPncpLiveDetails(opportunity);
+                  }}
+                  disabled={loadingItems}
+                  className="text-xs font-semibold text-[#005FCC] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingItems ? "animate-spin" : ""}`} />
+                  Recarregar do PNCP
+                </button>
+              </div>
+
+              {loadingItems ? (
+                <div className="p-10 flex flex-col items-center justify-center text-slate-500 text-xs gap-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#005FCC]" />
+                  Consultando itens oficiais na API do PNCP...
+                </div>
+              ) : itemsError ? (
+                <div className="p-6 text-center space-y-3">
+                  <p className="text-xs font-semibold text-amber-800">{itemsError}</p>
+                  <a
+                    href={exactPncpUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#041128] text-white text-xs font-bold hover:bg-[#0A2048]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#00D4AA]" />
+                    Abrir Página Oficial do Edital ↗
+                  </a>
+                </div>
+              ) : safeItems.length === 0 ? (
+                <div className="p-8 text-center space-y-3 text-xs text-slate-500">
+                  <p>
+                    Nenhum item detalhado retornado pela API pública do PNCP para esta contratação.
+                  </p>
+                  <a
+                    href={exactPncpUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-bold hover:bg-slate-50"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Abrir Página Oficial do Edital ↗
+                  </a>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2.5">Nº</th>
+                        <th className="px-3 py-2.5">Descrição Detalhada</th>
+                        <th className="px-3 py-2.5 text-right">Qtd</th>
+                        <th className="px-3 py-2.5">Unid.</th>
+                        <th className="px-3 py-2.5 text-right">V. Unit. Est.</th>
+                        <th className="px-3 py-2.5 text-right">V. Total Est.</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {safeItems.map((it, idx) => (
+                        <tr key={`${it?.numeroItem ?? idx}-${idx}`} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-2.5 font-bold text-[#041128] tabular-nums">
+                            {String(it?.numeroItem ?? idx + 1).padStart(2, "0")}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-800 max-w-md">
+                            <p className="font-medium leading-snug">
+                              {it?.descricao || `Item ${idx + 1}`}
+                            </p>
+                            {(it?.materialOuServicoNome || it?.criterioJulgamentoNome) && (
+                              <span className="text-[11px] text-slate-400">
+                                {[it?.materialOuServicoNome, it?.criterioJulgamentoNome]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
+                            {Number(it?.quantidade) || 0}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            {it?.unidadeMedida || "UN"}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">
+                            {formatCurrency(Number(it?.valorUnitarioEstimado) || 0)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-bold text-[#041128] tabular-nums">
+                            {formatCurrency(Number(it?.valorTotal) || 0)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "arquivos" && (
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-bold text-[#041128]">
+                  Documentos & Anexos Oficiais (Edital, TR, ETP)
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void loadPncpLiveDetails(opportunity);
+                  }}
+                  disabled={loadingFiles}
+                  className="text-xs font-semibold text-[#005FCC] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingFiles ? "animate-spin" : ""}`} />
+                  Atualizar Anexos
+                </button>
+              </div>
+
+              {loadingFiles ? (
+                <div className="p-10 flex flex-col items-center justify-center text-slate-500 text-xs gap-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#005FCC]" />
+                  Consultando documentos no servidor do PNCP...
+                </div>
+              ) : filesError ? (
+                <div className="p-6 text-center space-y-3">
+                  <p className="text-xs font-semibold text-amber-800">{filesError}</p>
+                  <a
+                    href={exactPncpUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#041128] text-white text-xs font-bold hover:bg-[#0A2048]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#00D4AA]" />
+                    Abrir Página Oficial do Edital ↗
+                  </a>
+                </div>
+              ) : safeFiles.length === 0 ? (
+                <div className="p-8 text-center space-y-3 text-xs text-slate-500">
+                  <p>Nenhum arquivo anexo listado na API pública para esta contratação.</p>
+                  <a
+                    href={exactPncpUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-bold hover:bg-slate-50"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Abrir Página Oficial do Edital ↗
+                  </a>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {safeFiles.map((f, idx) => {
+                    const safeDl = sanitizeHttpUrl(f?.downloadUrl);
+                    return (
+                      <div
+                        key={`${f?.sequencialDocumento ?? idx}-${idx}`}
+                        className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#041128] truncate">
+                            {f?.titulo || `Documento ${idx + 1}`}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {f?.tipoDocumentoNome || "Anexo PNCP"}
+                            {f?.dataPublicacaoPncp
+                              ? ` · Publicado em ${formatDate(f.dataPublicacaoPncp)}`
+                              : ""}
+                          </p>
+                        </div>
+                        {safeDl ? (
+                          <a
+                            href={safeDl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3 py-1.5 rounded-lg bg-[#005FCC] hover:bg-[#004ca3] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download Direto
+                          </a>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Link indisponível</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Sticky Footer CTA */}
+        <div className="bg-slate-50 border-t border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-600">
+            {loadingItems ? (
+              <span className="inline-flex items-center gap-1.5 text-slate-500">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Carregando itens do edital...
+              </span>
+            ) : (
+              <span>
+                <strong className="text-[#041128]">{safeItems.length}</strong>{" "}
+                {safeItems.length === 1 ? "item carregado" : "itens carregados"} do PNCP prontos para
+                precificação.
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onClose();
+              }}
+              className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              Fechar
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onImportWithItems(opportunity, safeItems);
+              }}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm inline-flex items-center gap-2 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              Importar Edital + Todos os Itens para Minhas Licitações
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

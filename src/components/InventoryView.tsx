@@ -17,10 +17,11 @@ import {
 import {
   CATALOG_CATEGORIES,
   CATALOG_UNITS,
+  computeWarrantyEndDate,
   formatCurrency,
   formatDate,
 } from "../data/seed";
-import type { InventoryItem, Tender } from "../types";
+import type { InventoryItem, SupplierWarranty, Tender, WarrantyUnit } from "../types";
 
 export interface StockEntryPayload {
   itemId: string;
@@ -60,6 +61,7 @@ interface InventoryViewProps {
   onStockExit: (payload: StockExitPayload) => void;
   onReserveStock: (payload: StockReservePayload) => void;
   onReleaseReservation: (itemId: string, reservationId: string) => void;
+  onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
 }
 
 function getReservedTotal(item: InventoryItem): number {
@@ -102,6 +104,7 @@ export function InventoryView({
   onStockExit,
   onReserveStock,
   onReleaseReservation,
+  onRegisterWarranty,
 }: InventoryViewProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("TODOS");
@@ -110,6 +113,7 @@ export function InventoryView({
   // Create / Edit Form state
   const [showItemForm, setShowItemForm] = useState(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<InventoryItem | null>(null);
   const [formState, setFormState] = useState({
     sku: "",
     nome: "",
@@ -150,6 +154,11 @@ export function InventoryView({
     licitacaoId: string;
     consumirReserva: boolean;
     observacao: string;
+    possuiGarantia: boolean;
+    garantiaFornecedor: string;
+    garantiaPrazoValor: string;
+    garantiaPrazoUnidade: WarrantyUnit;
+    garantiaDataInicio: string;
   }>({
     item: null,
     motivo: "Atendimento de Empenho / Entrega ao Órgão",
@@ -157,6 +166,11 @@ export function InventoryView({
     licitacaoId: "",
     consumirReserva: true,
     observacao: "",
+    possuiGarantia: false,
+    garantiaFornecedor: "",
+    garantiaPrazoValor: "12",
+    garantiaPrazoUnidade: "Meses",
+    garantiaDataInicio: new Date().toISOString().slice(0, 10),
   });
 
   const [reserveModal, setReserveModal] = useState<{
@@ -802,6 +816,11 @@ export function InventoryView({
                           licitacaoId: item.reservas[0]?.licitacaoId || "",
                           consumirReserva: true,
                           observacao: "",
+                          possuiGarantia: false,
+                          garantiaFornecedor: item.fornecedorNome || "",
+                          garantiaPrazoValor: "12",
+                          garantiaPrazoUnidade: "Meses",
+                          garantiaDataInicio: new Date().toISOString().slice(0, 10),
                         })
                       }
                       className="px-2 py-2 rounded-lg bg-rose-600 text-white text-[11px] font-bold text-center"
@@ -841,8 +860,12 @@ export function InventoryView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteItem(item.id)}
-                      className="inline-flex items-center gap-1 text-rose-600 font-semibold"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setPendingDeleteItem(item);
+                      }}
+                      className="inline-flex items-center gap-1 text-rose-600 font-semibold cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Excluir
                     </button>
@@ -996,6 +1019,11 @@ export function InventoryView({
                                   licitacaoId: item.reservas[0]?.licitacaoId || "",
                                   consumirReserva: true,
                                   observacao: "",
+                                  possuiGarantia: false,
+                                  garantiaFornecedor: item.fornecedorNome || "",
+                                  garantiaPrazoValor: "12",
+                                  garantiaPrazoUnidade: "Meses",
+                                  garantiaDataInicio: new Date().toISOString().slice(0, 10),
                                 })
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
@@ -1034,7 +1062,11 @@ export function InventoryView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onDeleteItem(item.id)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setPendingDeleteItem(item);
+                              }}
                               title="Excluir item"
                               className="p-1.5 rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             >
@@ -1220,6 +1252,28 @@ export function InventoryView({
                 consumirReserva: exitModal.consumirReserva,
                 observacao: exitModal.observacao.trim() || undefined,
               });
+              if (exitModal.possuiGarantia && onRegisterWarranty) {
+                const linkedTender = tenders.find((t) => t.id === exitModal.licitacaoId);
+                const prazoNum = Math.max(1, Number(exitModal.garantiaPrazoValor) || 12);
+                const start = exitModal.garantiaDataInicio || new Date().toISOString().slice(0, 10);
+                onRegisterWarranty({
+                  itemDescricao: `${qtd}x ${exitModal.item.nome}`,
+                  fornecedor:
+                    exitModal.garantiaFornecedor.trim() ||
+                    exitModal.item.fornecedorNome ||
+                    "Fornecedor do Estoque",
+                  numeroNf: exitModal.item.nfCompra,
+                  orgao: linkedTender?.orgao || "Saída de Estoque",
+                  numeroPregao: linkedTender?.numeroPregao,
+                  origemTipo: "estoque",
+                  origemId: exitModal.item.id,
+                  dataInicio: start,
+                  prazoValor: prazoNum,
+                  prazoUnidade: exitModal.garantiaPrazoUnidade,
+                  dataFim: computeWarrantyEndDate(start, prazoNum, exitModal.garantiaPrazoUnidade),
+                  observacao: exitModal.observacao.trim() || undefined,
+                });
+              }
               setExitModal((prev) => ({ ...prev, item: null }));
             }}
             className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4"
@@ -1318,6 +1372,55 @@ export function InventoryView({
                   onChange={(e) => setExitModal({ ...exitModal, observacao: e.target.value })}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
                 />
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={exitModal.possuiGarantia}
+                    onChange={(e) =>
+                      setExitModal({ ...exitModal, possuiGarantia: e.target.checked })
+                    }
+                    className="accent-[#0077FF]"
+                  />
+                  <span>Possui garantia do fornecedor nesta saída?</span>
+                </label>
+                {exitModal.possuiGarantia && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <input
+                      type="text"
+                      placeholder="Fornecedor"
+                      value={exitModal.garantiaFornecedor}
+                      onChange={(e) =>
+                        setExitModal({ ...exitModal, garantiaFornecedor: e.target.value })
+                      }
+                      className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      value={exitModal.garantiaPrazoValor}
+                      onChange={(e) =>
+                        setExitModal({ ...exitModal, garantiaPrazoValor: e.target.value })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                    <select
+                      value={exitModal.garantiaPrazoUnidade}
+                      onChange={(e) =>
+                        setExitModal({
+                          ...exitModal,
+                          garantiaPrazoUnidade: e.target.value as WarrantyUnit,
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      <option value="Meses">Meses</option>
+                      <option value="Dias">Dias</option>
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1534,6 +1637,66 @@ export function InventoryView({
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CONFIRMAÇÃO DE EXCLUSÃO DE ITEM DE ESTOQUE */}
+      {pendingDeleteItem && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingDeleteItem(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="bg-rose-950 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-300" />
+                <h3 className="text-sm font-bold">Confirmar Exclusão no Estoque</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteItem(null)}
+                className="p-1 rounded-lg text-rose-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-700 font-semibold leading-relaxed">
+                Tem certeza que deseja excluir este registro?
+              </p>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <strong className="text-slate-900 block">{pendingDeleteItem.nome}</strong>
+                <span className="text-slate-500">
+                  SKU: {pendingDeleteItem.sku || "S/N"} · Saldo atual: {pendingDeleteItem.quantidadeAtual}{" "}
+                  {pendingDeleteItem.unidade}
+                </span>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteItem(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteItem(pendingDeleteItem.id);
+                    setPendingDeleteItem(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Excluir Definitivamente
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -180,7 +180,7 @@ const DEFAULT_TEAM_DIRECTORY: StoredUser[] = [
   {
     id: "u-admin",
     nome: "Administrador Geral",
-    email: "admin@licitpro.com.br",
+    email: "admin@nexlic.com.br",
     whatsapp: "5575999998888",
     cargo: "Diretor / Administrador",
     role: "admin",
@@ -530,21 +530,80 @@ function classifyCategory(
   return "Material de Escritório";
 }
 
+function sanitizeHttpUrl(raw?: string): string | null {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parsePncpControlParts(
+  numeroControle?: string,
+  fallbackCnpj?: unknown,
+  fallbackAno?: unknown,
+  fallbackSeq?: unknown
+): { cnpj: string; ano: number; seq: number } {
+  const raw = String(numeroControle || "").trim();
+  const match = raw.match(/^(\d{14})-\d+-0*(\d+)\/(\d{4})$/);
+  if (match) {
+    return {
+      cnpj: match[1],
+      seq: Math.max(1, Number(match[2]) || 1),
+      ano: Number(match[3]) || new Date().getFullYear(),
+    };
+  }
+  const cleanCnpj = String(fallbackCnpj || "").replace(/\D/g, "");
+  const ano = Number(fallbackAno) || new Date().getFullYear();
+  const seq = Math.max(1, Number(fallbackSeq) || 1);
+  return { cnpj: cleanCnpj, ano, seq };
+}
+
 function detectPortalFromPNCP(item: Record<string, unknown>): string {
-  const src = `${item.sistemaOrigemNome || ""} ${item.usuarioNome || ""} ${
-    item.linkSistemaOrigem || ""
-  }`.toLowerCase();
-  if (src.includes("bll")) return "BLL Compras";
-  if (src.includes("portaldecompraspublicas") || src.includes("portal de compras")) {
+  const unidadeOrgao = (item.unidadeOrgao as Record<string, unknown>) || {};
+  const ufUpper = String(unidadeOrgao.ufSigla || item.uf || "")
+    .toUpperCase()
+    .trim();
+  const combined = `${item.sistemaOrigemNome || ""} ${item.usuarioNome || ""} ${
+    item.objetoCompra || ""
+  } ${item.informacaoComplementar || ""} ${item.linkSistemaOrigem || ""}`
+    .toUpperCase()
+    .trim();
+
+  if (combined.includes("LICITANET")) return "Licitanet";
+  if (combined.includes("BLL") || combined.includes("BOLSA DE LICITA")) return "BLL Compras";
+  if (combined.includes("BNC") || combined.includes("BOLSA NACIONAL")) return "BNC";
+  if (
+    combined.includes("PORTAL DE COMPRAS PUBLICAS") ||
+    combined.includes("PORTAL DE COMPRAS PÚBLICAS") ||
+    combined.includes("PORTALDECOMPRASPUBLICAS")
+  ) {
     return "Portal de Compras Públicas";
   }
-  if (src.includes("licitanet")) return "Licitanet";
-  if (src.includes("licitacoes-e") || src.includes("banco do brasil")) {
+  if (
+    combined.includes("LICITACOES-E") ||
+    combined.includes("LICITAÇÕES-E") ||
+    combined.includes("BANCO DO BRASIL")
+  ) {
     return "Licitações-e (BB)";
   }
-  if (src.includes("bnc")) return "BNC";
-  if (src.includes("comprasnet.ba")) return "ComprasNet BA";
-  return "Compras.gov.br";
+  if (
+    combined.includes("COMPRASNET BA") ||
+    combined.includes("COMPRASNET.BA") ||
+    (ufUpper === "BA" && combined.includes("COMPRASNET"))
+  ) {
+    return "ComprasNet BA";
+  }
+  if (combined.includes("COMPRAS.GOV") || combined.includes("COMPRASNET")) {
+    return "Compras.gov.br";
+  }
+  return "PNCP";
 }
 
 async function startServer() {
@@ -1001,10 +1060,15 @@ ${String(adText)}`,
   });
 
   // Server-side proxy for PNCP Public API
-  app.get("/api/pncp/opportunities", requireAuth, async (req: AuthenticatedRequest, res) => {
-    const maxVal = Number(req.query.maxValue) || 6000;
-    const ufFilter = String(req.query.uf || "TODOS");
-    const modalidade = String(req.query.modalidade || "8");
+  app.get("/api/pncp/opportunities", requireAuth, async (_req: AuthenticatedRequest, res) => {
+    const req = _req;
+    const rawMin = String(req.query.minValue ?? "").trim();
+    const rawMax = String(req.query.maxValue ?? "").trim();
+    const minVal = rawMin !== "" && Number.isFinite(Number(rawMin)) && Number(rawMin) > 0 ? Number(rawMin) : null;
+    const maxVal = rawMax !== "" && Number.isFinite(Number(rawMax)) && Number(rawMax) > 0 ? Number(rawMax) : null;
+    const ufRaw = String(req.query.uf || "TODOS").trim().toUpperCase();
+    const ufFilter = ufRaw === "TODOS" || /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "TODOS";
+    const modRaw = String(req.query.modalidade || "8").trim().toUpperCase();
     const portalFilter = String(req.query.portal || "TODOS");
     const nicheFilter = String(req.query.niche || "TODOS");
     const keyword = String(req.query.keyword || "").trim().toLowerCase();
@@ -1014,35 +1078,59 @@ ${String(adText)}`,
       const sevenDaysAgo = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
       const fmtDate = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
       const ufParam = ufFilter && ufFilter !== "TODOS" ? `&uf=${encodeURIComponent(ufFilter)}` : "";
-      const modParam =
-        modalidade !== "TODOS"
-          ? `&codigoModalidadeContratacao=${encodeURIComponent(modalidade)}`
-          : "&codigoModalidadeContratacao=8";
+      const modCodes = modRaw === "TODOS" ? ["8", "6"] : [/^\d+$/.test(modRaw) ? modRaw : "8"];
 
-      const apiUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
-        sevenDaysAgo
-      )}&dataFinal=${fmtDate(today)}${modParam}${ufParam}&pagina=1&tamanhoPagina=50`;
+      const fetchModalidade = async (code: string) => {
+        const apiUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
+          sevenDaysAgo
+        )}&dataFinal=${fmtDate(today)}&codigoModalidadeContratacao=${encodeURIComponent(
+          code
+        )}${ufParam}&pagina=1&tamanhoPagina=50`;
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8500);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 9000);
+        try {
+          const upstream = await fetch(apiUrl, {
+            headers: { Accept: "application/json" },
+            signal: controller.signal,
+          });
+          if (!upstream.ok) {
+            throw new Error(`PNCP retornou status ${upstream.status}`);
+          }
+          const payload = (await upstream.json()) as { data?: Array<Record<string, unknown>> };
+          return Array.isArray(payload.data) ? payload.data : [];
+        } finally {
+          clearTimeout(timeout);
+        }
+      };
 
-      const upstream = await fetch(apiUrl, {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      if (!upstream.ok) {
-        throw new Error(`PNCP retornou status ${upstream.status}`);
+      const settled = await Promise.allSettled(modCodes.map((code) => fetchModalidade(code)));
+      const combinedRows: Array<Record<string, unknown>> = [];
+      const seenKeys = new Set<string>();
+      for (const result of settled) {
+        if (result.status === "fulfilled") {
+          for (const row of result.value) {
+            const key = String(
+              row.numeroControlePNCP || `${row.anoCompra}-${row.sequencialCompra}-${row.objetoCompra}`
+            );
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              combinedRows.push(row);
+            }
+          }
+        }
       }
 
-      const payload = (await upstream.json()) as { data?: Array<Record<string, unknown>> };
-      const rows = Array.isArray(payload.data) ? payload.data : [];
+      if (settled.every((r) => r.status === "rejected")) {
+        throw new Error("PNCP indisponível no momento");
+      }
 
-      const mapped = rows
+      const mapped = combinedRows
         .filter((c) => {
           const val = Number(c.valorTotalEstimado) || 0;
-          return val > 0 && val <= maxVal;
+          if (minVal !== null && val < minVal) return false;
+          if (maxVal !== null && val > maxVal) return false;
+          return true;
         })
         .map((c, idx) => {
           const orgaoEntidade = (c.orgaoEntidade as Record<string, unknown>) || {};
@@ -1050,37 +1138,76 @@ ${String(adText)}`,
           const obj = String(c.objetoCompra || "Aquisição de materiais.");
           const cat = classifyCategory(obj);
           const portalDetected = detectPortalFromPNCP(c);
-          const cnpj = String(orgaoEntidade.cnpj || "");
-          const ano = Number(c.anoCompra) || 2026;
-          const seq = Number(c.sequencialCompra) || idx + 1;
+          const numeroControle = String(c.numeroControlePNCP || "");
+          const parsedParts = parsePncpControlParts(
+            numeroControle,
+            orgaoEntidade.cnpj,
+            c.anoCompra,
+            Number(c.sequencialCompra) || idx + 1
+          );
+          const exactPncpUrl =
+            parsedParts.cnpj.length === 14
+              ? `https://pncp.gov.br/app/editais/${parsedParts.cnpj}/${parsedParts.ano}/${parsedParts.seq}`
+              : "https://pncp.gov.br/app/editais";
+          const linkSistemaOrigem = sanitizeHttpUrl(String(c.linkSistemaOrigem || "")) || undefined;
+          const amparoObj =
+            typeof c.amparoLegal === "object" && c.amparoLegal !== null
+              ? (c.amparoLegal as Record<string, unknown>)
+              : null;
+          const fontesList = Array.isArray(c.fontesOrcamentarias)
+            ? (c.fontesOrcamentarias as Array<Record<string, unknown>>)
+            : [];
 
           return {
-            id: String(c.numeroControlePNCP || `pncp-${idx}`),
-            numeroControlePNCP: String(c.numeroControlePNCP || `${cnpj}-1-${seq}/${ano}`),
-            cnpjOrgao: cnpj,
-            anoCompra: ano,
-            sequencialCompra: seq,
+            id: numeroControle || `pncp-${idx}`,
+            numeroControlePNCP:
+              numeroControle || `${parsedParts.cnpj}-1-${parsedParts.seq}/${parsedParts.ano}`,
+            cnpjOrgao: parsedParts.cnpj,
+            anoCompra: parsedParts.ano,
+            sequencialCompra: parsedParts.seq,
             orgao: String(orgaoEntidade.razaoSocial || "Órgão Público"),
             uf: String(unidadeOrgao.ufSigla || (ufFilter !== "TODOS" ? ufFilter : "BR")),
             municipio: String(unidadeOrgao.municipioNome || "Município"),
+            unidadeCodigo: String(unidadeOrgao.codigoUnidade || ""),
+            unidadeNome: String(unidadeOrgao.nomeUnidade || ""),
             portal: portalDetected,
             modalidade: String(c.modalidadeNome || "Dispensa Eletrônica"),
+            amparoLegal: amparoObj
+              ? String(amparoObj.nome || amparoObj.descricao || "")
+              : String(c.amparoLegalNome || ""),
+            tipoInstrumento: String(c.tipoInstrumentoConvocatorioNome || ""),
+            modoDisputa: String(c.modoDisputaNome || ""),
+            srp: c.srp === true,
+            fonteOrcamentaria: String(
+              fontesList[0]?.nome || c.fonteOrcamentariaNome || ""
+            ),
+            situacaoCompra: String(c.situacaoCompraNome || ""),
+            sistemaOrigemNome: String(c.sistemaOrigemNome || c.usuarioNome || ""),
             objeto: obj,
+            informacaoComplementar: String(c.informacaoComplementar || ""),
             categoria: cat,
             valorEstimado: Number(c.valorTotalEstimado) || 0,
+            valorHomologado:
+              c.valorTotalHomologado != null && Number.isFinite(Number(c.valorTotalHomologado))
+                ? Number(c.valorTotalHomologado)
+                : undefined,
+            dataPublicacaoPncp: c.dataPublicacaoPncp ? String(c.dataPublicacaoPncp) : undefined,
+            dataAberturaProposta: c.dataAberturaProposta ? String(c.dataAberturaProposta) : undefined,
             dataEncerramento: c.dataEncerramentoProposta
               ? String(c.dataEncerramentoProposta)
               : new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
-            linkPncp: c.linkSistemaOrigem
-              ? String(c.linkSistemaOrigem)
-              : `https://pncp.gov.br/app/editais/${cnpj}/${ano}/${seq}`,
+            linkPncp: exactPncpUrl,
+            linkSistemaOrigem,
             itensSugeridos: [],
           };
         })
         .filter((item) => {
           const matchPortal = portalFilter === "TODOS" || item.portal === portalFilter;
           const matchNiche = nicheFilter === "TODOS" || item.categoria === nicheFilter;
-          const matchKw = !keyword || item.objeto.toLowerCase().includes(keyword);
+          const matchKw =
+            !keyword ||
+            item.objeto.toLowerCase().includes(keyword) ||
+            item.orgao.toLowerCase().includes(keyword);
           return matchPortal && matchNiche && matchKw;
         });
 
@@ -1098,30 +1225,102 @@ ${String(adText)}`,
     }
   });
 
+  // Server-side proxy for PNCP contract items
+  app.get("/api/pncp/items", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const cnpj = String(req.query.cnpj || "").replace(/\D/g, "");
+    const ano = String(req.query.ano || "").replace(/\D/g, "");
+    const rawSeq = String(req.query.sequencial || "").replace(/\D/g, "");
+
+    if (!/^\d{14}$/.test(cnpj) || !/^\d{4}$/.test(ano) || !/^\d+$/.test(rawSeq)) {
+      res.status(400).json({ error: "Parâmetros cnpj (14 dígitos), ano e sequencial numéricos são obrigatórios." });
+      return;
+    }
+
+    const sequencial = String(Math.max(1, Number(rawSeq)));
+    try {
+      const endpoint = `https://pncp.gov.br/api/pncp/v1/orgaos/${cnpj}/compras/${ano}/${sequencial}/itens?pagina=1&tamanhoPagina=200`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      const upstream = await fetch(endpoint, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: "Itens não disponíveis via API PNCP.", items: [] });
+        return;
+      }
+      const rawItems = await upstream.json();
+      const list = Array.isArray(rawItems) ? rawItems : Array.isArray((rawItems as { data?: unknown[] })?.data) ? (rawItems as { data: unknown[] }).data : [];
+      const items = list.map((it, idx) => {
+        const rec = (it as Record<string, unknown>) || {};
+        const qtd = Number(rec.quantidade) || 1;
+        const unit = Number(rec.valorUnitarioEstimado) || 0;
+        const total = Number(rec.valorTotal) || unit * qtd;
+        return {
+          numeroItem: Number(rec.numeroItem) || idx + 1,
+          descricao: String(rec.descricao || `Item ${idx + 1}`),
+          materialOuServicoNome: String(rec.materialOuServicoNome || ""),
+          quantidade: qtd,
+          unidadeMedida: String(rec.unidadeMedida || "UN"),
+          valorUnitarioEstimado: unit,
+          valorTotal: total,
+          situacaoCompraItemNome: String(rec.situacaoCompraItemNome || ""),
+          criterioJulgamentoNome: String(rec.criterioJulgamentoNome || ""),
+          ncm: String(rec.ncmNbsCodigo || rec.ncm || ""),
+        };
+      });
+      res.json({ items });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Erro ao consultar itens do PNCP";
+      res.status(502).json({ error: msg, items: [] });
+    }
+  });
+
   // Server-side proxy for PNCP document attachments
   app.get("/api/pncp/files", requireAuth, async (req: AuthenticatedRequest, res) => {
     const cnpj = String(req.query.cnpj || "").replace(/\D/g, "");
     const ano = String(req.query.ano || "").replace(/\D/g, "");
-    const sequencial = String(req.query.sequencial || "").replace(/\D/g, "");
+    const rawSeq = String(req.query.sequencial || "").replace(/\D/g, "");
 
-    if (!cnpj || !ano || !sequencial) {
-      res.status(400).json({ error: "Parâmetros cnpj, ano e sequencial são obrigatórios." });
+    if (!/^\d{14}$/.test(cnpj) || !/^\d{4}$/.test(ano) || !/^\d+$/.test(rawSeq)) {
+      res.status(400).json({ error: "Parâmetros cnpj (14 dígitos), ano e sequencial numéricos são obrigatórios." });
       return;
     }
 
+    const sequencial = String(Math.max(1, Number(rawSeq)));
     try {
       const endpoint = `https://pncp.gov.br/api/pncp/v1/orgaos/${cnpj}/compras/${ano}/${sequencial}/arquivos`;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const upstream = await fetch(endpoint, { signal: controller.signal });
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      const upstream = await fetch(endpoint, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
       clearTimeout(timeout);
 
       if (!upstream.ok) {
-        res.status(upstream.status).json({ error: "Sem anexos disponíveis via API PNCP." });
+        res.status(upstream.status).json({ error: "Sem anexos disponíveis via API PNCP.", files: [] });
         return;
       }
-      const files = await upstream.json();
-      res.json({ files: Array.isArray(files) ? files : [] });
+      const rawFiles = await upstream.json();
+      const list = Array.isArray(rawFiles) ? rawFiles : [];
+      const files = list.map((f, idx) => {
+        const rec = (f as Record<string, unknown>) || {};
+        const seqDoc = Number(rec.sequencialDocumento) || idx + 1;
+        const fallbackDownload = `https://pncp.gov.br/api/pncp/v1/orgaos/${cnpj}/compras/${ano}/${sequencial}/arquivos/${seqDoc}`;
+        const safeUrl =
+          sanitizeHttpUrl(String(rec.url || rec.uri || "")) || fallbackDownload;
+        return {
+          sequencialDocumento: seqDoc,
+          titulo: String(rec.titulo || rec.nomeArquivo || `Documento ${seqDoc}`),
+          tipoDocumentoNome: String(rec.tipoDocumentoNome || "Anexo PNCP"),
+          dataPublicacaoPncp: rec.dataPublicacaoPncp ? String(rec.dataPublicacaoPncp) : undefined,
+          downloadUrl: safeUrl,
+        };
+      });
+      res.json({ files });
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Erro ao consultar anexos do PNCP";
       res.status(502).json({ error: msg, files: [] });
@@ -1332,7 +1531,7 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
 
     try {
       const brasilApiRes = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, {
-        headers: { Accept: "application/json", "User-Agent": "LicitPro-SaaS/1.0" },
+        headers: { Accept: "application/json", "User-Agent": "NEXLIC-SaaS/1.0" },
         signal: controller.signal,
       });
 
@@ -1430,7 +1629,7 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`LicitPro server running on http://0.0.0.0:${PORT}`);
+    console.log(`NEXLIC server running on http://0.0.0.0:${PORT}`);
   });
 }
 
