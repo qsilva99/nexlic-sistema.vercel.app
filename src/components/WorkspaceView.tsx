@@ -19,6 +19,7 @@ import {
   Sparkles,
   Trash2,
   Truck,
+  UserCheck,
   Warehouse,
 } from "lucide-react";
 import {
@@ -28,6 +29,8 @@ import {
   formatCurrency,
   formatShortDate,
   getPortalFeeConfig,
+  getUserBadgeTone,
+  getUserInitials,
   resolvePortalUrl,
   sanitizeHttpUrl,
   slugifyGoogle,
@@ -40,6 +43,7 @@ import type {
   GlobalParams,
   InventoryItem,
   PortalFee,
+  RbacUser,
   Supplier,
   SupplierQuoteOption,
   SupplierWarranty,
@@ -104,6 +108,14 @@ interface WorkspaceViewProps {
   onDeductStockForEmpenho: (inventoryItemId: string, tender: Tender, qtd: number) => void;
   onRegisterWarranty?: (w: Omit<SupplierWarranty, "id">) => void;
   onGenerateLegalDocText?: (docType: LegalDocType, tender: Tender, motivo: string) => string;
+  teamUsers?: RbacUser[];
+  currentUserId?: string;
+  currentUserName?: string;
+  onAssignResponsible?: (
+    tenderId: string,
+    user: { id: string; nome: string; cargo: string }
+  ) => void;
+  onAssumeTender?: (tenderId: string) => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -139,6 +151,11 @@ export function WorkspaceView({
   onDeductStockForEmpenho,
   onRegisterWarranty,
   onGenerateLegalDocText,
+  teamUsers = [],
+  currentUserId = "",
+  currentUserName = "",
+  onAssignResponsible,
+  onAssumeTender,
   onNotifyToast,
 }: WorkspaceViewProps) {
   const activePortalFee = getPortalFeeConfig(selectedTender?.portal, portalFees);
@@ -151,6 +168,21 @@ export function WorkspaceView({
   const [pieceMotivo, setPieceMotivo] = useState("");
   const [pieceText, setPieceText] = useState("");
   const [pendingDeleteTender, setPendingDeleteTender] = useState<Tender | null>(null);
+  const [ownerFilter, setOwnerFilter] = useState<string>("TODAS");
+
+  const activeTeamMembers = teamUsers.filter((u) => u.ativo !== false);
+  const filteredTenders = tenders.filter((t) => {
+    if (ownerFilter === "TODAS") return true;
+    if (ownerFilter === "MINHAS") {
+      return (
+        (currentUserId && t.responsavel_id === currentUserId) ||
+        (currentUserName &&
+          (t.responsavel_nome || "").trim().toLowerCase() ===
+            currentUserName.trim().toLowerCase())
+      );
+    }
+    return t.responsavel_id === ownerFilter || t.responsavel_nome === ownerFilter;
+  });
 
   const [hasEmpenhoWarranty, setHasEmpenhoWarranty] = useState(false);
   const [empWarFornecedor, setEmpWarFornecedor] = useState("");
@@ -293,66 +325,215 @@ export function WorkspaceView({
           </button>
         </div>
       ) : (
-        <div className="flex gap-2.5 overflow-x-auto pb-2">
-          {tenders.map((t) => {
-            const isSelected = selectedTender?.id === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onSelectTender(t.id)}
-                className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition shrink-0 text-left cursor-pointer ${
-                  isSelected
-                    ? "bg-[#041128] text-white border-[#041128] shadow-xs"
-                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                }`}
-              >
-                <span className="block">{t.numeroPregao}</span>
-                <span
-                  className={`text-[11px] font-normal ${
-                    isSelected ? "text-slate-300" : "text-slate-500"
+        <div className="space-y-2.5">
+          {/* FILTRO DE RESPONSÁVEL */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-slate-600">Responsável:</span>
+            <button
+              type="button"
+              onClick={() => setOwnerFilter("TODAS")}
+              className={`px-3 py-1 rounded-lg font-bold border cursor-pointer ${
+                ownerFilter === "TODAS"
+                  ? "bg-[#041128] text-white border-[#041128]"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              Todas ({tenders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnerFilter("MINHAS")}
+              className={`px-3 py-1 rounded-lg font-bold border cursor-pointer ${
+                ownerFilter === "MINHAS"
+                  ? "bg-[#0077FF] text-white border-[#0077FF]"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              Minhas licitações (
+              {
+                tenders.filter(
+                  (t) =>
+                    (currentUserId && t.responsavel_id === currentUserId) ||
+                    (currentUserName &&
+                      (t.responsavel_nome || "").trim().toLowerCase() ===
+                        currentUserName.trim().toLowerCase())
+                ).length
+              }
+              )
+            </button>
+            {activeTeamMembers.map((member) => {
+              const cnt = tenders.filter(
+                (t) =>
+                  t.responsavel_id === member.id ||
+                  (t.responsavel_nome || "").trim().toLowerCase() ===
+                    member.nome.trim().toLowerCase()
+              ).length;
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => setOwnerFilter(member.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                    ownerFilter === member.id
+                      ? "bg-[#041128] text-white border-[#041128]"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                   }`}
                 >
-                  {t.orgao.slice(0, 28)} • {t.portal}
-                </span>
-              </button>
-            );
-          })}
+                  <span
+                    className={`w-4 h-4 rounded-full text-[9px] font-extrabold inline-flex items-center justify-center ${
+                      getUserBadgeTone(member.id || member.nome).avatar
+                    }`}
+                  >
+                    {getUserInitials(member.nome)}
+                  </span>
+                  <span>
+                    {member.nome.split(" ")[0]} ({cnt})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex gap-2.5 overflow-x-auto pb-2">
+            {filteredTenders.map((t) => {
+              const isSelected = selectedTender?.id === t.id;
+              const respName = t.responsavel_nome || "";
+              const tone = getUserBadgeTone(t.responsavel_id || respName);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onSelectTender(t.id)}
+                  className={`px-4 py-2.5 rounded-xl border text-xs font-bold transition shrink-0 text-left cursor-pointer ${
+                    isSelected
+                      ? "bg-[#041128] text-white border-[#041128] shadow-xs"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block">{t.numeroPregao}</span>
+                    {respName && (
+                      <span
+                        title={`Responsável: ${respName}`}
+                        className={`w-5 h-5 rounded-full text-[9px] font-extrabold inline-flex items-center justify-center shrink-0 ${tone.avatar}`}
+                      >
+                        {getUserInitials(respName)}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[11px] font-normal block ${
+                      isSelected ? "text-slate-300" : "text-slate-500"
+                    }`}
+                  >
+                    {t.orgao.slice(0, 28)} • {t.portal}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
       {selectedTender && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs max-w-full overflow-x-hidden">
           <div className="p-4 sm:p-6 border-b border-slate-200 bg-slate-50/70 space-y-4">
-            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-              <div className="space-y-1.5">
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 min-w-0">
+              <div className="space-y-1.5 min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <TenderStatusBadge status={selectedTender.status} />
                   <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-blue-50 text-[#0062D6] border border-blue-200">
                     Portal: {selectedTender.portal}
                   </span>
+                  {selectedTender.responsavel_nome && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold border ${
+                        getUserBadgeTone(
+                          selectedTender.responsavel_id || selectedTender.responsavel_nome
+                        ).badge
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full text-[9px] font-extrabold inline-flex items-center justify-center ${
+                          getUserBadgeTone(
+                            selectedTender.responsavel_id || selectedTender.responsavel_nome
+                          ).avatar
+                        }`}
+                      >
+                        {getUserInitials(selectedTender.responsavel_nome)}
+                      </span>
+                      Resp.: {selectedTender.responsavel_nome}
+                    </span>
+                  )}
                 </div>
-                <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900 break-words line-clamp-2">
                   {selectedTender.numeroPregao} — {selectedTender.orgao}
                 </h2>
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed break-words">
                   {selectedTender.objeto}
                 </p>
                 {selectedTender.observacaoFinanceiro && (
-                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 inline-block mt-1">
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 inline-block mt-1 break-words">
                     <strong>Parecer Financeiro:</strong> {selectedTender.observacaoFinanceiro}
                   </p>
                 )}
+
+                {/* RESPONSÁVEL & ASSUMIR LICITAÇÃO */}
+                {(onAssignResponsible || onAssumeTender) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2 text-xs">
+                    {onAssignResponsible && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="font-bold text-slate-600">Responsável:</span>
+                        <select
+                          value={selectedTender.responsavel_id || ""}
+                          onChange={(e) => {
+                            const chosen = activeTeamMembers.find(
+                              (u) => u.id === e.target.value
+                            );
+                            if (chosen) {
+                              onAssignResponsible(selectedTender.id, {
+                                id: chosen.id,
+                                nome: chosen.nome,
+                                cargo: chosen.cargo,
+                              });
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800"
+                        >
+                          <option value="">
+                            {selectedTender.responsavel_nome
+                              ? `${selectedTender.responsavel_nome} (Atual)`
+                              : "Sem responsável definido"}
+                          </option>
+                          {activeTeamMembers.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.nome} ({u.cargo})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {onAssumeTender && (
+                      <button
+                        type="button"
+                        onClick={() => onAssumeTender(selectedTender.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-[#00D4AA]" /> Assumir esta licitação
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:max-w-[54%] xl:max-w-[56%] lg:justify-end min-w-0">
                 {onGoToBiddingRoom && (
                   <button
                     type="button"
                     onClick={() => onGoToBiddingRoom(selectedTender.id)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <Gavel className="w-4 h-4" /> Ir para Cockpit (Sala de Disputa)
+                    <Gavel className="w-4 h-4 shrink-0" /> Ir para Cockpit (Sala de Disputa)
                   </button>
                 )}
 
@@ -361,13 +542,13 @@ export function WorkspaceView({
                     href={directRoomUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition ${
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
                       hasCustomRoomLink
                         ? "bg-blue-50 text-[#0062D6] border-blue-200 hover:bg-blue-100"
                         : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                     }`}
                   >
-                    <Link2 className="w-4 h-4" />
+                    <Link2 className="w-4 h-4 shrink-0" />
                     {hasCustomRoomLink ? "Link Direto da Sala" : `Abrir ${selectedTender.portal}`}
                   </a>
                 )}
@@ -377,41 +558,40 @@ export function WorkspaceView({
                   <button
                     type="button"
                     onClick={() => onRequestApproval(selectedTender)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <Send className="w-4 h-4" /> Solicitar Aprovação
+                    <Send className="w-4 h-4 shrink-0" /> Solicitar Aprovação
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={onOpenLegalModal}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer whitespace-nowrap"
                 >
-                  <Scale className="w-4 h-4 text-[#0077FF]" /> Peças Jurídicas & Declarações
+                  <Scale className="w-4 h-4 text-[#0077FF] shrink-0" /> Peças Jurídicas & Declarações
                 </button>
 
                 {selectedTender.status === "Aprovado para Disputa" || activeRole === "admin" ? (
                   <button
                     type="button"
                     onClick={onOpenProposalModal}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
                   >
-                    <Printer className="w-4 h-4" /> Gerar Proposta & Declarações (PDF)
+                    <Printer className="w-4 h-4 shrink-0" /> Gerar Proposta & Declarações (PDF)
                   </button>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-200 text-slate-500 text-xs font-bold">
-                    <Lock className="w-3.5 h-3.5" /> Proposta Aguardando Financeiro
+                  <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-200 text-slate-500 text-xs font-bold whitespace-nowrap">
+                    <Lock className="w-3.5 h-3.5 shrink-0" /> Proposta Aguardando Financeiro
                   </span>
                 )}
 
                 <button
                   type="button"
                   onClick={onOpenFullDossier}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold shadow-xs cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
                 >
-                  <FileArchive className="w-4 h-4 text-[#00D4AA]" /> Exportar Dossiê Completo do
-                  Processo
+                  <FileArchive className="w-4 h-4 text-[#00D4AA] shrink-0" /> Exportar Dossiê Completo
                 </button>
 
                 {onDeleteTender && (
@@ -423,9 +603,9 @@ export function WorkspaceView({
                       setPendingDeleteTender(selectedTender);
                     }}
                     title="Excluir licitação"
-                    className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
-                    <Trash2 className="w-4 h-4" /> Excluir
+                    <Trash2 className="w-4 h-4 shrink-0" /> Excluir
                   </button>
                 )}
               </div>
@@ -1008,7 +1188,7 @@ export function WorkspaceView({
                                 href={mlUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-300 hover:bg-amber-400 text-slate-900 font-bold text-[11px]"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-300 hover:bg-amber-400 text-slate-900 font-bold text-[11px] whitespace-nowrap"
                               >
                                 <ExternalLink className="w-3 h-3" /> Mercado Livre
                               </a>
@@ -1016,18 +1196,68 @@ export function WorkspaceView({
                                 href={googleUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0062D6] border border-blue-200 font-bold text-[11px]"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0062D6] border border-blue-200 font-bold text-[11px] whitespace-nowrap"
                               >
                                 <Search className="w-3 h-3" /> Google Shopping
                               </a>
                               <button
                                 type="button"
                                 onClick={() => onOpenAuditorModal(item)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold text-[11px] cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold text-[11px] cursor-pointer whitespace-nowrap"
                               >
                                 <Sparkles className="w-3 h-3 text-[#00D4AA]" /> Conferir Anúncio
                               </button>
                             </div>
+
+                            {inventory.length > 0 && !isLocked && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <select
+                                  defaultValue=""
+                                  onChange={(e) => {
+                                    const chosen = inventory.find((inv) => inv.id === e.target.value);
+                                    if (!chosen) return;
+                                    onUpdateItem(
+                                      selectedTender.id,
+                                      item.id,
+                                      "custoFornecedor",
+                                      Number(chosen.custoMedioUnitario) || 0
+                                    );
+                                    if (chosen.unidade) {
+                                      onUpdateItem(
+                                        selectedTender.id,
+                                        item.id,
+                                        "unidade",
+                                        chosen.unidade
+                                      );
+                                    }
+                                    if (chosen.nome && !item.marcaModelo) {
+                                      onUpdateItem(
+                                        selectedTender.id,
+                                        item.id,
+                                        "marcaModelo",
+                                        chosen.nome.slice(0, 40)
+                                      );
+                                    }
+                                    onNotifyToast(
+                                      `Produto "${chosen.nome}" aplicado (Custo ${formatCurrency(
+                                        chosen.custoMedioUnitario
+                                      )}).`
+                                    );
+                                    e.target.value = "";
+                                  }}
+                                  className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 max-w-full"
+                                >
+                                  <option value="">
+                                    Auto-preencher do Catálogo / Estoque ({inventory.length})...
+                                  </option>
+                                  {inventory.map((inv) => (
+                                    <option key={inv.id} value={inv.id}>
+                                      {inv.sku} — {inv.nome} ({formatCurrency(inv.custoMedioUnitario)})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
 
                             <SupplierQuotesBlock
                               item={item}

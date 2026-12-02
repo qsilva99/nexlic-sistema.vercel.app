@@ -1,8 +1,18 @@
-import { useState, type ChangeEvent, type FormEvent } from "react";
-import { Download, Loader2, Search, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  Download,
+  FilePlus2,
+  Loader2,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
 import type {
   FinancialRecord,
+  InventoryItem,
   ReceitaCnpjData,
   SupplierWarranty,
   Tender,
@@ -17,11 +27,42 @@ export interface SupplierAutoRegisterInfo {
   telefone?: string;
 }
 
+export interface EntryInvoiceLineDraft {
+  id: string;
+  inventoryItemId?: string;
+  sku?: string;
+  ncm?: string;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  valorUnitario: number;
+}
+
+export interface EntryInvoicePayload {
+  numeroNf: string;
+  dataEmissao: string;
+  licitacaoId?: string;
+  fornecedorNome: string;
+  fornecedorCnpj?: string;
+  fornecedorCidadeUf?: string;
+  fornecedorCategoria?: string;
+  fornecedorWhatsapp?: string;
+  freteTotal: number;
+  formaPagamento: "Boleto Bancário" | "Chave Pix" | "Transferência";
+  linhaDigitavelOuPix: string;
+  dataVencimento: string;
+  nfFile?: File | null;
+  boletoFile?: File | null;
+  itens: EntryInvoiceLineDraft[];
+}
+
 interface PurchasesViewProps {
   tenders: Tender[];
+  inventory?: InventoryItem[];
   financialRecords: FinancialRecord[];
   defaultImposto: number;
   supabaseConnected?: boolean;
+  onRegisterEntryInvoice?: (payload: EntryInvoicePayload) => Promise<void> | void;
   onAddFinancialRecord: (
     record: FinancialRecord,
     supplierInfo?: SupplierAutoRegisterInfo,
@@ -41,9 +82,11 @@ interface PurchasesViewProps {
 
 export function PurchasesView({
   tenders,
+  inventory = [],
   financialRecords,
   defaultImposto,
   supabaseConnected = false,
+  onRegisterEntryInvoice,
   onAddFinancialRecord,
   onUpdateRecordStatus,
   onDeleteFinancialRecord,
@@ -52,12 +95,214 @@ export function PurchasesView({
   onLookupCnpj,
   onRegisterWarranty,
 }: PurchasesViewProps) {
+  const [formTab, setFormTab] = useState<"entrada" | "completo">(
+    onRegisterEntryInvoice ? "entrada" : "completo"
+  );
   const [nfWarrantySearch, setNfWarrantySearch] = useState("");
   const [lookingUp, setLookingUp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadingCell, setUploadingCell] = useState<string | null>(null);
   const [nfCompraFile, setNfCompraFile] = useState<File | null>(null);
   const [nfVendaFile, setNfVendaFile] = useState<File | null>(null);
+
+  // Entry NF (Compra -> Estoque + Contas a Pagar) state
+  const [entryNfFile, setEntryNfFile] = useState<File | null>(null);
+  const [entryBoletoFile, setEntryBoletoFile] = useState<File | null>(null);
+  const [entryLookingUpCnpj, setEntryLookingUpCnpj] = useState(false);
+  const [entrySubmitting, setEntrySubmitting] = useState(false);
+  const [entryForm, setEntryForm] = useState({
+    numeroNf: "",
+    dataEmissao: new Date().toISOString().slice(0, 10),
+    licitacaoId: "",
+    fornecedorNome: "",
+    fornecedorCnpj: "",
+    fornecedorCidadeUf: "",
+    fornecedorCategoria: "Geral / Suprimentos",
+    fornecedorWhatsapp: "",
+    freteTotal: "0",
+    formaPagamento: "Boleto Bancário" as "Boleto Bancário" | "Chave Pix" | "Transferência",
+    linhaDigitavelOuPix: "",
+    dataVencimento: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+  });
+  const [entryItems, setEntryItems] = useState<EntryInvoiceLineDraft[]>([
+    {
+      id: `ent-it-${Date.now()}`,
+      inventoryItemId: undefined,
+      sku: "",
+      ncm: "",
+      descricao: "",
+      unidade: "UN",
+      qtd: 1,
+      valorUnitario: 0,
+    },
+  ]);
+
+  const entryTotalProdutos = useMemo(
+    () =>
+      entryItems.reduce(
+        (acc, it) => acc + (Number(it.qtd) || 0) * (Number(it.valorUnitario) || 0),
+        0
+      ),
+    [entryItems]
+  );
+  const entryTotalGeral = entryTotalProdutos + (Number(entryForm.freteTotal) || 0);
+
+  const handleEntryLookupCnpj = async () => {
+    const clean = entryForm.fornecedorCnpj.replace(/\D/g, "");
+    if (clean.length !== 14) return;
+    setEntryLookingUpCnpj(true);
+    try {
+      const data = await onLookupCnpj(clean);
+      if (data) {
+        setEntryForm((prev) => ({
+          ...prev,
+          fornecedorCnpj: data.cnpj || prev.fornecedorCnpj,
+          fornecedorNome: data.nomeFantasia || data.razaoSocial || prev.fornecedorNome,
+          fornecedorCidadeUf:
+            data.municipio && data.uf ? `${data.municipio}/${data.uf}` : prev.fornecedorCidadeUf,
+          fornecedorWhatsapp: data.telefone
+            ? data.telefone.replace(/\D/g, "")
+            : prev.fornecedorWhatsapp,
+        }));
+      }
+    } finally {
+      setEntryLookingUpCnpj(false);
+    }
+  };
+
+  const handleEntryXmlChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    setEntryNfFile(file);
+    if (!file || !file.name.toLowerCase().endsWith(".xml")) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const xmlStr = String(reader.result || "");
+        const parser = new DOMParser();
+        const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
+        const getText = (parent: Element | Document | null, tag: string) =>
+          parent?.getElementsByTagName(tag)?.[0]?.textContent?.trim() || "";
+        const emit = xmlDoc.getElementsByTagName("emit")[0] || null;
+        const ide = xmlDoc.getElementsByTagName("ide")[0] || null;
+        const total = xmlDoc.getElementsByTagName("ICMSTot")[0] || null;
+        const prods = Array.from(xmlDoc.getElementsByTagName("prod"));
+
+        const rawCnpj = getText(emit, "CNPJ");
+        const formattedCnpj = rawCnpj.replace(
+          /^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,
+          "$1.$2.$3/$4-$5"
+        );
+        const nomeEmit = getText(emit, "xFant") || getText(emit, "xNome");
+        const munEmit = getText(emit, "xMun");
+        const ufEmit = getText(emit, "UF");
+        const nNf = getText(ide, "nNF");
+        const dhEmi = getText(ide, "dhEmi").slice(0, 10);
+        const vFrete = getText(total, "vFrete");
+
+        setEntryForm((prev) => ({
+          ...prev,
+          numeroNf: nNf || prev.numeroNf,
+          dataEmissao: dhEmi || prev.dataEmissao,
+          fornecedorNome: nomeEmit || prev.fornecedorNome,
+          fornecedorCnpj: formattedCnpj || prev.fornecedorCnpj,
+          fornecedorCidadeUf:
+            munEmit && ufEmit ? `${munEmit}/${ufEmit}` : prev.fornecedorCidadeUf,
+          freteTotal: vFrete && Number(vFrete) > 0 ? vFrete : prev.freteTotal,
+        }));
+
+        if (prods.length > 0) {
+          setEntryItems(
+            prods.map((p, idx) => {
+              const xProd = getText(p, "xProd");
+              const cProd = getText(p, "cProd");
+              const ncm = getText(p, "NCM");
+              const uCom = (getText(p, "uCom") || "UN").toUpperCase();
+              const qCom = Math.max(1, Number(getText(p, "qCom")) || 1);
+              const vUnCom = Number(getText(p, "vUnCom")) || 0;
+              const matched = inventory.find(
+                (inv) =>
+                  (cProd && inv.sku.toLowerCase() === cProd.toLowerCase()) ||
+                  inv.nome.toLowerCase() === xProd.toLowerCase()
+              );
+              return {
+                id: `ent-xml-${Date.now()}-${idx}`,
+                inventoryItemId: matched?.id,
+                sku: matched?.sku || cProd,
+                ncm: matched?.ncm || ncm,
+                descricao: matched?.nome || xProd,
+                unidade: matched?.unidade || uCom,
+                qtd: qCom,
+                valorUnitario: vUnCom,
+              };
+            })
+          );
+        }
+      } catch {
+        // ignore XML parse failure
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleSubmitEntryInvoice = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onRegisterEntryInvoice) return;
+    if (!entryForm.fornecedorNome.trim() || !entryForm.numeroNf.trim()) return;
+    const validItems = entryItems.filter((it) => it.descricao.trim() && Number(it.qtd) > 0);
+    if (validItems.length === 0) return;
+
+    setEntrySubmitting(true);
+    try {
+      await onRegisterEntryInvoice({
+        numeroNf: entryForm.numeroNf.trim(),
+        dataEmissao: entryForm.dataEmissao,
+        licitacaoId: entryForm.licitacaoId || undefined,
+        fornecedorNome: entryForm.fornecedorNome.trim(),
+        fornecedorCnpj: entryForm.fornecedorCnpj.trim() || undefined,
+        fornecedorCidadeUf: entryForm.fornecedorCidadeUf.trim() || undefined,
+        fornecedorCategoria: entryForm.fornecedorCategoria,
+        fornecedorWhatsapp: entryForm.fornecedorWhatsapp.trim() || undefined,
+        freteTotal: Number(entryForm.freteTotal) || 0,
+        formaPagamento: entryForm.formaPagamento,
+        linhaDigitavelOuPix: entryForm.linhaDigitavelOuPix.trim(),
+        dataVencimento: entryForm.dataVencimento,
+        nfFile: entryNfFile,
+        boletoFile: entryBoletoFile,
+        itens: validItems,
+      });
+
+      setEntryNfFile(null);
+      setEntryBoletoFile(null);
+      setEntryForm({
+        numeroNf: "",
+        dataEmissao: new Date().toISOString().slice(0, 10),
+        licitacaoId: "",
+        fornecedorNome: "",
+        fornecedorCnpj: "",
+        fornecedorCidadeUf: "",
+        fornecedorCategoria: "Geral / Suprimentos",
+        fornecedorWhatsapp: "",
+        freteTotal: "0",
+        formaPagamento: "Boleto Bancário",
+        linhaDigitavelOuPix: "",
+        dataVencimento: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      });
+      setEntryItems([
+        {
+          id: `ent-it-${Date.now()}`,
+          inventoryItemId: undefined,
+          sku: "",
+          ncm: "",
+          descricao: "",
+          unidade: "UN",
+          qtd: 1,
+          valorUnitario: 0,
+        },
+      ]);
+    } finally {
+      setEntrySubmitting(false);
+    }
+  };
   const [newPurchase, setNewPurchase] = useState({
     licitacaoId: "",
     fornecedor: "",
@@ -288,7 +533,398 @@ export function PurchasesView({
         </p>
       </div>
 
-      {/* FORMULÁRIO DE REGISTRO DE COMPRA, GARANTIA E NFs */}
+      {/* SELETOR DE MODO DE LANÇAMENTO DE NF */}
+      <div className="flex flex-wrap gap-2">
+        {onRegisterEntryInvoice && (
+          <button
+            type="button"
+            onClick={() => setFormTab("entrada")}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              formTab === "entrada"
+                ? "bg-[#041128] text-white border-[#041128]"
+                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+            }`}
+          >
+            <FilePlus2 className="w-4 h-4 text-[#00D4AA]" />
+            Registrar NF de Entrada (Compra → Estoque + Contas a Pagar)
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setFormTab("completo")}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+            formTab === "completo"
+              ? "bg-[#0077FF] text-white border-[#0077FF]"
+              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+          }`}
+        >
+          Registrar Compra & Faturamento ao Órgão (Dossiê Completo)
+        </button>
+      </div>
+
+      {/* FORMULÁRIO 1: REGISTRAR NF DE ENTRADA -> ESTOQUE + CONTAS A PAGAR */}
+      {formTab === "entrada" && onRegisterEntryInvoice && (
+        <form
+          onSubmit={handleSubmitEntryInvoice}
+          className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-sm space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Entrada de Nota Fiscal (Compra de Produtos)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Ao salvar, os produtos são somados ao Estoque e uma Conta a Pagar (Boleto / Pix) é
+                lançada automaticamente no Financeiro.
+              </p>
+            </div>
+            <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 font-bold border border-emerald-200">
+              Cascata Automática: NF Entrada → Estoque → Contas a Pagar
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Nº da Nota Fiscal *</label>
+              <input
+                type="text"
+                required
+                placeholder="Ex: 004891"
+                value={entryForm.numeroNf}
+                onChange={(e) => setEntryForm({ ...entryForm, numeroNf: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Data de Emissão *</label>
+              <input
+                type="date"
+                required
+                value={entryForm.dataEmissao}
+                onChange={(e) => setEntryForm({ ...entryForm, dataEmissao: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                CNPJ Fornecedor (RFB)
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  placeholder="00.000.000/0001-00"
+                  value={entryForm.fornecedorCnpj}
+                  onChange={(e) => setEntryForm({ ...entryForm, fornecedorCnpj: e.target.value })}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300"
+                />
+                <button
+                  type="button"
+                  disabled={entryLookingUpCnpj}
+                  onClick={() => void handleEntryLookupCnpj()}
+                  className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {entryLookingUpCnpj ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  RFB
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Fornecedor *</label>
+              <input
+                type="text"
+                required
+                placeholder="Nome do fornecedor"
+                value={entryForm.fornecedorNome}
+                onChange={(e) => setEntryForm({ ...entryForm, fornecedorNome: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Licitação Vinculada (Opcional)
+              </label>
+              <select
+                value={entryForm.licitacaoId}
+                onChange={(e) => setEntryForm({ ...entryForm, licitacaoId: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+              >
+                <option value="">Reposição de Estoque Geral</option>
+                {tenders.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.numeroPregao} — {t.orgao.slice(0, 26)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Frete da Compra (R$)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={entryForm.freteTotal}
+                onChange={(e) => setEntryForm({ ...entryForm, freteTotal: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-bold text-slate-700 mb-1">
+                Arquivo da NF de Entrada (PDF ou XML lê itens automaticamente)
+              </label>
+              <input
+                type="file"
+                accept=".pdf,.xml"
+                onChange={handleEntryXmlChange}
+                className="w-full text-xs"
+              />
+            </div>
+          </div>
+
+          {/* LISTA DE PRODUTOS DA NF DE ENTRADA */}
+          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                Produtos da Nota Fiscal ({entryItems.length})
+              </h4>
+              <button
+                type="button"
+                onClick={() =>
+                  setEntryItems((prev) => [
+                    ...prev,
+                    {
+                      id: `ent-it-${Date.now()}-${prev.length}`,
+                      inventoryItemId: undefined,
+                      sku: "",
+                      ncm: "",
+                      descricao: "",
+                      unidade: "UN",
+                      qtd: 1,
+                      valorUnitario: 0,
+                    },
+                  ])
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#041128] text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#00D4AA]" /> Adicionar Produto
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {entryItems.map((it) => {
+                const updateLine = (patch: Partial<EntryInvoiceLineDraft>) =>
+                  setEntryItems((prev) =>
+                    prev.map((row) => (row.id === it.id ? { ...row, ...patch } : row))
+                  );
+                const sub = (Number(it.qtd) || 0) * (Number(it.valorUnitario) || 0);
+                return (
+                  <div
+                    key={it.id}
+                    className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end text-xs"
+                  >
+                    <div className="sm:col-span-4">
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                        Puxar do Catálogo / Estoque
+                      </label>
+                      <select
+                        value={it.inventoryItemId || ""}
+                        onChange={(e) => {
+                          const selected = inventory.find((inv) => inv.id === e.target.value);
+                          if (selected) {
+                            updateLine({
+                              inventoryItemId: selected.id,
+                              sku: selected.sku,
+                              ncm: selected.ncm || "",
+                              descricao: selected.nome,
+                              unidade: selected.unidade,
+                              valorUnitario: Number(selected.custoMedioUnitario) || it.valorUnitario,
+                            });
+                          } else {
+                            updateLine({ inventoryItemId: undefined });
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                      >
+                        <option value="">-- Novo produto ou digitar manual --</option>
+                        {inventory.map((inv) => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.sku} — {inv.nome} ({inv.quantidadeAtual} {inv.unidade})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                        Descrição do Produto *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Nome do produto"
+                        value={it.descricao}
+                        onChange={(e) => updateLine({ descricao: e.target.value })}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-1">
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">UN</label>
+                      <input
+                        type="text"
+                        value={it.unidade}
+                        onChange={(e) => updateLine({ unidade: e.target.value.toUpperCase() })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-bold"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-1">
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">Qtd</label>
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        required
+                        value={it.qtd}
+                        onChange={(e) => updateLine({ qtd: Number(e.target.value) || 0 })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                        V. Unit. Compra (R$)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        required
+                        value={it.valorUnitario}
+                        onChange={(e) =>
+                          updateLine({ valorUnitario: Number(e.target.value) || 0 })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-1 flex items-center justify-between gap-1 pb-1">
+                      <span className="font-extrabold text-slate-900 tabular-nums text-[11px]">
+                        {formatCurrency(sub)}
+                      </span>
+                      {entryItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEntryItems((prev) => prev.filter((row) => row.id !== it.id))
+                          }
+                          className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* PAGAMENTO: BOLETO / PIX & VENCIMENTO */}
+          <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block font-bold text-amber-950 mb-1">Forma de Pagamento *</label>
+              <select
+                value={entryForm.formaPagamento}
+                onChange={(e) =>
+                  setEntryForm({
+                    ...entryForm,
+                    formaPagamento: e.target.value as
+                      | "Boleto Bancário"
+                      | "Chave Pix"
+                      | "Transferência",
+                  })
+                }
+                className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-bold"
+              >
+                <option value="Boleto Bancário">Boleto Bancário</option>
+                <option value="Chave Pix">Chave Pix</option>
+                <option value="Transferência">Transferência (TED / DOC)</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-bold text-amber-950 mb-1">
+                Linha Digitável do Boleto ou Chave Pix
+              </label>
+              <input
+                type="text"
+                placeholder="Cole aqui o código de barras do boleto ou a chave Pix..."
+                value={entryForm.linhaDigitavelOuPix}
+                onChange={(e) =>
+                  setEntryForm({ ...entryForm, linhaDigitavelOuPix: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-amber-950 mb-1">Data de Vencimento *</label>
+              <input
+                type="date"
+                required
+                value={entryForm.dataVencimento}
+                onChange={(e) => setEntryForm({ ...entryForm, dataVencimento: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-bold tabular-nums"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-bold text-amber-950 mb-1">
+                Anexar Arquivo do Boleto (PDF / Imagem - Opcional)
+              </label>
+              <input
+                type="file"
+                accept=".pdf,image/*"
+                onChange={(e) => setEntryBoletoFile(e.target.files?.[0] || null)}
+                className="w-full text-xs"
+              />
+            </div>
+
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-4 pt-1">
+              <div className="text-right tabular-nums">
+                <span className="text-[11px] text-slate-500 block">
+                  Total NF Entrada (Produtos + Frete)
+                </span>
+                <strong className="text-lg font-extrabold text-emerald-700">
+                  {formatCurrency(entryTotalGeral)}
+                </strong>
+              </div>
+              <button
+                type="submit"
+                disabled={entrySubmitting}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold cursor-pointer"
+              >
+                {entrySubmitting
+                  ? "Processando NF + Estoque + Pagar..."
+                  : "Salvar NF de Entrada (Atualizar Estoque & Contas a Pagar)"}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* FORMULÁRIO 2: REGISTRO DE COMPRA, GARANTIA E NFs (COMPLETO) */}
+      {formTab === "completo" && (
       <form
         onSubmit={handleSubmit}
         className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4"
@@ -564,6 +1200,7 @@ export function PurchasesView({
           </div>
         </div>
       </form>
+      )}
 
       {/* BUSCA RÁPIDA DE NF PARA GARANTIA */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
@@ -620,6 +1257,12 @@ export function PurchasesView({
                       <span className="block text-[11px] text-blue-600 mt-0.5 truncate max-w-[160px]">
                         {rec.nfCompraNome}
                       </span>
+                      {rec.formaPagamentoCompra && (
+                        <span className="block text-[10px] text-slate-600 font-semibold">
+                          {rec.formaPagamentoCompra}
+                          {rec.dataVencimentoCompra ? ` · Venc: ${rec.dataVencimentoCompra}` : ""}
+                        </span>
+                      )}
                       <div className="flex flex-wrap gap-1 pt-0.5">
                         {rec.nfCompraPath && onDownloadStorageFile && (
                           <button
@@ -630,6 +1273,20 @@ export function PurchasesView({
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[#0062D6] border border-blue-200 text-[10px] font-bold cursor-pointer"
                           >
                             <Download className="w-3 h-3" /> Baixar
+                          </button>
+                        )}
+                        {rec.boletoPath && onDownloadStorageFile && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onDownloadStorageFile(
+                                rec.boletoPath!,
+                                rec.boletoNome || `Boleto_${rec.numeroNfCompra}.pdf`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" /> Boleto
                           </button>
                         )}
                         {onUploadNfToRecord && supabaseConnected && (

@@ -18,6 +18,7 @@ import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
 import type {
   CompanyProfile,
   DigitalCertificateInfo,
+  InventoryItem,
   IssuedNfe,
   NfeItemDraft,
   ReceitaCnpjData,
@@ -30,6 +31,7 @@ import { BrandLogo } from "./BrandLogo";
 interface NfeBillingViewProps {
   company: CompanyProfile;
   tenders: Tender[];
+  inventory?: InventoryItem[];
   certificate: DigitalCertificateInfo | null;
   issuedNfes: IssuedNfe[];
   onInspectCertificate: (
@@ -152,6 +154,7 @@ ${itemsXml}
 export function NfeBillingView({
   company,
   tenders,
+  inventory = [],
   certificate,
   issuedNfes,
   onInspectCertificate,
@@ -939,9 +942,25 @@ export function NfeBillingView({
                     setItens((prev) =>
                       prev.map((row) => (row.id === it.id ? { ...row, ...patch } : row))
                     );
+                  const matchedInv = it.inventoryItemId
+                    ? inventory.find((inv) => inv.id === it.inventoryItemId)
+                    : inventory.find(
+                        (inv) =>
+                          (it.codigo && inv.sku.toLowerCase() === it.codigo.toLowerCase()) ||
+                          (it.descricao &&
+                            inv.nome.toLowerCase() === it.descricao.toLowerCase())
+                      );
+                  const invReserved = matchedInv
+                    ? (matchedInv.reservas || []).reduce((acc, r) => acc + (Number(r.qtd) || 0), 0)
+                    : 0;
+                  const invDisponivel = matchedInv
+                    ? Math.max(0, (Number(matchedInv.quantidadeAtual) || 0) - invReserved)
+                    : null;
+                  const exceedsStock = invDisponivel !== null && it.qtd > invDisponivel;
+
                   return (
                     <tr key={it.id}>
-                      <td className="p-1.5 w-16">
+                      <td className="p-1.5 w-16 align-top">
                         <input
                           type="text"
                           value={it.codigo}
@@ -949,7 +968,38 @@ export function NfeBillingView({
                           className="w-full px-2 py-1 rounded border border-slate-300"
                         />
                       </td>
-                      <td className="p-1.5 min-w-[220px]">
+                      <td className="p-1.5 min-w-[240px] space-y-1">
+                        {inventory.length > 0 && (
+                          <select
+                            value={it.inventoryItemId || ""}
+                            onChange={(e) => {
+                              const selected = inventory.find((inv) => inv.id === e.target.value);
+                              if (selected) {
+                                updateIt({
+                                  inventoryItemId: selected.id,
+                                  codigo: selected.sku || it.codigo,
+                                  descricao: selected.nome,
+                                  ncm: selected.ncm || it.ncm || "48025610",
+                                  unidade: selected.unidade || "UN",
+                                  valorUnitario:
+                                    Number(selected.precoBaseVenda) ||
+                                    Number(selected.custoMedioUnitario) ||
+                                    it.valorUnitario,
+                                });
+                              } else {
+                                updateIt({ inventoryItemId: undefined });
+                              }
+                            }}
+                            className="w-full px-2 py-1 rounded border border-blue-200 bg-blue-50/40 text-[11px] font-semibold text-slate-700"
+                          >
+                            <option value="">Puxar produto do catálogo/estoque...</option>
+                            {inventory.map((inv) => (
+                              <option key={inv.id} value={inv.id}>
+                                {inv.sku} — {inv.nome} ({inv.quantidadeAtual} {inv.unidade})
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <input
                           type="text"
                           required
@@ -958,6 +1008,17 @@ export function NfeBillingView({
                           onChange={(e) => updateIt({ descricao: e.target.value })}
                           className="w-full px-2 py-1 rounded border border-slate-300"
                         />
+                        {matchedInv && invDisponivel !== null && (
+                          <span
+                            className={`block text-[10px] font-bold ${
+                              exceedsStock ? "text-rose-700" : "text-emerald-700"
+                            }`}
+                          >
+                            {exceedsStock
+                              ? `⚠ Atenção: qtd (${it.qtd}) excede estoque disponível (${invDisponivel} ${matchedInv.unidade})`
+                              : `✓ Estoque disponível: ${invDisponivel} ${matchedInv.unidade}`}
+                          </span>
+                        )}
                       </td>
                       <td className="p-1.5 w-24">
                         <input

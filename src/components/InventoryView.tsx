@@ -2,9 +2,11 @@ import { useMemo, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowDownCircle,
+  ArrowLeftRight,
   ArrowUpCircle,
   BookmarkCheck,
   Edit3,
+  ExternalLink,
   History,
   MapPin,
   PackageCheck,
@@ -20,8 +22,19 @@ import {
   computeWarrantyEndDate,
   formatCurrency,
   formatDate,
+  formatShortDate,
+  sanitizeHttpUrl,
 } from "../data/seed";
-import type { InventoryItem, SupplierWarranty, Tender, WarrantyUnit } from "../types";
+import type {
+  FinancialRecord,
+  InventoryItem,
+  IssuedNfe,
+  Supplier,
+  SupplierWarranty,
+  Tender,
+  WarrantyUnit,
+} from "../types";
+import { SupplyIntelligencePanel } from "./SupplyIntelligencePanel";
 
 export interface StockEntryPayload {
   itemId: string;
@@ -52,6 +65,9 @@ export interface StockReservePayload {
 interface InventoryViewProps {
   inventory: InventoryItem[];
   tenders: Tender[];
+  suppliers?: Supplier[];
+  financialRecords?: FinancialRecord[];
+  issuedNfes?: IssuedNfe[];
   onSaveItem: (
     itemData: Omit<InventoryItem, "id" | "ultimaAtualizacao" | "reservas" | "movimentacoes">,
     editingId?: string
@@ -98,6 +114,9 @@ function suggestSku(categoria: string, nome: string): string {
 export function InventoryView({
   inventory,
   tenders,
+  suppliers = [],
+  financialRecords = [],
+  issuedNfes = [],
   onSaveItem,
   onDeleteItem,
   onStockEntry,
@@ -116,6 +135,7 @@ export function InventoryView({
   const [pendingDeleteItem, setPendingDeleteItem] = useState<InventoryItem | null>(null);
   const [formState, setFormState] = useState({
     sku: "",
+    ncm: "",
     nome: "",
     categoria: "Material de Escritório",
     unidade: "UN",
@@ -123,6 +143,8 @@ export function InventoryView({
     quantidadeAtual: "0",
     estoqueMinimo: "5",
     custoMedioUnitario: "0",
+    precoBaseVenda: "0",
+    linkCompra: "",
     licitacaoId: "",
     nfCompra: "",
     fornecedorNome: "",
@@ -186,6 +208,7 @@ export function InventoryView({
   });
 
   const [historyItem, setHistoryItem] = useState<InventoryItem | null>(null);
+  const [crossAuditItem, setCrossAuditItem] = useState<InventoryItem | null>(null);
 
   const metrics = useMemo(() => {
     let totalUnits = 0;
@@ -240,6 +263,7 @@ export function InventoryView({
     setEditingItemId(null);
     setFormState({
       sku: "",
+      ncm: "",
       nome: "",
       categoria: "Material de Escritório",
       unidade: "UN",
@@ -247,6 +271,8 @@ export function InventoryView({
       quantidadeAtual: "0",
       estoqueMinimo: "5",
       custoMedioUnitario: "0",
+      precoBaseVenda: "0",
+      linkCompra: "",
       licitacaoId: "",
       nfCompra: "",
       fornecedorNome: "",
@@ -258,6 +284,7 @@ export function InventoryView({
     setEditingItemId(item.id);
     setFormState({
       sku: item.sku,
+      ncm: item.ncm || "",
       nome: item.nome,
       categoria: item.categoria || "Material de Escritório",
       unidade: item.unidade || "UN",
@@ -265,6 +292,8 @@ export function InventoryView({
       quantidadeAtual: String(item.quantidadeAtual ?? 0),
       estoqueMinimo: String(item.estoqueMinimo ?? 0),
       custoMedioUnitario: String(item.custoMedioUnitario ?? 0),
+      precoBaseVenda: String(item.precoBaseVenda ?? 0),
+      linkCompra: item.linkCompra || "",
       licitacaoId: item.licitacaoId || "",
       nfCompra: item.nfCompra || "",
       fornecedorNome: item.fornecedorNome || "",
@@ -282,6 +311,7 @@ export function InventoryView({
     onSaveItem(
       {
         sku: finalSku.toUpperCase(),
+        ncm: formState.ncm.trim() || undefined,
         nome: formState.nome.trim(),
         categoria: formState.categoria,
         unidade: formState.unidade.trim().toUpperCase() || "UN",
@@ -289,6 +319,8 @@ export function InventoryView({
         quantidadeAtual: Math.max(0, Number(formState.quantidadeAtual) || 0),
         estoqueMinimo: Math.max(0, Number(formState.estoqueMinimo) || 0),
         custoMedioUnitario: Math.max(0, Number(formState.custoMedioUnitario) || 0),
+        precoBaseVenda: Math.max(0, Number(formState.precoBaseVenda) || 0) || undefined,
+        linkCompra: formState.linkCompra.trim() || undefined,
         licitacaoId: linkedTender?.id || undefined,
         numeroPregao: linkedTender?.numeroPregao || undefined,
         nfCompra: formState.nfCompra.trim() || undefined,
@@ -398,6 +430,14 @@ export function InventoryView({
           </p>
         </button>
       </div>
+
+      {/* INTELIGÊNCIA DE SUPRIMENTOS & BUSCA REVERSA */}
+      <SupplyIntelligencePanel
+        inventory={inventory}
+        suppliers={suppliers}
+        financialRecords={financialRecords}
+        mode="estoque"
+      />
 
       {/* FORMULÁRIO DE CADASTRO / EDIÇÃO DE ITEM */}
       {showItemForm && (
@@ -519,13 +559,30 @@ export function InventoryView({
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Fornecedor de Origem</label>
+              <label className="block font-bold text-slate-700 mb-1">Fornecedor Principal</label>
               <input
                 type="text"
+                list="inventory-suppliers-list"
                 placeholder="Ex: Kalunga Atacado B2B"
                 value={formState.fornecedorNome}
                 onChange={(e) => setFormState({ ...formState, fornecedorNome: e.target.value })}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs"
+              />
+              <datalist id="inventory-suppliers-list">
+                {suppliers.map((sup) => (
+                  <option key={sup.id} value={sup.nomeFantasia || sup.razaoSocial} />
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">NCM (Fiscal)</label>
+              <input
+                type="text"
+                placeholder="Ex: 48025610"
+                value={formState.ncm}
+                onChange={(e) => setFormState({ ...formState, ncm: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono tabular-nums"
               />
             </div>
 
@@ -559,7 +616,7 @@ export function InventoryView({
 
             <div>
               <label className="block font-bold text-emerald-800 mb-1">
-                Custo Médio Unitário (R$)
+                Custo Unitário de Aquisição (R$)
               </label>
               <input
                 type="number"
@@ -571,6 +628,36 @@ export function InventoryView({
                   setFormState({ ...formState, custoMedioUnitario: e.target.value })
                 }
                 className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50/30 text-xs font-bold tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-blue-800 mb-1">
+                Preço Base de Venda (R$)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="Auto-preenche NF-e e Proposta"
+                value={formState.precoBaseVenda}
+                onChange={(e) =>
+                  setFormState({ ...formState, precoBaseVenda: e.target.value })
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-blue-200 bg-blue-50/30 text-xs font-bold tabular-nums"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-bold text-slate-700 mb-1">
+                Link Direto do Fornecedor (URL de Compra)
+              </label>
+              <input
+                type="url"
+                placeholder="https://fornecedor.com.br/produto..."
+                value={formState.linkCompra}
+                onChange={(e) => setFormState({ ...formState, linkCompra: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs"
               />
             </div>
 
@@ -843,7 +930,24 @@ export function InventoryView({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-end gap-3 text-xs pt-1">
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 text-xs pt-1">
+                    {sanitizeHttpUrl(item.linkCompra) && (
+                      <a
+                        href={sanitizeHttpUrl(item.linkCompra) || undefined}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#041128] text-white font-bold text-[11px]"
+                      >
+                        Abrir Link de Compra <ExternalLink className="w-3 h-3 text-[#00D4AA]" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCrossAuditItem(item)}
+                      className="inline-flex items-center gap-1 text-indigo-700 font-bold"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" /> Cruzamento
+                    </button>
                     <button
                       type="button"
                       onClick={() => setHistoryItem(item)}
@@ -902,16 +1006,28 @@ export function InventoryView({
                       <tr key={item.id} className="hover:bg-slate-50/70 align-top">
                         <td className="p-3.5 max-w-[300px]">
                           <div className="text-[11px] font-mono font-bold text-[#0062D6]">
-                            {item.sku} · {item.categoria}
+                            {item.sku} {item.ncm ? `· NCM ${item.ncm}` : ""} · {item.categoria}
                           </div>
                           <div className="font-bold text-slate-900 text-[13px] mt-0.5">
                             {item.nome}
                           </div>
-                          {item.fornecedorNome && (
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              Forn.: {item.fornecedorNome}
-                            </div>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                            {item.fornecedorNome && (
+                              <span className="text-[11px] text-slate-500">
+                                Forn.: {item.fornecedorNome}
+                              </span>
+                            )}
+                            {sanitizeHttpUrl(item.linkCompra) && (
+                              <a
+                                href={sanitizeHttpUrl(item.linkCompra) || undefined}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#041128] text-white text-[10px] font-bold"
+                              >
+                                Abrir Link de Compra <ExternalLink className="w-2.5 h-2.5 text-[#00D4AA]" />
+                              </a>
+                            )}
+                          </div>
                         </td>
 
                         <td className="p-3.5">
@@ -1043,6 +1159,14 @@ export function InventoryView({
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white text-[11px] font-bold cursor-pointer"
                             >
                               <BookmarkCheck className="w-3.5 h-3.5 text-[#00D4AA]" /> Reservar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCrossAuditItem(item)}
+                              title="Extrato / Cruzamento (Entradas x Saídas)"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 text-[11px] font-bold cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5" /> Cruzamento
                             </button>
                             <button
                               type="button"
@@ -1641,6 +1765,201 @@ export function InventoryView({
           </div>
         </div>
       )}
+
+      {/* MODAL: EXTRATO / CRUZAMENTO DE ESTOQUE (ENTRADAS X SAÍDAS) */}
+      {crossAuditItem && (() => {
+        const itemNormName = crossAuditItem.nome.toLowerCase().trim();
+        const itemNormSku = (crossAuditItem.sku || "").toLowerCase().trim();
+
+        const nfEntradas: Array<{
+          id: string;
+          nf: string;
+          data: string;
+          fornecedor: string;
+          qtd: number;
+          valorUnitario: number;
+        }> = [];
+        for (const rec of financialRecords) {
+          for (const line of rec.itensEntrada || []) {
+            const match =
+              line.inventoryItemId === crossAuditItem.id ||
+              (itemNormSku && (line.sku || "").toLowerCase().trim() === itemNormSku) ||
+              line.descricao.toLowerCase().trim() === itemNormName;
+            if (match) {
+              nfEntradas.push({
+                id: `${rec.id}-${line.id}`,
+                nf: rec.numeroNfCompra || "S/N",
+                data: rec.dataEmissao || rec.dataRegistro,
+                fornecedor: rec.fornecedor || "Fornecedor",
+                qtd: Number(line.qtd) || 0,
+                valorUnitario: Number(line.valorUnitario) || 0,
+              });
+            }
+          }
+        }
+
+        const nfSaidas: Array<{
+          id: string;
+          nf: string;
+          data: string;
+          destinatario: string;
+          qtd: number;
+          valorUnitario: number;
+        }> = [];
+        for (const nfe of issuedNfes) {
+          if (nfe.status === "Cancelada") continue;
+          for (const line of nfe.itens || []) {
+            const match =
+              line.inventoryItemId === crossAuditItem.id ||
+              (itemNormSku && (line.codigo || "").toLowerCase().trim() === itemNormSku) ||
+              line.descricao.toLowerCase().trim() === itemNormName;
+            if (match) {
+              nfSaidas.push({
+                id: `${nfe.id}-${line.id}`,
+                nf: nfe.numero,
+                data: nfe.dataEmissao,
+                destinatario: nfe.destinatarioNome,
+                qtd: Number(line.qtd) || 0,
+                valorUnitario: Number(line.valorUnitario) || 0,
+              });
+            }
+          }
+        }
+
+        const movEntradas = (crossAuditItem.movimentacoes || []).filter((m) => m.tipo === "entrada");
+        const movSaidas = (crossAuditItem.movimentacoes || []).filter((m) => m.tipo === "saida");
+        const totalEntradasMov = movEntradas.reduce((acc, m) => acc + (Number(m.qtd) || 0), 0);
+        const totalSaidasMov = movSaidas.reduce((acc, m) => acc + (Number(m.qtd) || 0), 0);
+        const totalEntradasNf = nfEntradas.reduce((acc, x) => acc + x.qtd, 0);
+        const totalSaidasNf = nfSaidas.reduce((acc, x) => acc + x.qtd, 0);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-3xl w-full p-6 space-y-4 max-h-[88vh] flex flex-col">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-indigo-700">
+                    Extrato / Cruzamento de Estoque (Entradas x Saídas)
+                  </span>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    {crossAuditItem.nome} ({crossAuditItem.sku})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCrossAuditItem(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs tabular-nums shrink-0">
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <span className="text-[10px] font-bold text-emerald-700 uppercase block">
+                    Entradas (NFs)
+                  </span>
+                  <strong className="text-base text-emerald-900">
+                    +{totalEntradasNf} {crossAuditItem.unidade}
+                  </strong>
+                  <span className="block text-[10px] text-emerald-700">
+                    Movs. totais: +{totalEntradasMov}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200">
+                  <span className="text-[10px] font-bold text-rose-700 uppercase block">
+                    Saídas (NFs)
+                  </span>
+                  <strong className="text-base text-rose-900">
+                    -{totalSaidasNf} {crossAuditItem.unidade}
+                  </strong>
+                  <span className="block text-[10px] text-rose-700">
+                    Movs. totais: -{totalSaidasMov}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200">
+                  <span className="text-[10px] font-bold text-blue-700 uppercase block">
+                    Saldo Físico Atual
+                  </span>
+                  <strong className="text-base text-blue-950">
+                    {crossAuditItem.quantidadeAtual} {crossAuditItem.unidade}
+                  </strong>
+                  <span className="block text-[10px] text-blue-700">
+                    Disponível: {getAvailableQty(crossAuditItem)}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                    Custo Médio / Venda
+                  </span>
+                  <strong className="text-sm text-slate-900 block">
+                    {formatCurrency(crossAuditItem.custoMedioUnitario)}
+                  </strong>
+                  <span className="block text-[10px] text-slate-600">
+                    Base: {crossAuditItem.precoBaseVenda ? formatCurrency(crossAuditItem.precoBaseVenda) : "—"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-4 pr-1 text-xs">
+                <div className="space-y-2">
+                  <h4 className="font-extrabold text-emerald-800 uppercase text-[11px]">
+                    Notas Fiscais de Entrada ({nfEntradas.length})
+                  </h4>
+                  {nfEntradas.length === 0 ? (
+                    <p className="text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                      Nenhuma NF de Entrada vinculada diretamente a este item ainda.
+                    </p>
+                  ) : (
+                    nfEntradas.map((en) => (
+                      <div
+                        key={en.id}
+                        className="p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200 flex items-center justify-between gap-2 tabular-nums"
+                      >
+                        <div className="min-w-0">
+                          <strong className="text-slate-900 block">NF #{en.nf} · {en.fornecedor}</strong>
+                          <span className="text-[11px] text-slate-500">{formatShortDate(en.data)}</span>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <strong className="text-emerald-700 block">+{en.qtd} {crossAuditItem.unidade}</strong>
+                          <span className="text-[11px] text-slate-600">{formatCurrency(en.valorUnitario)}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="font-extrabold text-rose-800 uppercase text-[11px]">
+                    Notas Fiscais de Saída Emitidas ({nfSaidas.length})
+                  </h4>
+                  {nfSaidas.length === 0 ? (
+                    <p className="text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                      Nenhuma NF-e de Saída emitida para este item ainda.
+                    </p>
+                  ) : (
+                    nfSaidas.map((sa) => (
+                      <div
+                        key={sa.id}
+                        className="p-2.5 rounded-xl bg-rose-50/50 border border-rose-200 flex items-center justify-between gap-2 tabular-nums"
+                      >
+                        <div className="min-w-0">
+                          <strong className="text-slate-900 block">NF-e #{sa.nf} · {sa.destinatario}</strong>
+                          <span className="text-[11px] text-slate-500">{formatShortDate(sa.data)}</span>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <strong className="text-rose-700 block">-{sa.qtd} {crossAuditItem.unidade}</strong>
+                          <span className="text-[11px] text-slate-600">{formatCurrency(sa.valorUnitario)}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL CONFIRMAÇÃO DE EXCLUSÃO DE ITEM DE ESTOQUE */}
       {pendingDeleteItem && (

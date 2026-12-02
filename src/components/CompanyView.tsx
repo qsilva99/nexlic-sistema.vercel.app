@@ -7,6 +7,8 @@ import {
   Cloud,
   Copy,
   Database,
+  DatabaseBackup,
+  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -75,6 +77,7 @@ interface CompanyViewProps {
   onUpdateCompany: (patch: Partial<CompanyProfile>) => void;
   onUpdateGlobalParams?: (patch: Partial<GlobalParams>) => void;
   onUpdateDocValidity?: (docId: string, validade: string) => void;
+  onUpdateDocEmission?: (docId: string, emissao: string) => void;
   onUpdateDocCategory?: (docId: string, categoria: ComplianceDocCategory) => void;
   onAttachAndReadDoc?: (
     docId: string | null,
@@ -83,6 +86,9 @@ interface CompanyViewProps {
   ) => Promise<void>;
   onDeleteDoc?: (docId: string) => void;
   onDownloadStorageFile?: (path: string, fileName: string) => Promise<void>;
+  onPreviewStorageFile?: (path: string) => Promise<{ url: string; mimeType: string }>;
+  lastBackupAt?: string | null;
+  onExportFullBackup?: () => void;
   onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -169,10 +175,14 @@ export function CompanyView({
   onUpdateCompany,
   onUpdateGlobalParams,
   onUpdateDocValidity,
+  onUpdateDocEmission,
   onUpdateDocCategory,
   onAttachAndReadDoc,
   onDeleteDoc,
   onDownloadStorageFile,
+  onPreviewStorageFile,
+  lastBackupAt,
+  onExportFullBackup,
   onNotifyToast,
 }: CompanyViewProps) {
   const [subTab, setSubTab] = useState<CompanySubTab>("dados-representantes");
@@ -885,10 +895,12 @@ export function CompanyView({
               compactEmbedded
               docs={complianceDocs}
               onUpdateValidity={onUpdateDocValidity}
+              onUpdateEmission={onUpdateDocEmission}
               onUpdateCategory={onUpdateDocCategory}
               onAttachAndReadDoc={onAttachAndReadDoc}
               onDeleteDoc={onDeleteDoc}
               onDownloadStorageFile={onDownloadStorageFile}
+              onPreviewStorageFile={onPreviewStorageFile}
             />
           ) : (
             <p className="text-xs text-slate-500">
@@ -1433,6 +1445,67 @@ export function CompanyView({
               </div>
             )}
           </div>
+
+          {/* BACKUP COMPLETO DO SISTEMA (VISÍVEL APENAS PARA ADMIN) */}
+          {activeRole === "admin" && onExportFullBackup && (() => {
+            const parsedTs = lastBackupAt ? new Date(lastBackupAt).getTime() : NaN;
+            const daysSinceBackup = Number.isFinite(parsedTs)
+              ? Math.floor((Date.now() - parsedTs) / 86400000)
+              : null;
+            const needsReminder = daysSinceBackup === null || daysSinceBackup >= 7;
+
+            return (
+              <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        needsReminder
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      <DatabaseBackup className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-bold text-slate-900">
+                          Backup Completo NEXLIC (Exclusivo Admin)
+                        </h3>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            needsReminder
+                              ? "bg-amber-100 text-amber-900 border border-amber-300"
+                              : "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                          }`}
+                        >
+                          {daysSinceBackup === null
+                            ? "Nenhum backup realizado ainda"
+                            : daysSinceBackup === 0
+                              ? "Backup realizado hoje"
+                              : `Último backup há ${daysSinceBackup} dia(s)`}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Exporta em 1 clique o arquivo JSON consolidado + planilhas CSV individuais de
+                        Licitações, Financeiro, Estoque, Fornecedores, Notas Fiscais, Contratos/Atas
+                        e Certidões.
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onExportFullBackup}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold shadow-xs cursor-pointer shrink-0"
+                  >
+                    <Download className="w-4 h-4 text-[#00D4AA]" />
+                    Exportar tudo (JSON + CSVs)
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* ÚLTIMAS AÇÕES REGISTRADAS (AUDITORIA) */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">

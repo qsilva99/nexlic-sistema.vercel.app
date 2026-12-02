@@ -1,14 +1,26 @@
-import { useMemo, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
   Cloud,
   Download,
+  Eye,
   FileCheck,
   FolderOpen,
   Loader2,
+  Lock,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
+import {
+  MANDATORY_COMPLIANCE_DOCS,
+  MANDATORY_COMPLIANCE_DOC_IDS,
+  ensureMandatoryComplianceDocs,
+  getComplianceDocSemaphore,
+} from "../data/seed";
 import type { ComplianceDoc, ComplianceDocCategory } from "../types";
 
 export const COMPLIANCE_DOC_CATEGORIES: ComplianceDocCategory[] = [
@@ -20,6 +32,7 @@ export const COMPLIANCE_DOC_CATEGORIES: ComplianceDocCategory[] = [
 interface ComplianceDocsViewProps {
   docs: ComplianceDoc[];
   onUpdateValidity: (docId: string, validade: string) => void;
+  onUpdateEmission?: (docId: string, emissao: string) => void;
   onUpdateCategory?: (docId: string, categoria: ComplianceDocCategory) => void;
   onAttachAndReadDoc: (
     docId: string | null,
@@ -28,36 +41,76 @@ interface ComplianceDocsViewProps {
   ) => Promise<void>;
   onDeleteDoc: (docId: string) => void;
   onDownloadStorageFile?: (path: string, fileName: string) => Promise<void>;
+  onPreviewStorageFile?: (path: string) => Promise<{ url: string; mimeType: string }>;
   compactEmbedded?: boolean;
 }
 
-function isSafeDataUrl(url?: string): boolean {
+function isSafePreviewUrl(url?: string): boolean {
   if (!url) return false;
   return (
     url.startsWith("data:application/pdf;") ||
     url.startsWith("data:image/png;") ||
     url.startsWith("data:image/jpeg;") ||
     url.startsWith("data:image/webp;") ||
-    url.startsWith("data:text/plain;")
+    url.startsWith("data:text/plain;") ||
+    url.startsWith("blob:")
   );
 }
 
 export function ComplianceDocsView({
   docs,
   onUpdateValidity,
+  onUpdateEmission,
   onUpdateCategory,
   onAttachAndReadDoc,
   onDeleteDoc,
   onDownloadStorageFile,
+  onPreviewStorageFile,
   compactEmbedded = false,
 }: ComplianceDocsViewProps) {
   const [readingTarget, setReadingTarget] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [previewModal, setPreviewModal] = useState<{
+    doc: ComplianceDoc;
+    url: string;
+    mimeType: string;
+    isObjectUrl: boolean;
+  } | null>(null);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<
-    "Todas" | ComplianceDocCategory
+    "Todas" | "Obrigatórias (6)" | ComplianceDocCategory
   >("Todas");
   const [newDocCategory, setNewDocCategory] =
-    useState<ComplianceDocCategory>("Certidões Negativas");
+    useState<ComplianceDocCategory>("Atestados de Capacidade Técnica");
+
+  const mergedDocs = useMemo(() => ensureMandatoryComplianceDocs(docs), [docs]);
+
+  useEffect(() => {
+    return () => {
+      if (previewModal?.isObjectUrl && previewModal.url.startsWith("blob:")) {
+        URL.revokeObjectURL(previewModal.url);
+      }
+    };
+  }, [previewModal]);
+
+  const mandatoryStats = useMemo(() => {
+    const fixed = mergedDocs.filter(
+      (d) => d.obrigatorioFixo || MANDATORY_COMPLIANCE_DOC_IDS.has(d.id)
+    );
+    const total = MANDATORY_COMPLIANCE_DOCS.length;
+    let ok = 0;
+    let missing = 0;
+    let expiring = 0;
+    let expired = 0;
+    for (const d of fixed) {
+      const sem = getComplianceDocSemaphore(d);
+      if (sem.isOk) ok += 1;
+      else if (sem.status === "Falta") missing += 1;
+      else if (sem.status === "Vencido") expired += 1;
+      else expiring += 1;
+    }
+    return { total, ok, missing, expiring, expired };
+  }, [mergedDocs]);
 
   const counts = useMemo(() => {
     const map: Record<ComplianceDocCategory, number> = {
@@ -65,17 +118,24 @@ export function ComplianceDocsView({
       "Documentos Fixos": 0,
       "Atestados de Capacidade Técnica": 0,
     };
-    for (const d of docs) {
+    for (const d of mergedDocs) {
       const cat: ComplianceDocCategory = d.categoria || "Certidões Negativas";
       map[cat] = (map[cat] || 0) + 1;
     }
     return map;
-  }, [docs]);
+  }, [mergedDocs]);
 
   const filteredDocs = useMemo(() => {
-    if (activeCategoryFilter === "Todas") return docs;
-    return docs.filter((d) => (d.categoria || "Certidões Negativas") === activeCategoryFilter);
-  }, [docs, activeCategoryFilter]);
+    if (activeCategoryFilter === "Todas") return mergedDocs;
+    if (activeCategoryFilter === "Obrigatórias (6)") {
+      return mergedDocs.filter(
+        (d) => d.obrigatorioFixo || MANDATORY_COMPLIANCE_DOC_IDS.has(d.id)
+      );
+    }
+    return mergedDocs.filter(
+      (d) => (d.categoria || "Certidões Negativas") === activeCategoryFilter
+    );
+  }, [mergedDocs, activeCategoryFilter]);
 
   const handleFileChange = async (docId: string | null, e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -90,42 +150,119 @@ export function ComplianceDocsView({
   };
 
   const handleStorageDownload = async (doc: ComplianceDoc) => {
-    if (!doc.arquivoPath || !onDownloadStorageFile) return;
-    setDownloadingId(doc.id);
-    try {
-      await onDownloadStorageFile(doc.arquivoPath, doc.arquivoNome || `${doc.nome}.pdf`);
-    } finally {
-      setDownloadingId(null);
+    if (doc.arquivoPath && onDownloadStorageFile) {
+      setDownloadingId(doc.id);
+      try {
+        await onDownloadStorageFile(doc.arquivoPath, doc.arquivoNome || `${doc.nome}.pdf`);
+      } finally {
+        setDownloadingId(null);
+      }
+      return;
     }
+    if (doc.arquivoDataUrl && isSafePreviewUrl(doc.arquivoDataUrl)) {
+      const a = document.createElement("a");
+      a.href = doc.arquivoDataUrl;
+      a.download = doc.arquivoNome || `${doc.nome}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  };
+
+  const handleOpenPreview = async (doc: ComplianceDoc) => {
+    if (isSafePreviewUrl(doc.arquivoDataUrl)) {
+      const mime = doc.arquivoDataUrl?.startsWith("data:image/")
+        ? "image/png"
+        : doc.arquivoDataUrl?.startsWith("data:application/pdf")
+          ? "application/pdf"
+          : "text/plain";
+      setPreviewModal({
+        doc,
+        url: doc.arquivoDataUrl!,
+        mimeType: mime,
+        isObjectUrl: false,
+      });
+      return;
+    }
+
+    if (doc.arquivoPath && onPreviewStorageFile) {
+      setPreviewingId(doc.id);
+      try {
+        const res = await onPreviewStorageFile(doc.arquivoPath);
+        setPreviewModal({
+          doc,
+          url: res.url,
+          mimeType: res.mimeType,
+          isObjectUrl: true,
+        });
+      } catch {
+        // Fallback to download if inline preview fails
+        await handleStorageDownload(doc);
+      } finally {
+        setPreviewingId(null);
+      }
+    }
+  };
+
+  const closePreviewModal = () => {
+    if (previewModal?.isObjectUrl && previewModal.url.startsWith("blob:")) {
+      URL.revokeObjectURL(previewModal.url);
+    }
+    setPreviewModal(null);
   };
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           {!compactEmbedded ? (
             <>
-              <span className="inline-block px-2.5 py-0.5 rounded-md text-xs font-bold bg-blue-50 text-[#0062D6] border border-blue-200">
-                Compliance Lei 14.133/2021
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-block px-2.5 py-0.5 rounded-md text-xs font-bold bg-blue-50 text-[#0062D6] border border-blue-200">
+                  Cofre de Habilitação • Lei 14.133/2021
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-extrabold tabular-nums border ${
+                    mandatoryStats.ok === mandatoryStats.total
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      : mandatoryStats.expired > 0 || mandatoryStats.missing > 0
+                        ? "bg-rose-50 text-rose-800 border-rose-200"
+                        : "bg-amber-50 text-amber-900 border-amber-200"
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {mandatoryStats.ok}/{mandatoryStats.total} obrigatórios em dia
+                </span>
+              </div>
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
                 Documentos & Certidões de Habilitação
               </h1>
               <p className="text-sm text-slate-600">
-                Anexe certidões, documentos fixos e atestados técnicos em PDF/imagem para leitura
-                automática de validade com IA e backup no Supabase Storage.
+                Os 6 documentos obrigatórios ficam fixos no cofre com semáforo automático de
+                validade, envio até 10 MB para a nuvem Supabase e leitura automática via IA.
               </p>
             </>
           ) : (
-            <>
-              <h2 className="text-base font-bold text-slate-900">
-                Dossiê de Habilitação & Atestados de Capacidade Técnica
-              </h2>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900">
+                  Cofre de Habilitação & Atestados Técnicos
+                </h2>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums border ${
+                    mandatoryStats.ok === mandatoryStats.total
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      : "bg-amber-50 text-amber-900 border-amber-200"
+                  }`}
+                >
+                  {mandatoryStats.ok}/{mandatoryStats.total} em dia
+                </span>
+              </div>
               <p className="text-xs text-slate-600">
-                Organize Certidões Negativas, Documentos Fixos (Contrato Social, Balanço) e Atestados
-                Técnicos com leitura de validade via IA e nuvem Supabase.
+                6 certidões/documentos fixos obrigatórios + atestados técnicos adicionais com
+                backup Supabase Storage.
               </p>
-            </>
+            </div>
           )}
         </div>
 
@@ -133,7 +270,7 @@ export function ComplianceDocsView({
           <select
             value={newDocCategory}
             onChange={(e) => setNewDocCategory(e.target.value as ComplianceDocCategory)}
-            aria-label="Categoria para novo documento"
+            aria-label="Categoria para novo documento adicional"
             className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
           >
             {COMPLIANCE_DOC_CATEGORIES.map((cat) => (
@@ -143,7 +280,7 @@ export function ComplianceDocsView({
             ))}
           </select>
 
-          <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer transition shrink-0">
+          <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer transition shrink-0 whitespace-nowrap">
             {readingTarget === "new" ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
@@ -151,8 +288,8 @@ export function ComplianceDocsView({
             )}
             <span>
               {readingTarget === "new"
-                ? "Lendo validade com IA..."
-                : "+ Anexar & Ler Validade"}
+                ? "Enviando e lendo..."
+                : "+ Anexar Documento Extra"}
             </span>
             <input
               type="file"
@@ -162,6 +299,46 @@ export function ComplianceDocsView({
               className="hidden"
             />
           </label>
+        </div>
+      </div>
+
+      {/* RESUMO DO COFRE (SEMÁFORO) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-slate-500 block">OBRIGATÓRIOS EM DIA</span>
+            <span className="text-lg font-extrabold text-emerald-700 tabular-nums">
+              {mandatoryStats.ok}/{mandatoryStats.total}
+            </span>
+          </div>
+          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-slate-500 block">FALTANDO ANEXO</span>
+            <span className="text-lg font-extrabold text-slate-800 tabular-nums">
+              {mandatoryStats.missing}
+            </span>
+          </div>
+          <Upload className="w-5 h-5 text-slate-500 shrink-0" />
+        </div>
+        <div className="bg-white rounded-xl border border-amber-200 p-3.5 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-amber-800 block">VENCE ATÉ 15D</span>
+            <span className="text-lg font-extrabold text-amber-700 tabular-nums">
+              {mandatoryStats.expiring}
+            </span>
+          </div>
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+        </div>
+        <div className="bg-white rounded-xl border border-rose-200 p-3.5 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-rose-800 block">VENCIDOS</span>
+            <span className="text-lg font-extrabold text-rose-700 tabular-nums">
+              {mandatoryStats.expired}
+            </span>
+          </div>
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
         </div>
       </div>
 
@@ -176,7 +353,18 @@ export function ComplianceDocsView({
               : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
           }`}
         >
-          Todas ({docs.length})
+          Todos ({mergedDocs.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveCategoryFilter("Obrigatórias (6)")}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+            activeCategoryFilter === "Obrigatórias (6)"
+              ? "bg-[#0077FF] text-white border-[#0077FF]"
+              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+          }`}
+        >
+          6 Obrigatórios ({mandatoryStats.ok}/{mandatoryStats.total} ok)
         </button>
         {COMPLIANCE_DOC_CATEGORIES.map((cat) => (
           <button
@@ -198,11 +386,11 @@ export function ComplianceDocsView({
         <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-2">
           <FolderOpen className="w-7 h-7 text-slate-400 mx-auto" />
           <p className="text-sm font-bold text-slate-700">
-            Nenhum documento cadastrado nesta categoria
+            Nenhum documento extra cadastrado nesta categoria
           </p>
           <p className="text-xs text-slate-500">
-            Selecione a categoria acima e clique em <strong>+ Anexar & Ler Validade</strong> para
-            registrar certidões, contrato social, balanço ou atestados de capacidade técnica.
+            Use <strong>+ Anexar Documento Extra</strong> para enviar atestados técnicos ou
+            documentos complementares (PDF ou imagem até 10 MB).
           </p>
         </div>
       ) : (
@@ -210,14 +398,12 @@ export function ComplianceDocsView({
           {/* MOBILE CARDS (<md) */}
           <div className="md:hidden space-y-3">
             {filteredDocs.map((doc) => {
-              const validTime = doc.validade ? new Date(doc.validade).getTime() : NaN;
-              const diffDays = Number.isFinite(validTime)
-                ? Math.ceil((validTime - Date.now()) / 86400000)
-                : 999;
-              const isExpired = Number.isFinite(validTime) && diffDays < 0;
-              const isWarning = Number.isFinite(validTime) && diffDays >= 0 && diffDays <= 15;
+              const isMandatory =
+                Boolean(doc.obrigatorioFixo) || MANDATORY_COMPLIANCE_DOC_IDS.has(doc.id);
+              const sem = getComplianceDocSemaphore(doc);
               const isReadingThis = readingTarget === doc.id;
-              const safeUrl = isSafeDataUrl(doc.arquivoDataUrl) ? doc.arquivoDataUrl : undefined;
+              const canPreview =
+                isSafePreviewUrl(doc.arquivoDataUrl) || Boolean(doc.arquivoPath);
               const docCategory: ComplianceDocCategory = doc.categoria || "Certidões Negativas";
 
               return (
@@ -226,32 +412,28 @@ export function ComplianceDocsView({
                   className="bg-white rounded-xl border border-slate-200/90 p-4 space-y-3 shadow-xs text-xs"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="font-bold text-slate-900 block">{doc.nome}</span>
-                      <span className="text-[11px] text-slate-500">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isMandatory && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                            <Lock className="w-2.5 h-2.5" /> Fixo
+                          </span>
+                        )}
+                        <span className="font-bold text-slate-900">{doc.nome}</span>
+                      </div>
+                      <span className="text-[11px] text-slate-500 block mt-0.5">
                         {docCategory} · {doc.orgaoEmissor}
                       </span>
                     </div>
-                    {!doc.validade ? (
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold whitespace-nowrap">
-                        Permanente
-                      </span>
-                    ) : isExpired ? (
-                      <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold tabular-nums whitespace-nowrap">
-                        Vencido ({Math.abs(diffDays)}d)
-                      </span>
-                    ) : isWarning ? (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold tabular-nums whitespace-nowrap">
-                        Vence em {diffDays}d
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold tabular-nums whitespace-nowrap">
-                        Válido ({diffDays}d)
-                      </span>
-                    )}
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-bold tabular-nums whitespace-nowrap shrink-0 ${sem.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${sem.dotClass}`} />
+                      {sem.badgeText}
+                    </span>
                   </div>
 
-                  {onUpdateCategory && (
+                  {onUpdateCategory && !isMandatory && (
                     <div>
                       <label className="block text-[10px] font-bold text-slate-500 mb-1">
                         Categoria
@@ -274,16 +456,29 @@ export function ComplianceDocsView({
 
                   <div className="grid grid-cols-2 gap-2 items-center">
                     <div>
-                      <span className="block text-[10px] font-bold text-slate-500">Emissão</span>
-                      <span className="font-semibold text-slate-700 tabular-nums">
-                        {doc.emissao || "-"}
+                      <span className="block text-[10px] font-bold text-slate-500 mb-1">
+                        Emissão
                       </span>
+                      {onUpdateEmission ? (
+                        <input
+                          type="date"
+                          value={doc.emissao || ""}
+                          onChange={(e) => onUpdateEmission(doc.id, e.target.value)}
+                          className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums"
+                        />
+                      ) : (
+                        <span className="font-semibold text-slate-700 tabular-nums">
+                          {doc.emissao || "-"}
+                        </span>
+                      )}
                     </div>
                     <div>
-                      <span className="block text-[10px] font-bold text-slate-500">Validade</span>
+                      <span className="block text-[10px] font-bold text-slate-500 mb-1">
+                        Validade
+                      </span>
                       <input
                         type="date"
-                        value={doc.validade}
+                        value={doc.validade || ""}
                         onChange={(e) => onUpdateValidity(doc.id, e.target.value)}
                         className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums"
                       />
@@ -291,13 +486,19 @@ export function ComplianceDocsView({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 text-[#0062D6] border border-blue-200 font-bold cursor-pointer">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0077FF] text-white font-bold cursor-pointer">
                       {isReadingThis ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Upload className="w-3.5 h-3.5" />
                       )}
-                      <span>{isReadingThis ? "Lendo..." : "Anexar & Ler"}</span>
+                      <span>
+                        {isReadingThis
+                          ? "Enviando..."
+                          : sem.hasFile
+                            ? "Substituir"
+                            : "Enviar documento"}
+                      </span>
                       <input
                         type="file"
                         accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"
@@ -307,38 +508,43 @@ export function ComplianceDocsView({
                       />
                     </label>
 
-                    <div className="flex items-center gap-2">
-                      {doc.arquivoPath && onDownloadStorageFile ? (
+                    <div className="flex items-center gap-1.5">
+                      {canPreview && (
+                        <button
+                          type="button"
+                          disabled={previewingId === doc.id}
+                          onClick={() => void handleOpenPreview(doc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-bold cursor-pointer"
+                        >
+                          {previewingId === doc.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                          Visualizar
+                        </button>
+                      )}
+                      {sem.hasFile && (
                         <button
                           type="button"
                           disabled={downloadingId === doc.id}
                           onClick={() => void handleStorageDownload(doc)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold cursor-pointer"
+                          title="Baixar arquivo"
                         >
-                          <Cloud className="w-3.5 h-3.5" />
-                          <Download className="w-3 h-3" />
+                          <Download className="w-3.5 h-3.5" />
                         </button>
-                      ) : (
-                        doc.arquivoNome &&
-                        safeUrl && (
-                          <a
-                            href={safeUrl}
-                            download={doc.arquivoNome}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold"
-                          >
-                            <FileCheck className="w-3.5 h-3.5" />
-                            <Download className="w-3 h-3" />
-                          </a>
-                        )
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onDeleteDoc(doc.id)}
-                        className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer"
-                        title="Remover documento"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {!isMandatory && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteDoc(doc.id)}
+                          className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          title="Remover documento adicional"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -348,43 +554,47 @@ export function ComplianceDocsView({
 
           {/* DESKTOP TABLE (md+) */}
           <div className="hidden md:block bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-x-auto">
-            <table className="w-full text-left text-xs min-w-[920px]">
+            <table className="w-full text-left text-xs min-w-[980px]">
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
                   <th className="p-3.5">Documento / Certidão</th>
                   <th className="p-3.5">Categoria</th>
-                  <th className="p-3.5">Órgão Emissor</th>
                   <th className="p-3.5">Emissão</th>
                   <th className="p-3.5">Validade</th>
-                  <th className="p-3.5">Status</th>
-                  <th className="p-3.5">Anexo & Nuvem</th>
+                  <th className="p-3.5">Semáforo</th>
+                  <th className="p-3.5">Anexo & Cofre (PDF / Imagem até 10 MB)</th>
                   <th className="p-3.5 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredDocs.map((doc) => {
-                  const validTime = doc.validade ? new Date(doc.validade).getTime() : NaN;
-                  const diffDays = Number.isFinite(validTime)
-                    ? Math.ceil((validTime - Date.now()) / 86400000)
-                    : 999;
-                  const isExpired = Number.isFinite(validTime) && diffDays < 0;
-                  const isWarning = Number.isFinite(validTime) && diffDays >= 0 && diffDays <= 15;
+                  const isMandatory =
+                    Boolean(doc.obrigatorioFixo) || MANDATORY_COMPLIANCE_DOC_IDS.has(doc.id);
+                  const sem = getComplianceDocSemaphore(doc);
                   const isReadingThis = readingTarget === doc.id;
-                  const safeUrl = isSafeDataUrl(doc.arquivoDataUrl)
-                    ? doc.arquivoDataUrl
-                    : undefined;
+                  const canPreview =
+                    isSafePreviewUrl(doc.arquivoDataUrl) || Boolean(doc.arquivoPath);
                   const docCategory: ComplianceDocCategory =
                     doc.categoria || "Certidões Negativas";
 
                   return (
-                    <tr key={doc.id} className="hover:bg-slate-50/70">
-                      <td className="p-3.5">
-                        <span className="font-bold text-slate-900 block">{doc.nome}</span>
-                        {doc.codigoAutenticacao && (
-                          <span className="text-[11px] text-slate-500 block">
-                            Autenticação: {doc.codigoAutenticacao}
-                          </span>
-                        )}
+                    <tr key={doc.id} className="hover:bg-slate-50/70 align-middle">
+                      <td className="p-3.5 max-w-[300px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isMandatory && (
+                            <span
+                              title="Documento obrigatório fixo (não removível)"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold shrink-0"
+                            >
+                              <Lock className="w-2.5 h-2.5" /> Fixo
+                            </span>
+                          )}
+                          <span className="font-bold text-slate-900">{doc.nome}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 block mt-0.5">
+                          {doc.orgaoEmissor}
+                          {doc.codigoAutenticacao ? ` · Aut.: ${doc.codigoAutenticacao}` : ""}
+                        </span>
                         {doc.observacaoLeitura && (
                           <span className="text-[11px] text-[#0062D6] block">
                             {doc.observacaoLeitura}
@@ -392,7 +602,7 @@ export function ComplianceDocsView({
                         )}
                       </td>
                       <td className="p-3.5">
-                        {onUpdateCategory ? (
+                        {onUpdateCategory && !isMandatory ? (
                           <select
                             value={docCategory}
                             onChange={(e) =>
@@ -412,44 +622,55 @@ export function ComplianceDocsView({
                           </span>
                         )}
                       </td>
-                      <td className="p-3.5 text-slate-600">{doc.orgaoEmissor}</td>
-                      <td className="p-3.5 text-slate-600 tabular-nums">{doc.emissao || "-"}</td>
                       <td className="p-3.5">
-                        <input
-                          type="date"
-                          value={doc.validade}
-                          onChange={(e) => onUpdateValidity(doc.id, e.target.value)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums"
-                        />
-                      </td>
-                      <td className="p-3.5">
-                        {!doc.validade ? (
-                          <span className="px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 font-bold whitespace-nowrap">
-                            Permanente
-                          </span>
-                        ) : isExpired ? (
-                          <span className="px-2.5 py-1 rounded-md bg-rose-100 text-rose-800 font-bold tabular-nums whitespace-nowrap">
-                            Vencido ({Math.abs(diffDays)}d)
-                          </span>
-                        ) : isWarning ? (
-                          <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 font-bold tabular-nums whitespace-nowrap">
-                            Vence em {diffDays} dias
-                          </span>
+                        {onUpdateEmission ? (
+                          <input
+                            type="date"
+                            value={doc.emissao || ""}
+                            onChange={(e) => onUpdateEmission(doc.id, e.target.value)}
+                            className="px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums"
+                          />
                         ) : (
-                          <span className="px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 font-bold tabular-nums whitespace-nowrap">
-                            Válido ({diffDays}d)
-                          </span>
+                          <span className="text-slate-600 tabular-nums">{doc.emissao || "-"}</span>
                         )}
                       </td>
                       <td className="p-3.5">
+                        <input
+                          type="date"
+                          value={doc.validade || ""}
+                          onChange={(e) => onUpdateValidity(doc.id, e.target.value)}
+                          className="px-2 py-1 rounded-lg border border-slate-300 text-xs font-semibold tabular-nums"
+                        />
+                      </td>
+                      <td className="p-3.5">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-bold tabular-nums whitespace-nowrap ${sem.badgeClass}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${sem.dotClass}`} />
+                          {sem.badgeText}
+                        </span>
+                      </td>
+                      <td className="p-3.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0062D6] font-bold cursor-pointer border border-blue-200">
+                          <label
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-bold cursor-pointer border whitespace-nowrap ${
+                              sem.hasFile
+                                ? "bg-blue-50 hover:bg-blue-100 text-[#0062D6] border-blue-200"
+                                : "bg-[#0077FF] hover:bg-[#0062D6] text-white border-[#0077FF]"
+                            }`}
+                          >
                             {isReadingThis ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
                               <Upload className="w-3.5 h-3.5" />
                             )}
-                            <span>{isReadingThis ? "Lendo..." : "Anexar & Ler"}</span>
+                            <span>
+                              {isReadingThis
+                                ? "Enviando..."
+                                : sem.hasFile
+                                  ? "Substituir"
+                                  : "Enviar documento"}
+                            </span>
                             <input
                               type="file"
                               accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"
@@ -459,50 +680,69 @@ export function ComplianceDocsView({
                             />
                           </label>
 
-                          {doc.arquivoPath && onDownloadStorageFile ? (
+                          {sem.hasFile && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 max-w-[140px]">
+                              {doc.arquivoPath ? (
+                                <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              ) : (
+                                <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              )}
+                              <span className="truncate">{doc.arquivoNome || "Anexado"}</span>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {canPreview && (
+                            <button
+                              type="button"
+                              disabled={previewingId === doc.id}
+                              onClick={() => void handleOpenPreview(doc)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                              title="Visualizar documento"
+                            >
+                              {previewingId === doc.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                              Visualizar
+                            </button>
+                          )}
+                          {sem.hasFile && (
                             <button
                               type="button"
                               disabled={downloadingId === doc.id}
                               onClick={() => void handleStorageDownload(doc)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold hover:bg-emerald-100 cursor-pointer"
-                              title={`Baixar do Supabase Storage: ${doc.arquivoNome || doc.nome}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold hover:bg-emerald-100 cursor-pointer"
+                              title="Baixar documento"
                             >
                               {downloadingId === doc.id ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <Cloud className="w-3.5 h-3.5" />
+                                <Download className="w-3.5 h-3.5" />
                               )}
-                              <span className="max-w-[120px] truncate">
-                                {doc.arquivoNome || "Arquivo Nuvem"}
-                              </span>
-                              <Download className="w-3 h-3" />
+                            </button>
+                          )}
+                          {!isMandatory ? (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteDoc(doc.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-700 hover:bg-rose-50 font-bold cursor-pointer"
+                              title="Remover documento extra"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           ) : (
-                            doc.arquivoNome &&
-                            safeUrl && (
-                              <a
-                                href={safeUrl}
-                                download={doc.arquivoNome}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold hover:bg-emerald-100"
-                                title={`Baixar ${doc.arquivoNome}`}
-                              >
-                                <FileCheck className="w-3.5 h-3.5" />
-                                <span className="max-w-[120px] truncate">{doc.arquivoNome}</span>
-                                <Download className="w-3 h-3" />
-                              </a>
-                            )
+                            <span
+                              className="inline-flex items-center px-2 py-1 text-[10px] font-bold text-slate-400"
+                              title="Documento fixo obrigatório"
+                            >
+                              Obrigatório
+                            </span>
                           )}
                         </div>
-                      </td>
-                      <td className="p-3.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onDeleteDoc(doc.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-700 hover:bg-rose-50 font-bold cursor-pointer"
-                          title="Remover documento"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </td>
                     </tr>
                   );
@@ -511,6 +751,56 @@ export function ComplianceDocsView({
             </table>
           </div>
         </>
+      )}
+
+      {/* MODAL VISUALIZADOR DE DOCUMENTO */}
+      {previewModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#041128] text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <p className="text-sm font-bold truncate">{previewModal.doc.nome}</p>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {previewModal.doc.arquivoNome || "Documento"} · Emissão:{" "}
+                  {previewModal.doc.emissao || "-"} · Validade:{" "}
+                  {previewModal.doc.validade || "Permanente"}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleStorageDownload(previewModal.doc)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Baixar
+                </button>
+                <button
+                  type="button"
+                  onClick={closePreviewModal}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="Fechar visualizador"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 overflow-auto flex items-center justify-center p-3">
+              {previewModal.mimeType.startsWith("image/") ? (
+                <img
+                  src={previewModal.url}
+                  alt={previewModal.doc.nome}
+                  className="max-w-full max-h-full object-contain rounded-lg shadow-sm bg-white"
+                />
+              ) : (
+                <iframe
+                  src={previewModal.url}
+                  title={previewModal.doc.nome}
+                  className="w-full h-full rounded-lg border border-slate-200 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

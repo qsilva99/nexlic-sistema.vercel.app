@@ -1,18 +1,30 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Award,
   BarChart3,
   Building2,
   Clock,
+  DatabaseBackup,
+  FileWarning,
   Gavel,
   Percent,
   Plus,
   Target,
   TrendingUp,
   Truck,
+  UserCheck,
 } from "lucide-react";
-import { computeEmpenhoDeadlineInfo, formatCurrency, formatDate, getDeadlineBadge } from "../data/seed";
+import {
+  computeEmpenhoDeadlineInfo,
+  ensureMandatoryComplianceDocs,
+  formatCurrency,
+  formatDate,
+  getComplianceDocSemaphore,
+  getDeadlineBadge,
+  getUserBadgeTone,
+  getUserInitials,
+} from "../data/seed";
 import type {
   ActiveRole,
   ComplianceDoc,
@@ -53,6 +65,9 @@ interface DashboardViewProps {
   currentActorEmail?: string;
   onApproveFinanceDeletion?: (entry: FinanceiroLancamento) => void;
   onRejectFinanceDeletion?: (entry: FinanceiroLancamento) => void;
+  lastBackupAt?: string | null;
+  onTriggerFullBackup?: () => void;
+  onOpenDocuments?: () => void;
 }
 
 function inferCategory(rec: FinancialRecord, tenders: Tender[]): string {
@@ -113,14 +128,84 @@ export function DashboardView({
   currentActorEmail,
   onApproveFinanceDeletion,
   onRejectFinanceDeletion,
+  lastBackupAt,
+  onTriggerFullBackup,
+  onOpenDocuments,
 }: DashboardViewProps) {
-  const expiringDocsCount = complianceDocs.filter(
-    (d) => new Date(d.validade).getTime() < Date.now() + 15 * 86400000
-  ).length;
+  const [myTendersOnly, setMyTendersOnly] = useState(false);
+
+  const normalizedCompliance = useMemo(
+    () => ensureMandatoryComplianceDocs(complianceDocs),
+    [complianceDocs]
+  );
+
+  const complianceAlertSummary = useMemo(() => {
+    const mandatory = normalizedCompliance.filter((d) => d.obrigatorioFixo);
+    let okCount = 0;
+    const alerts: Array<{ id: string; nome: string; status: string; badgeText: string }> = [];
+    for (const doc of mandatory) {
+      const sem = getComplianceDocSemaphore(doc);
+      if (sem.isOk) {
+        okCount += 1;
+      } else {
+        alerts.push({
+          id: doc.id,
+          nome: doc.nome,
+          status: sem.status,
+          badgeText: sem.badgeText,
+        });
+      }
+    }
+    return {
+      okCount,
+      totalMandatory: mandatory.length || 6,
+      alerts,
+    };
+  }, [normalizedCompliance]);
+
+  const expiringDocsCount = complianceAlertSummary.alerts.length;
+
+  const backupReminder = useMemo(() => {
+    if (activeRole !== "admin" || !onTriggerFullBackup) return null;
+    if (!lastBackupAt) {
+      return {
+        neverBackedUp: true,
+        daysAgo: null as number | null,
+        label: "Nenhum backup completo exportado ainda neste navegador.",
+      };
+    }
+    const ts = new Date(lastBackupAt).getTime();
+    if (!Number.isFinite(ts)) return null;
+    const daysAgo = Math.floor((Date.now() - ts) / 86400000);
+    if (daysAgo < 7) return null;
+    return {
+      neverBackedUp: false,
+      daysAgo,
+      label: `Último backup completo realizado há ${daysAgo} dia(s). Recomendado exportar ao menos 1x por semana.`,
+    };
+  }, [activeRole, lastBackupAt, onTriggerFullBackup]);
+
+  const myTendersCount = useMemo(
+    () =>
+      tenders.filter(
+        (t) =>
+          (currentActorId && t.responsavel_id === currentActorId) ||
+          (currentActorName &&
+            t.responsavel_nome?.toLowerCase() === currentActorName.toLowerCase())
+      ).length,
+    [tenders, currentActorId, currentActorName]
+  );
 
   const visibleTenders = tenders.filter((t) => {
-    if (!urgentFilter) return true;
-    return getDeadlineBadge(t.dataSessao)?.urgent;
+    if (urgentFilter && !getDeadlineBadge(t.dataSessao)?.urgent) return false;
+    if (myTendersOnly) {
+      const matchId = Boolean(currentActorId && t.responsavel_id === currentActorId);
+      const matchName = Boolean(
+        currentActorName && t.responsavel_nome?.toLowerCase() === currentActorName.toLowerCase()
+      );
+      if (!matchId && !matchName) return false;
+    }
+    return true;
   });
 
   const urgentEmpenhos = useMemo(() => {
@@ -302,6 +387,18 @@ export function DashboardView({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={() => setMyTendersOnly((prev) => !prev)}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold border transition flex items-center gap-2 cursor-pointer ${
+              myTendersOnly
+                ? "bg-[#041128] text-white border-[#041128]"
+                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+            }`}
+          >
+            <UserCheck className="w-4 h-4 text-[#00D4AA]" />
+            Minhas Licitações ({myTendersCount})
+          </button>
+          <button
+            type="button"
             onClick={onToggleUrgent}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold border transition flex items-center gap-2 cursor-pointer ${
               urgentFilter
@@ -321,6 +418,65 @@ export function DashboardView({
           </button>
         </div>
       </div>
+
+      {/* LEMBRETE DE BACKUP SEMANAL (APENAS ADMIN) */}
+      {backupReminder && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5 text-amber-950 text-xs sm:text-sm min-w-0">
+            <DatabaseBackup className="w-5 h-5 text-amber-700 shrink-0" />
+            <div className="min-w-0">
+              <strong className="block">Lembrete de Segurança (Admin): Backup Completo NEXLIC</strong>
+              <span className="text-xs text-amber-800">{backupReminder.label}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onTriggerFullBackup}
+            className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold shrink-0 cursor-pointer"
+          >
+            Exportar tudo (JSON + CSVs)
+          </button>
+        </div>
+      )}
+
+      {/* ALERTA COFRE DE 6 DOCUMENTOS OBRIGATÓRIOS */}
+      {complianceAlertSummary.alerts.length > 0 && (
+        <div className="bg-rose-50/90 border border-rose-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5 text-xs min-w-0 flex-1">
+            <FileWarning className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong className="text-rose-950 text-xs sm:text-sm">
+                  Cofre de Habilitação: {complianceAlertSummary.okCount}/
+                  {complianceAlertSummary.totalMandatory} em dia
+                </strong>
+                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold text-[11px]">
+                  {complianceAlertSummary.alerts.length} pendência(s)
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {complianceAlertSummary.alerts.map((al) => (
+                  <span
+                    key={al.id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-rose-200 text-[11px] text-rose-900 font-semibold"
+                  >
+                    {al.nome}: <strong>{al.badgeText}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          {onOpenDocuments && (
+            <button
+              type="button"
+              onClick={onOpenDocuments}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Regularizar Certidões
+            </button>
+          )}
+        </div>
+      )}
 
       {/* SOLICITAÇÕES DE EXCLUSÃO FINANCEIRA PENDENTES (APENAS ADMIN) */}
       {activeRole === "admin" && (
@@ -819,6 +975,19 @@ export function DashboardView({
                         className={`px-2.5 py-0.5 rounded-md text-xs font-bold flex items-center gap-1 ${deadline.color}`}
                       >
                         <Clock className="w-3 h-3" /> {deadline.label}
+                      </span>
+                    )}
+                    {t.responsavel_nome && (
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold ${getUserBadgeTone(
+                          t.responsavel_id || t.responsavel_nome
+                        )}`}
+                        title={`Responsável: ${t.responsavel_nome}`}
+                      >
+                        <span className="w-4 h-4 rounded bg-black/15 inline-flex items-center justify-center text-[10px] font-extrabold">
+                          {getUserInitials(t.responsavel_nome)}
+                        </span>
+                        {t.responsavel_nome}
                       </span>
                     )}
                   </div>

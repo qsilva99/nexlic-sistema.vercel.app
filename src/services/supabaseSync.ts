@@ -6,6 +6,8 @@ import type {
   BankAccountPJ,
   BankWebhookConfig,
   CompanyProfile,
+  ComplianceDoc,
+  ComplianceDocCategory,
   FinanceiroLancamento,
   FinancialRecord,
   GlobalParams,
@@ -769,7 +771,7 @@ export async function fetchAllSupabaseWorkspaceData(client: SupabaseClient): Pro
 
   const fetchTableSafe = async <T>(
     table: string,
-    queryPromise: Promise<{ data: unknown[] | null; error: unknown }>,
+    queryPromise: PromiseLike<{ data: unknown[] | null; error: unknown }>,
     mapper: (row: Record<string, unknown>) => T
   ): Promise<T[]> => {
     try {
@@ -1314,6 +1316,102 @@ export async function deleteWarrantyInSupabase(id: string): Promise<void> {
   }
 }
 
+export function mapRowToComplianceDoc(row: Record<string, unknown>): ComplianceDoc {
+  const extra = ((row.dados as Record<string, unknown>) || {}) as Partial<ComplianceDoc>;
+  return {
+    id: String(row.id || extra.id || ""),
+    nome: String(row.nome ?? extra.nome ?? "Documento"),
+    categoria: ((row.categoria ?? extra.categoria ?? "Certidões Negativas") as ComplianceDocCategory),
+    emissao: String(row.emissao ?? extra.emissao ?? ""),
+    validade: String(row.validade ?? extra.validade ?? ""),
+    orgaoEmissor: String(row.orgao_emissor ?? extra.orgaoEmissor ?? ""),
+    arquivoNome:
+      row.arquivo_nome != null
+        ? String(row.arquivo_nome)
+        : extra.arquivoNome
+          ? String(extra.arquivoNome)
+          : undefined,
+    arquivoPath:
+      row.arquivo_path != null
+        ? String(row.arquivo_path)
+        : extra.arquivoPath
+          ? String(extra.arquivoPath)
+          : undefined,
+    arquivoDataUrl: extra.arquivoDataUrl ? String(extra.arquivoDataUrl) : undefined,
+    codigoAutenticacao: extra.codigoAutenticacao ? String(extra.codigoAutenticacao) : undefined,
+    observacaoLeitura: extra.observacaoLeitura ? String(extra.observacaoLeitura) : undefined,
+    obrigatorioFixo: Boolean(row.obrigatorio_fixo ?? extra.obrigatorioFixo),
+  };
+}
+
+export async function fetchCertidoesFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<ComplianceDoc[] | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+
+  try {
+    const { data, error } = await client
+      .from("certidoes")
+      .select("*")
+      .order("atualizado_em", { ascending: false });
+
+    if (error) {
+      if (isMissingTableError(error)) {
+        console.warn("[Supabase] Tabela certidoes ausente; operando com fallback local.", error);
+      }
+      return null;
+    }
+
+    return (data || []).map((r) => mapRowToComplianceDoc(r as Record<string, unknown>));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertCertidaoInSupabase(doc: ComplianceDoc): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const nowIso = new Date().toISOString();
+    // Keep arquivoDataUrl out of JSONB payload if storage path exists to avoid bloating rows
+    const compactDoc: ComplianceDoc = {
+      ...doc,
+      arquivoDataUrl:
+        doc.arquivoPath || (doc.arquivoDataUrl && doc.arquivoDataUrl.length > 260000)
+          ? undefined
+          : doc.arquivoDataUrl,
+    };
+    const { error } = await client.from("certidoes").upsert({
+      id: doc.id,
+      dados: compactDoc,
+      atualizado_em: nowIso,
+    });
+    if (error) {
+      if (isMissingTableError(error)) return;
+      throw new Error(`Erro ao salvar certidão em certidoes: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function deleteCertidaoInSupabase(docId: string): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("certidoes").delete().eq("id", docId);
+    if (error) {
+      if (isMissingTableError(error)) return;
+      throw new Error(`Erro ao excluir certidão em certidoes: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
 export async function seedLocalWorkspaceToSupabase(payload: {
   tenders: Tender[];
   inventory: InventoryItem[];
@@ -1399,6 +1497,11 @@ export interface SupabaseRealtimeHandlers {
   onWarrantyChange?: (
     eventType: "INSERT" | "UPDATE" | "DELETE",
     row?: SupplierWarranty,
+    deletedId?: string
+  ) => void;
+  onCertidaoChange?: (
+    eventType: "INSERT" | "UPDATE" | "DELETE",
+    row?: ComplianceDoc,
     deletedId?: string
   ) => void;
   onAuditChange: (eventType: "INSERT" | "UPDATE" | "DELETE", row?: AuditLog, deletedId?: string) => void;
@@ -1558,6 +1661,20 @@ export function subscribeSupabaseRealtime(
         if (row.id) handlers.onWarrantyChange(payload.eventType, row);
       }
     )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "certidoes" },
+      (payload) => {
+        if (!handlers.onCertidaoChange) return;
+        if (payload.eventType === "DELETE") {
+          const oldId = String((payload.old as Record<string, unknown>)?.id || "");
+          if (oldId) handlers.onCertidaoChange("DELETE", undefined, oldId);
+          return;
+        }
+        const row = mapRowToComplianceDoc((payload.new || {}) as Record<string, unknown>);
+        if (row.id) handlers.onCertidaoChange(payload.eventType, row);
+      }
+    )
     .subscribe((status) => {
       if (status === "SUBSCRIBED") {
         handlers.onStatusChange(true, "SUBSCRIBED");
@@ -1636,4 +1753,41 @@ export async function downloadDocumentFromSupabaseStorage(
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+}
+
+export async function fetchStoragePreviewObjectUrl(
+  storagePath: string
+): Promise<{ url: string; mimeType: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error("Conecte-se ao Supabase para visualizar este documento da nuvem.");
+  }
+  if (!storagePath) {
+    throw new Error("Caminho do arquivo não informado.");
+  }
+
+  const { data, error } = await client.storage
+    .from(SUPABASE_STORAGE_BUCKET)
+    .download(storagePath);
+
+  if (error || !data) {
+    throw new Error(
+      error?.message || `Arquivo não encontrado no bucket "${SUPABASE_STORAGE_BUCKET}".`
+    );
+  }
+
+  const lower = storagePath.toLowerCase();
+  const inferredType =
+    data.type ||
+    (lower.endsWith(".pdf")
+      ? "application/pdf"
+      : lower.endsWith(".png")
+        ? "image/png"
+        : lower.endsWith(".webp")
+          ? "image/webp"
+          : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+            ? "image/jpeg"
+            : "application/octet-stream");
+  const typedBlob = data.type ? data : new Blob([data], { type: inferredType });
+  return { url: URL.createObjectURL(typedBlob), mimeType: inferredType };
 }

@@ -24,6 +24,7 @@ import type {
   CompanyProfile,
   FinancialRecord,
   GlobalParams,
+  InventoryItem,
   IssuedNfe,
   PortalFeeConfig,
   RbacUser,
@@ -59,6 +60,7 @@ interface NewEditalModalProps {
   analyzing: boolean;
   defaultImposto?: number;
   defaultMargem?: number;
+  inventory?: InventoryItem[];
   onChangePortal: (v: string) => void;
   onChangeText: (v: string) => void;
   onSelectPdf: (base64: string, fileName: string) => void;
@@ -76,6 +78,7 @@ export function NewEditalModal({
   analyzing,
   defaultImposto = 6,
   defaultMargem = 18,
+  inventory = [],
   onChangePortal,
   onChangeText,
   onSelectPdf,
@@ -316,8 +319,41 @@ export function NewEditalModal({
                   key={idx}
                   className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-slate-700">Item #{idx + 1}</span>
+                    {inventory.length > 0 && (
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          const selected = inventory.find((inv) => inv.id === e.target.value);
+                          if (!selected) return;
+                          setManualItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? {
+                                    ...row,
+                                    descricao: selected.nome,
+                                    unidade: selected.unidade || "UN",
+                                    custoFornecedor: Number(selected.custoMedioUnitario) || 0,
+                                    valorRef:
+                                      row.valorRef > 0
+                                        ? row.valorRef
+                                        : Number(selected.precoBaseVenda) || 0,
+                                  }
+                                : row
+                            )
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50/50 text-[11px] font-semibold text-slate-700 max-w-xs"
+                      >
+                        <option value="">Puxar do catálogo / estoque...</option>
+                        {inventory.map((inv) => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.sku} — {inv.nome}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     {manualItems.length > 1 && (
                       <button
                         type="button"

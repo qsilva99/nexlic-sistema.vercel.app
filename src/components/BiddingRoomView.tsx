@@ -22,6 +22,7 @@ import {
   Smartphone,
   Trash2,
   Upload,
+  UserCheck,
   Volume2,
   X,
 } from "lucide-react";
@@ -32,6 +33,8 @@ import {
   formatCurrency,
   formatDate,
   getPortalFeeConfig,
+  getUserBadgeTone,
+  getUserInitials,
   playSoftAlertBeep,
   resolvePortalUrl,
   sanitizeHttpUrl,
@@ -40,6 +43,7 @@ import type {
   ActiveRole,
   GlobalParams,
   PortalFee,
+  RbacUser,
   Supplier,
   SupplierQuoteOption,
   Tender,
@@ -88,6 +92,14 @@ interface BiddingRoomViewProps {
   onUploadDossieFile?: (tenderId: string, docId: string, file: File) => Promise<void>;
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onDeleteTender?: (tenderId: string) => void;
+  teamUsers?: RbacUser[];
+  currentUserId?: string;
+  currentUserName?: string;
+  onAssignResponsible?: (
+    tenderId: string,
+    user: { id: string; nome: string; cargo: string }
+  ) => void;
+  onAssumeTender?: (tenderId: string) => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -121,11 +133,31 @@ export function BiddingRoomView({
   onUploadDossieFile,
   onDownloadStorageFile,
   onDeleteTender,
+  teamUsers = [],
+  currentUserId = "",
+  currentUserName = "",
+  onAssignResponsible,
+  onAssumeTender,
   onNotifyToast,
 }: BiddingRoomViewProps) {
   const [step, setStep] = useState<AuctionStep>("cockpit");
   const [uploadingDocId, setUploadingDocId] = useState<string | null>(null);
   const [pendingDeleteTender, setPendingDeleteTender] = useState<Tender | null>(null);
+  const [ownerFilter, setOwnerFilter] = useState<string>("TODAS");
+
+  const activeTeamMembers = teamUsers.filter((u) => u.ativo !== false);
+  const filteredTenders = tenders.filter((t) => {
+    if (ownerFilter === "TODAS") return true;
+    if (ownerFilter === "MINHAS") {
+      return (
+        (currentUserId && t.responsavel_id === currentUserId) ||
+        (currentUserName &&
+          (t.responsavel_nome || "").trim().toLowerCase() ===
+            currentUserName.trim().toLowerCase())
+      );
+    }
+    return t.responsavel_id === ownerFilter || t.responsavel_nome === ownerFilter;
+  });
   const [chatMonitorEnabled, setChatMonitorEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem("nexlic_chat_monitor_enabled") === "1";
@@ -292,11 +324,81 @@ export function BiddingRoomView({
         </div>
       ) : (
         <>
-          {/* SELETOR DO PREGÃO + STATUS RÁPIDO + EXCLUIR */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* FILTRO DE RESPONSÁVEL */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-slate-600">Responsável:</span>
+            <button
+              type="button"
+              onClick={() => setOwnerFilter("TODAS")}
+              className={`px-3 py-1 rounded-lg font-bold border cursor-pointer ${
+                ownerFilter === "TODAS"
+                  ? "bg-[#041128] text-white border-[#041128]"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              Todas ({tenders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnerFilter("MINHAS")}
+              className={`px-3 py-1 rounded-lg font-bold border cursor-pointer ${
+                ownerFilter === "MINHAS"
+                  ? "bg-[#0077FF] text-white border-[#0077FF]"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              Minhas licitações (
+              {
+                tenders.filter(
+                  (t) =>
+                    (currentUserId && t.responsavel_id === currentUserId) ||
+                    (currentUserName &&
+                      (t.responsavel_nome || "").trim().toLowerCase() ===
+                        currentUserName.trim().toLowerCase())
+                ).length
+              }
+              )
+            </button>
+            {activeTeamMembers.map((member) => {
+              const cnt = tenders.filter(
+                (t) =>
+                  t.responsavel_id === member.id ||
+                  (t.responsavel_nome || "").trim().toLowerCase() ===
+                    member.nome.trim().toLowerCase()
+              ).length;
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => setOwnerFilter(member.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                    ownerFilter === member.id
+                      ? "bg-[#041128] text-white border-[#041128]"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full text-[9px] font-extrabold inline-flex items-center justify-center ${
+                      getUserBadgeTone(member.id || member.nome).avatar
+                    }`}
+                  >
+                    {getUserInitials(member.nome)}
+                  </span>
+                  <span>
+                    {member.nome.split(" ")[0]} ({cnt})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* SELETOR DO PREGÃO + STATUS RÁPIDO + RESPONSÁVEL + EXCLUIR */}
+          <div className="flex flex-wrap items-center justify-between gap-3 min-w-0 max-w-full">
             <div className="flex gap-2 overflow-x-auto pb-1 flex-1 min-w-0">
-              {tenders.map((t) => {
+              {filteredTenders.map((t) => {
                 const isSelected = activeTender?.id === t.id;
+                const respName = t.responsavel_nome || "";
+                const tone = getUserBadgeTone(t.responsavel_id || respName);
                 return (
                   <button
                     key={t.id}
@@ -308,9 +410,19 @@ export function BiddingRoomView({
                         : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                     }`}
                   >
-                    <span className="block">{t.numeroPregao}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="block">{t.numeroPregao}</span>
+                      {respName && (
+                        <span
+                          title={`Responsável: ${respName}`}
+                          className={`w-5 h-5 rounded-full text-[9px] font-extrabold inline-flex items-center justify-center shrink-0 ${tone.avatar}`}
+                        >
+                          {getUserInitials(respName)}
+                        </span>
+                      )}
+                    </div>
                     <span
-                      className={`text-[11px] font-normal ${
+                      className={`text-[11px] font-normal block ${
                         isSelected ? "text-slate-300" : "text-slate-500"
                       }`}
                     >
@@ -322,7 +434,46 @@ export function BiddingRoomView({
             </div>
 
             {activeTender && (
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 max-w-full">
+                {onAssignResponsible && (
+                  <select
+                    value={activeTender.responsavel_id || ""}
+                    onChange={(e) => {
+                      const chosen = activeTeamMembers.find((u) => u.id === e.target.value);
+                      if (chosen) {
+                        onAssignResponsible(activeTender.id, {
+                          id: chosen.id,
+                          nome: chosen.nome,
+                          cargo: chosen.cargo,
+                        });
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+                    title="Responsável pela licitação"
+                  >
+                    <option value="">
+                      {activeTender.responsavel_nome
+                        ? `Resp.: ${activeTender.responsavel_nome}`
+                        : "Definir Responsável"}
+                    </option>
+                    {activeTeamMembers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        Resp.: {u.nome}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {onAssumeTender && (
+                  <button
+                    type="button"
+                    onClick={() => onAssumeTender(activeTender.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <UserCheck className="w-3.5 h-3.5 text-[#00D4AA]" /> Assumir esta licitação
+                  </button>
+                )}
+
                 <select
                   value={activeTender.resultado || "Em Andamento"}
                   onChange={(e) =>
@@ -351,7 +502,7 @@ export function BiddingRoomView({
                       e.stopPropagation();
                       setPendingDeleteTender(activeTender);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
                     title="Excluir esta licitação"
                   >
                     <Trash2 className="w-3.5 h-3.5" /> Excluir

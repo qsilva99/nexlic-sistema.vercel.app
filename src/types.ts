@@ -101,6 +101,7 @@ export interface ComplianceDoc {
   arquivoDataUrl?: string;
   codigoAutenticacao?: string;
   observacaoLeitura?: string;
+  obrigatorioFixo?: boolean;
 }
 
 export interface DigitalCertificateInfo {

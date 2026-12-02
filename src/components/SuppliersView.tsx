@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Edit3,
   ExternalLink,
+  Eye,
   Layers,
   Loader2,
   Package,
@@ -24,13 +25,16 @@ import {
   CATALOG_UNITS,
   formatCurrency,
   formatShortDate,
+  sanitizeHttpUrl,
 } from "../data/seed";
 import type {
+  FinancialRecord,
   InventoryItem,
   ReceitaCnpjData,
   Supplier,
   SupplierProduct,
 } from "../types";
+import { SupplyIntelligencePanel } from "./SupplyIntelligencePanel";
 
 export interface SupplierDraftProduct {
   nome: string;
@@ -58,6 +62,7 @@ export interface CatalogMaterialSavePayload {
 interface SuppliersViewProps {
   suppliers: Supplier[];
   inventory: InventoryItem[];
+  financialRecords?: FinancialRecord[];
   onAddSupplier: (
     supplier: Omit<Supplier, "id" | "produtos" | "ocorrencias">,
     initialProducts?: SupplierDraftProduct[]
@@ -166,6 +171,7 @@ function findStockMatchForName(
 export function SuppliersView({
   suppliers,
   inventory,
+  financialRecords = [],
   onAddSupplier,
   onUpdateSupplier,
   onDeleteSupplier,
@@ -176,6 +182,7 @@ export function SuppliersView({
   onAddIncident,
 }: SuppliersViewProps) {
   const [activeSubView, setActiveSubView] = useState<"fornecedores" | "materiais">("fornecedores");
+  const [xraySupplier, setXraySupplier] = useState<Supplier | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("TODOS");
   const [onlyReliable, setOnlyReliable] = useState(false);
@@ -549,6 +556,15 @@ export function SuppliersView({
           </button>
         </div>
       </div>
+
+      {/* INTELIGÊNCIA DE COMPRAS & BUSCA REVERSA */}
+      <SupplyIntelligencePanel
+        inventory={inventory}
+        suppliers={suppliers}
+        financialRecords={financialRecords}
+        mode="fornecedores"
+        onOpenSupplierXRay={(sup) => setXraySupplier(sup)}
+      />
 
       {/* SWITCHER FORNECEDORES <-> MATERIAIS / CATÁLOGO + INDICADORES */}
       <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 space-y-4">
@@ -1109,9 +1125,13 @@ export function SuppliersView({
                     <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="font-bold text-slate-900 text-base">
+                          <button
+                            type="button"
+                            onClick={() => setXraySupplier(sup)}
+                            className="font-bold text-slate-900 hover:text-[#0077FF] text-base text-left cursor-pointer underline decoration-slate-300"
+                          >
                             {sup.nomeFantasia}
-                          </h4>
+                          </button>
                           <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-semibold">
                             {sup.categoria}
                           </span>
@@ -1133,6 +1153,13 @@ export function SuppliersView({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setXraySupplier(sup)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#041128] text-white text-xs font-bold hover:bg-[#0A2048] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#00D4AA]" /> Ficha Raio-X
+                        </button>
                         {sup.whatsapp && (
                           <a
                             href={`https://wa.me/${sup.whatsapp.replace(/\D/g, "")}`}
@@ -1935,6 +1962,206 @@ export function SuppliersView({
           </form>
         </div>
       )}
+
+      {/* MODAL: FICHA RAIO-X DO FORNECEDOR */}
+      {xraySupplier && (() => {
+        const supNameNorm = (xraySupplier.nomeFantasia || "").toLowerCase().trim();
+        const supRazaoNorm = (xraySupplier.razaoSocial || "").toLowerCase().trim();
+        const supCnpjDigits = (xraySupplier.cnpj || "").replace(/\D/g, "");
+
+        const linkedInvoices = financialRecords.filter((rec) => {
+          const recName = (rec.fornecedor || "").toLowerCase().trim();
+          const recCnpj = (rec.fornecedorCnpj || "").replace(/\D/g, "");
+          const matchName =
+            recName &&
+            (recName === supNameNorm ||
+              (supRazaoNorm && recName === supRazaoNorm) ||
+              (supNameNorm && recName.includes(supNameNorm)));
+          const matchCnpj = Boolean(supCnpjDigits && recCnpj && recCnpj === supCnpjDigits);
+          return (matchName || matchCnpj) && (Number(rec.valorCompra) || 0) > 0;
+        });
+
+        const totalComprado = linkedInvoices.reduce(
+          (acc, r) => acc + (Number(r.valorCompra) || 0),
+          0
+        );
+
+        const catalogProducts = inventory.filter((item) => {
+          const fn = (item.fornecedorNome || "").toLowerCase().trim();
+          return fn && (fn === supNameNorm || (supRazaoNorm && fn === supRazaoNorm));
+        });
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-3xl w-full p-6 space-y-4 max-h-[88vh] flex flex-col">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 shrink-0">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-bold uppercase text-[#0062D6]">
+                    Ficha Raio-X do Fornecedor
+                  </span>
+                  <h3 className="text-lg font-extrabold text-slate-900 truncate">
+                    {xraySupplier.nomeFantasia}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {xraySupplier.razaoSocial} · CNPJ: {xraySupplier.cnpj || "Não informado"} ·{" "}
+                    {xraySupplier.cidadeUf || "Brasil"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setXraySupplier(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs tabular-nums shrink-0">
+                <div className="p-3.5 rounded-xl bg-[#041128] text-white">
+                  <span className="text-[10px] text-slate-300 uppercase font-bold block">
+                    Total Comprado (NFs Entrada)
+                  </span>
+                  <strong className="text-lg text-[#00D4AA]">{formatCurrency(totalComprado)}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] text-slate-500 uppercase font-bold block">
+                    NFs de Compra Registradas
+                  </span>
+                  <strong className="text-lg text-slate-900">{linkedInvoices.length} NF(s)</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] text-slate-500 uppercase font-bold block">
+                    Produtos Vinculados
+                  </span>
+                  <strong className="text-lg text-slate-900">
+                    {xraySupplier.produtos.length + catalogProducts.length} item(ns)
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-4 pr-1 text-xs">
+                <div className="space-y-2">
+                  <h4 className="font-extrabold text-slate-800 uppercase text-[11px]">
+                    Produtos Fornecidos, Último Preço & Links de Compra
+                  </h4>
+                  {xraySupplier.produtos.length === 0 && catalogProducts.length === 0 ? (
+                    <p className="text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                      Nenhum produto vinculado diretamente ao catálogo deste fornecedor.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {xraySupplier.produtos.map((p) => {
+                        const safeLink = sanitizeHttpUrl(p.link);
+                        return (
+                          <div
+                            key={p.id}
+                            className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <strong className="text-slate-900 block truncate">{p.nome}</strong>
+                              <span className="text-[11px] text-slate-500">
+                                {p.unidade || "UN"} · Cotado em {formatShortDate(p.dataCotacao)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                              <strong className="text-emerald-700">{formatCurrency(p.preco)}</strong>
+                              {safeLink && (
+                                <a
+                                  href={safeLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#041128] text-white text-[10px] font-bold"
+                                >
+                                  Abrir Link <ExternalLink className="w-3 h-3 text-[#00D4AA]" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {catalogProducts.map((item) => {
+                        const safeLink = sanitizeHttpUrl(item.linkCompra);
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-xl bg-blue-50/50 border border-blue-200 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <strong className="text-slate-900 block truncate">
+                                {item.nome} (Estoque: {item.sku})
+                              </strong>
+                              <span className="text-[11px] text-slate-500">
+                                Saldo: {item.quantidadeAtual} {item.unidade} · NCM {item.ncm || "-"}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                              <strong className="text-emerald-700">
+                                {formatCurrency(item.custoMedioUnitario)}
+                              </strong>
+                              {safeLink && (
+                                <a
+                                  href={safeLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#041128] text-white text-[10px] font-bold"
+                                >
+                                  Abrir Link <ExternalLink className="w-3 h-3 text-[#00D4AA]" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="font-extrabold text-slate-800 uppercase text-[11px]">
+                    Notas Fiscais de Entrada Vinculadas ({linkedInvoices.length})
+                  </h4>
+                  {linkedInvoices.length === 0 ? (
+                    <p className="text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                      Nenhuma NF de Entrada registrada para este fornecedor.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+                          <tr>
+                            <th className="p-2.5">NF #</th>
+                            <th className="p-2.5">Data</th>
+                            <th className="p-2.5">Itens / Objeto</th>
+                            <th className="p-2.5 text-right">Valor Compra</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 tabular-nums">
+                          {linkedInvoices.map((rec) => (
+                            <tr key={rec.id}>
+                              <td className="p-2.5 font-bold text-slate-900">
+                                #{rec.numeroNfCompra || "S/N"}
+                              </td>
+                              <td className="p-2.5 text-slate-600">
+                                {formatShortDate(rec.dataEmissao || rec.dataRegistro)}
+                              </td>
+                              <td className="p-2.5 text-slate-700 max-w-[280px] truncate">
+                                {rec.itensCobertos}
+                              </td>
+                              <td className="p-2.5 text-right font-extrabold text-emerald-700">
+                                {formatCurrency(rec.valorCompra)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

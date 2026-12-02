@@ -809,3 +809,185 @@ export function getUserBadgeTone(identifier?: string): { badge: string; avatar: 
   return USER_BADGE_TONES[hash % USER_BADGE_TONES.length];
 }
 
+export const MANDATORY_COMPLIANCE_DOCS: ComplianceDoc[] = [
+  {
+    id: "fixed-doc-municipal",
+    nome: "Certidão Negativa Municipal / Mobiliária",
+    categoria: "Certidões Negativas",
+    orgaoEmissor: "Prefeitura Municipal (SEFAZ Municipal)",
+    emissao: "",
+    validade: "",
+    obrigatorioFixo: true,
+  },
+  {
+    id: "fixed-doc-estadual-ba",
+    nome: "Certidão Negativa Estadual (SEFAZ-BA)",
+    categoria: "Certidões Negativas",
+    orgaoEmissor: "SEFAZ-BA",
+    emissao: "",
+    validade: "",
+    obrigatorioFixo: true,
+  },
+  {
+    id: "fixed-doc-fgts",
+    nome: "CRF - Certificado de Regularidade do FGTS",
+    categoria: "Certidões Negativas",
+    orgaoEmissor: "Caixa Econômica Federal",
+    emissao: "",
+    validade: "",
+    obrigatorioFixo: true,
+  },
+  {
+    id: "fixed-doc-cndt",
+    nome: "CNDT - Certidão Negativa de Débitos Trabalhistas",
+    categoria: "Certidões Negativas",
+    orgaoEmissor: "Tribunal Superior do Trabalho (TST)",
+    emissao: "",
+    validade: "",
+    obrigatorioFixo: true,
+  },
+  {
+    id: "fixed-doc-federal",
+    nome: "Certidão Negativa de Débitos Federais (Receita / PGFN)",
+    categoria: "Certidões Negativas",
+    orgaoEmissor: "Receita Federal / PGFN",
+    emissao: "",
+    validade: "",
+    obrigatorioFixo: true,
+  },
+  {
+    id: "fixed-doc-contrato-cnpj",
+    nome: "Contrato Social Consolidado & Cartão CNPJ",
+    categoria: "Documentos Fixos",
+    orgaoEmissor: "JUCEB / Receita Federal",
+    emissao: "",
+    validade: "",
+    obrigatorioFixo: true,
+  },
+];
+
+export const MANDATORY_COMPLIANCE_DOC_IDS = new Set(
+  MANDATORY_COMPLIANCE_DOCS.map((d) => d.id)
+);
+
+export function ensureMandatoryComplianceDocs(docs: ComplianceDoc[]): ComplianceDoc[] {
+  const byId = new Map<string, ComplianceDoc>();
+  for (const d of docs || []) {
+    if (d && d.id) byId.set(d.id, d);
+  }
+  const fixedList: ComplianceDoc[] = MANDATORY_COMPLIANCE_DOCS.map((tpl) => {
+    const existing = byId.get(tpl.id);
+    if (!existing) return { ...tpl };
+    return {
+      ...tpl,
+      ...existing,
+      id: tpl.id,
+      nome: existing.nome || tpl.nome,
+      categoria: existing.categoria || tpl.categoria,
+      orgaoEmissor: existing.orgaoEmissor || tpl.orgaoEmissor,
+      obrigatorioFixo: true,
+    };
+  });
+  const extras = (docs || []).filter(
+    (d) => d && d.id && !MANDATORY_COMPLIANCE_DOC_IDS.has(d.id)
+  );
+  return [...fixedList, ...extras];
+}
+
+export type ComplianceSemaphoreStatus =
+  | "Falta"
+  | "Válido"
+  | "Vence em até 15 dias"
+  | "Vence em até 5 dias"
+  | "Vencido";
+
+export function getComplianceDocSemaphore(doc: ComplianceDoc): {
+  status: ComplianceSemaphoreStatus;
+  badgeText: string;
+  badgeClass: string;
+  dotClass: string;
+  daysRemaining: number | null;
+  hasFile: boolean;
+  isOk: boolean;
+} {
+  const hasFile = Boolean(doc.arquivoNome || doc.arquivoPath || doc.arquivoDataUrl);
+  if (!hasFile) {
+    return {
+      status: "Falta",
+      badgeText: "Falta",
+      badgeClass: "bg-slate-200 text-slate-800 border border-slate-300",
+      dotClass: "bg-slate-500",
+      daysRemaining: null,
+      hasFile: false,
+      isOk: false,
+    };
+  }
+  if (!doc.validade) {
+    return {
+      status: "Válido",
+      badgeText: "Válido (Permanente)",
+      badgeClass: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+      dotClass: "bg-emerald-500",
+      daysRemaining: null,
+      hasFile: true,
+      isOk: true,
+    };
+  }
+  const validTime = new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime();
+  if (!Number.isFinite(validTime)) {
+    return {
+      status: "Válido",
+      badgeText: "Válido",
+      badgeClass: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+      dotClass: "bg-emerald-500",
+      daysRemaining: null,
+      hasFile: true,
+      isOk: true,
+    };
+  }
+  const diffDays = Math.ceil((validTime - Date.now()) / 86400000);
+  if (diffDays < 0) {
+    return {
+      status: "Vencido",
+      badgeText: `Vencido (${Math.abs(diffDays)}d)`,
+      badgeClass: "bg-rose-100 text-rose-800 border border-rose-300",
+      dotClass: "bg-rose-600",
+      daysRemaining: diffDays,
+      hasFile: true,
+      isOk: false,
+    };
+  }
+  if (diffDays <= 5) {
+    return {
+      status: "Vence em até 5 dias",
+      badgeText: `Vence em ${diffDays}d (Crítico)`,
+      badgeClass: "bg-rose-100 text-rose-800 border border-rose-300",
+      dotClass: "bg-rose-600",
+      daysRemaining: diffDays,
+      hasFile: true,
+      isOk: false,
+    };
+  }
+  if (diffDays <= 15) {
+    return {
+      status: "Vence em até 15 dias",
+      badgeText: `Vence em ${diffDays}d`,
+      badgeClass: "bg-amber-100 text-amber-900 border border-amber-300",
+      dotClass: "bg-amber-500",
+      daysRemaining: diffDays,
+      hasFile: true,
+      isOk: false,
+    };
+  }
+  return {
+    status: "Válido",
+    badgeText: `Válido (${diffDays}d)`,
+    badgeClass: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+    dotClass: "bg-emerald-500",
+    daysRemaining: diffDays,
+    hasFile: true,
+    isOk: true,
+  };
+}
+
+

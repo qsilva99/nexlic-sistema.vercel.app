@@ -1068,27 +1068,33 @@ ${String(adText)}`,
     const maxVal = rawMax !== "" && Number.isFinite(Number(rawMax)) && Number(rawMax) > 0 ? Number(rawMax) : null;
     const ufRaw = String(req.query.uf || "TODOS").trim().toUpperCase();
     const ufFilter = ufRaw === "TODOS" || /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "TODOS";
+    const ibgeRaw = String(req.query.codigoMunicipioIbge || "").replace(/\D/g, "");
+    const ibgeFilter = /^\d{7}$/.test(ibgeRaw) ? ibgeRaw : "";
     const modRaw = String(req.query.modalidade || "8").trim().toUpperCase();
     const portalFilter = String(req.query.portal || "TODOS");
     const nicheFilter = String(req.query.niche || "TODOS");
     const keyword = String(req.query.keyword || "").trim().toLowerCase();
+    const page = Math.max(1, Math.floor(Number(req.query.pagina) || 1));
+    const requestedSize = Math.floor(Number(req.query.tamanhoPagina) || 50);
+    const pageSize = requestedSize === 25 ? 25 : Math.min(50, Math.max(10, requestedSize));
 
     try {
       const today = new Date();
       const sevenDaysAgo = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
       const fmtDate = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
       const ufParam = ufFilter && ufFilter !== "TODOS" ? `&uf=${encodeURIComponent(ufFilter)}` : "";
+      const ibgeParam = ibgeFilter ? `&codigoMunicipioIbge=${encodeURIComponent(ibgeFilter)}` : "";
       const modCodes = modRaw === "TODOS" ? ["8", "6"] : [/^\d+$/.test(modRaw) ? modRaw : "8"];
 
-      const fetchModalidade = async (code: string) => {
+      const fetchModalidade = async (code: string, sizeToUse: number) => {
         const apiUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
           sevenDaysAgo
         )}&dataFinal=${fmtDate(today)}&codigoModalidadeContratacao=${encodeURIComponent(
           code
-        )}${ufParam}&pagina=1&tamanhoPagina=50`;
+        )}${ufParam}${ibgeParam}&pagina=${page}&tamanhoPagina=${sizeToUse}`;
 
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 9000);
+        const timeout = setTimeout(() => controller.abort(), 5000);
         try {
           const upstream = await fetch(apiUrl, {
             headers: { Accept: "application/json" },
@@ -1097,19 +1103,38 @@ ${String(adText)}`,
           if (!upstream.ok) {
             throw new Error(`PNCP retornou status ${upstream.status}`);
           }
-          const payload = (await upstream.json()) as { data?: Array<Record<string, unknown>> };
-          return Array.isArray(payload.data) ? payload.data : [];
+          const payload = (await upstream.json()) as {
+            data?: Array<Record<string, unknown>>;
+            totalPaginas?: number;
+            totalRegistros?: number;
+          };
+          return {
+            rows: Array.isArray(payload.data) ? payload.data : [],
+            totalPaginas: Number(payload.totalPaginas) || 1,
+            totalRegistros: Number(payload.totalRegistros) || (Array.isArray(payload.data) ? payload.data.length : 0),
+          };
         } finally {
           clearTimeout(timeout);
         }
       };
 
-      const settled = await Promise.allSettled(modCodes.map((code) => fetchModalidade(code)));
+      let effectivePageSize = pageSize;
+      let settled = await Promise.allSettled(modCodes.map((code) => fetchModalidade(code, effectivePageSize)));
+      if (settled.every((r) => r.status === "rejected") && effectivePageSize > 25) {
+        effectivePageSize = 25;
+        settled = await Promise.allSettled(modCodes.map((code) => fetchModalidade(code, 25)));
+      }
+
       const combinedRows: Array<Record<string, unknown>> = [];
       const seenKeys = new Set<string>();
+      let maxTotalPages = 1;
+      let sumTotalRecords = 0;
+
       for (const result of settled) {
         if (result.status === "fulfilled") {
-          for (const row of result.value) {
+          maxTotalPages = Math.max(maxTotalPages, result.value.totalPaginas || 1);
+          sumTotalRecords += result.value.totalRegistros || 0;
+          for (const row of result.value.rows) {
             const key = String(
               row.numeroControlePNCP || `${row.anoCompra}-${row.sequencialCompra}-${row.objetoCompra}`
             );
@@ -1214,6 +1239,10 @@ ${String(adText)}`,
       res.json({
         source: "live",
         opportunities: mapped,
+        page,
+        pageSize: effectivePageSize,
+        totalPages: maxTotalPages,
+        totalRecords: sumTotalRecords || mapped.length,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Falha ao consultar PNCP";

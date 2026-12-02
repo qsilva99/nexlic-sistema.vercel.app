@@ -99,6 +99,7 @@ interface FinanceViewProps {
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
   warranties?: SupplierWarranty[];
   onDeleteWarranty?: (id: string) => void;
+  onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
 }
 
 function addDaysIso(baseIso: string, days: number): string {
@@ -310,6 +311,7 @@ export function FinanceView({
   onNotifyToast,
   warranties = [],
   onDeleteWarranty,
+  onDownloadStorageFile,
 }: FinanceViewProps) {
 
   const [subTab, setSubTab] = useState<FinanceSubTab>("fluxo-caixa");
@@ -352,6 +354,7 @@ export function FinanceView({
     status: FinanceiroLancamentoStatus;
     contaBancaria: string;
     formaPagamento: string;
+    linhaDigitavelOuPix: string;
     conciliadoBancario: boolean;
     dataConciliacao: string;
     extratoRef: string;
@@ -371,6 +374,7 @@ export function FinanceView({
     status: "Pendente",
     contaBancaria: bankAccounts[0]?.banco || company.banco || "Banco do Brasil (001)",
     formaPagamento: "PIX",
+    linhaDigitavelOuPix: "",
     conciliadoBancario: false,
     dataConciliacao: "",
     extratoRef: "",
@@ -752,6 +756,7 @@ export function FinanceView({
       status: "Pendente",
       contaBancaria: defaultBankName,
       formaPagamento: "PIX",
+      linhaDigitavelOuPix: "",
       conciliadoBancario: false,
       dataConciliacao: "",
       extratoRef: "",
@@ -775,6 +780,7 @@ export function FinanceView({
       status: entry.status,
       contaBancaria: entry.contaBancaria,
       formaPagamento: entry.formaPagamento,
+      linhaDigitavelOuPix: entry.linhaDigitavelOuPix || "",
       conciliadoBancario: entry.conciliadoBancario,
       dataConciliacao: entry.dataConciliacao || "",
       extratoRef: entry.extratoRef || "",
@@ -818,6 +824,7 @@ export function FinanceView({
       status: lancamentoModal.status,
       contaBancaria: lancamentoModal.contaBancaria || defaultBankName,
       formaPagamento: lancamentoModal.formaPagamento || "PIX",
+      linhaDigitavelOuPix: lancamentoModal.linhaDigitavelOuPix.trim() || undefined,
       conciliadoBancario: lancamentoModal.conciliadoBancario,
       dataConciliacao: lancamentoModal.conciliadoBancario
         ? lancamentoModal.dataConciliacao || todayIso
@@ -1290,13 +1297,47 @@ export function FinanceView({
                               {formatCurrency(entry.valor)}
                             </strong>
                           </td>
-                          <td className="p-3.5">
+                          <td className="p-3.5 space-y-1">
                             <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[11px]">
                               {entry.formaPagamento || "PIX"}
                             </span>
-                            <span className="block text-[10px] text-slate-500 mt-0.5">
+                            <span className="block text-[10px] text-slate-500">
                               {entry.contaBancaria}
                             </span>
+                            {entry.linhaDigitavelOuPix && (
+                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                <span
+                                  className="text-[10px] font-mono text-slate-600 truncate max-w-[140px]"
+                                  title={entry.linhaDigitavelOuPix}
+                                >
+                                  {entry.linhaDigitavelOuPix}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(entry.linhaDigitavelOuPix!);
+                                    onNotifyToast("Linha digitável / Chave Pix copiada!");
+                                  }}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[#0062D6] border border-blue-200 text-[10px] font-bold cursor-pointer"
+                                >
+                                  <Copy className="w-2.5 h-2.5" /> Copiar Boleto/Pix
+                                </button>
+                              </div>
+                            )}
+                            {entry.boletoPath && onDownloadStorageFile && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onDownloadStorageFile(
+                                    entry.boletoPath!,
+                                    entry.boletoNome || "Boleto.pdf"
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold cursor-pointer"
+                              >
+                                <FileText className="w-2.5 h-2.5" /> Baixar Boleto
+                              </button>
+                            )}
                           </td>
                           <td className="p-3.5">
                             <div className="flex flex-col items-start gap-1">
@@ -3101,10 +3142,30 @@ export function FinanceView({
                   >
                     <option value="PIX">Pix</option>
                     <option value="Boleto">Boleto</option>
+                    <option value="Boleto Bancário">Boleto Bancário</option>
+                    <option value="Chave Pix">Chave Pix</option>
                     <option value="Transferência">Transferência (TED / DOC)</option>
                     <option value="Cartão">Cartão Corporativo</option>
                     <option value="Ordem Bancária">Ordem Bancária (OB/SIAFI)</option>
                   </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Linha Digitável do Boleto ou Chave Pix
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Código de barras ou chave Pix para pagamento rápido"
+                    value={lancamentoModal.linhaDigitavelOuPix}
+                    onChange={(e) =>
+                      setLancamentoModal((prev) => ({
+                        ...prev,
+                        linhaDigitavelOuPix: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                  />
                 </div>
 
                 <div>
