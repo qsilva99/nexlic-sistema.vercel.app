@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -42,6 +42,10 @@ interface AtasViewProps {
   onRegisterPartialEmpenho: (payload: PartialEmpenhoSubmitPayload) => void;
   onLogReequilibrio: (contract: ArpContract, itemDesc: string, newPrice: number) => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
+  initialFilter?: {
+    key: number;
+    subView?: "arp" | "radar-atas";
+  } | null;
 }
 
 function getDaysUntil(dateIso: string): number {
@@ -86,11 +90,18 @@ export function AtasView({
   onRegisterPartialEmpenho,
   onLogReequilibrio,
   onNotifyToast,
+  initialFilter,
 }: AtasViewProps) {
-  const [subView, setSubView] = useState<"arp" | "radar-atas">("arp");
+  const [subView, setSubView] = useState<"arp" | "radar-atas">(initialFilter?.subView || "arp");
+
+  useEffect(() => {
+    if (!initialFilter?.subView) return;
+    setSubView(initialFilter.subView);
+  }, [initialFilter]);
 
   // Modal: New ARP Contract
   const [newArpOpen, setNewArpOpen] = useState(false);
+  const [pendingDeleteContract, setPendingDeleteContract] = useState<ArpContract | null>(null);
   const [newArpForm, setNewArpForm] = useState({
     licitacaoId: "",
     numeroAta: "",
@@ -606,7 +617,7 @@ export function AtasView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteArpContract(contract.id)}
+                          onClick={() => setPendingDeleteContract(contract)}
                           title="Excluir Ata"
                           className="p-2 rounded-xl border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                         >
@@ -1386,6 +1397,38 @@ export function AtasView({
                 className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" /> Imprimir / Salvar PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteContract && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">Confirmar exclusão de Ata / Contrato</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deseja excluir a Ata{" "}
+              <strong className="text-slate-900">{pendingDeleteContract.numeroAta}</strong> (
+              {pendingDeleteContract.orgao})? Esta ação será gravada na auditoria.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteContract(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteArpContract(pendingDeleteContract.id);
+                  setPendingDeleteContract(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirmar Exclusão
               </button>
             </div>
           </div>

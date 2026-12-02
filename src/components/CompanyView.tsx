@@ -35,6 +35,7 @@ import {
   getSupabaseConfig,
   saveSupabaseConfig,
 } from "../lib/supabaseClient";
+import { enrichAuditLog } from "../lib/auditUtils";
 import type {
   ActiveRole,
   AuditLog,
@@ -855,7 +856,45 @@ export function CompanyView({
               />
             </div>
 
-            <div className="md:col-span-3 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Prazo Cancelamento NF-e (h)
+              </label>
+              <input
+                type="number"
+                step="1"
+                min={1}
+                max={720}
+                value={globalParams?.nfeCancelamentoPrazoHoras ?? 24}
+                onChange={(e) => {
+                  const hrs = Math.max(1, Math.min(720, Number(e.target.value) || 24));
+                  onUpdateGlobalParams?.({ nfeCancelamentoPrazoHoras: hrs });
+                }}
+                title="Prazo limite para cancelamento da NF-e na UF do emitente (padrão SEFAZ: 24 horas)"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Alerta Amarelo de Margem (%)
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                max={40}
+                value={globalParams?.alertaMargemMinimaPerc ?? 8}
+                onChange={(e) => {
+                  const val = Math.max(0, Math.min(40, Number(e.target.value) || 0));
+                  onUpdateGlobalParams?.({ alertaMargemMinimaPerc: val });
+                }}
+                title="Itens ou lances com margem efetiva abaixo deste percentual exibem alerta Amarelo de atenção"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+              />
+            </div>
+
+            <div className="md:col-span-4 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
                   BDI Base Recomendado (Imposto + Margem + Fixo)
@@ -875,8 +914,10 @@ export function CompanyView({
                     defaultImposto: effectiveImposto,
                     defaultMargem: effectiveMargem,
                     custoFixoPerc: effectiveCustoFixo,
+                    nfeCancelamentoPrazoHoras: globalParams?.nfeCancelamentoPrazoHoras ?? 24,
+                    alertaMargemMinimaPerc: globalParams?.alertaMargemMinimaPerc ?? 8,
                   });
-                  onNotifyToast?.("Parâmetros tributários e BDI padrão salvos!");
+                  onNotifyToast?.("Parâmetros tributários, BDI e prazo fiscal NF-e salvos!");
                 }}
                 className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"
               >
@@ -1130,7 +1171,7 @@ export function CompanyView({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs min-w-[680px]">
+                <table className="w-full text-left text-xs min-w-[820px]">
                   <thead className="bg-slate-50 border-b border-slate-200">
                     <tr>
                       <th className="p-3">Nome</th>
@@ -1138,6 +1179,8 @@ export function CompanyView({
                       <th className="p-3">Perfil</th>
                       <th className="p-3">E-mail</th>
                       <th className="p-3">Status</th>
+                      <th className="p-3">Criado em</th>
+                      <th className="p-3">Último Acesso</th>
                       <th className="p-3 text-right">Ação do Administrador</th>
                     </tr>
                   </thead>
@@ -1158,6 +1201,19 @@ export function CompanyView({
                           : u.role === "financeiro"
                             ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
                             : "bg-blue-50 text-[#0062D6] border border-blue-200";
+                      const formatStamp = (iso?: string) => {
+                        if (!iso) return "—";
+                        const d = new Date(iso);
+                        return Number.isFinite(d.getTime())
+                          ? d.toLocaleString("pt-BR", {
+                              day: "2-digit",
+                              month: "2-digit",
+                              year: "2-digit",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "—";
+                      };
 
                       return (
                         <tr key={u.id} className="hover:bg-slate-50/70">
@@ -1193,6 +1249,12 @@ export function CompanyView({
                               />
                               {isAtivo ? "Ativo" : "Vago / Inativo"}
                             </span>
+                          </td>
+                          <td className="p-3 text-slate-500 tabular-nums whitespace-nowrap">
+                            {formatStamp(u.createdAt)}
+                          </td>
+                          <td className="p-3 text-slate-500 tabular-nums whitespace-nowrap">
+                            {formatStamp(u.ultimoAcesso)}
                           </td>
                           <td className="p-3 text-right">
                             {activeRole === "admin" ? (
@@ -1277,10 +1339,10 @@ export function CompanyView({
                   Como cadastrar novos logins (Gestor Financeiro, Técnico ou Sócios):
                 </p>
                 <p className="text-slate-700">
-                  Por segurança, não há cadastro local de usuários com senha no sistema. Para criar
-                  um novo acesso, cadastre o e-mail e senha no painel do Supabase em{" "}
-                  <strong>Authentication &gt; Users</strong> e vincule o perfil na tabela{" "}
-                  <code className="font-mono font-bold">perfis_usuarios</code>.
+                  Não existem senhas padrão, PINs fixos ou acesso sem autenticação no sistema.
+                  Para criar um novo acesso, cadastre o e-mail no painel do Supabase em{" "}
+                  <strong>Authentication &gt; Users</strong> (enviando convite/definição de senha) e
+                  vincule o perfil em <code className="font-mono font-bold">perfis_usuarios</code>.
                 </p>
               </div>
             </div>
@@ -1539,7 +1601,9 @@ export function CompanyView({
               </p>
             ) : (
               <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
-                {filteredAuditLogs.map((log) => (
+                {filteredAuditLogs.map((rawLog) => {
+                  const log = enrichAuditLog(rawLog);
+                  return (
                   <div
                     key={log.id}
                     className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs hover:bg-slate-50"
@@ -1550,6 +1614,9 @@ export function CompanyView({
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold uppercase">
                           {log.role}
                         </span>
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#005FCC] text-[10px] font-bold">
+                          {log.modulo} · {log.operacao}
+                        </span>
                         <span className="text-[#0062D6] font-semibold">{log.process}</span>
                       </div>
                       <p className="text-slate-600">{log.action}</p>
@@ -1558,7 +1625,8 @@ export function CompanyView({
                       {log.timestamp}
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

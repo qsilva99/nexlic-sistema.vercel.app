@@ -1,18 +1,25 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   BellRing,
+  Bookmark,
   ChevronRight,
   Clock,
   ExternalLink,
   Eye,
   Info,
+  Package,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
   Sparkles,
+  Star,
   Tag,
+  Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -25,7 +32,20 @@ import {
   getPortalTheme,
   sanitizeHttpUrl,
 } from "../data/seed";
-import type { PortalFee, RadarKeyword, RadarOpportunity } from "../types";
+import {
+  deduplicateOpportunities,
+  evaluateOpportunityCompatibility,
+  normalizeRadarText,
+  type OpportunityCompatibilityResult,
+} from "../lib/radarCompatibility";
+import type {
+  InventoryItem,
+  PortalFee,
+  RadarKeyword,
+  RadarOpportunity,
+  RadarWatchlist,
+  Supplier,
+} from "../types";
 
 interface RadarViewProps {
   opportunities: RadarOpportunity[];
@@ -46,13 +66,21 @@ interface RadarViewProps {
   onChangeNiche: (v: string) => void;
   radarKeyword: string;
   onChangeKeyword: (v: string) => void;
+  radarOrgao?: string;
+  onChangeOrgao?: (v: string) => void;
+  radarPubStart?: string;
+  onChangePubStart?: (v: string) => void;
+  radarPubEnd?: string;
+  onChangePubEnd?: (v: string) => void;
+  radarDeadlineFilter?: string;
+  onChangeDeadlineFilter?: (v: string) => void;
   radarLoading: boolean;
   radarStatusBanner: { mode: "ready" | "live" | "fallback"; text: string };
   onSearchPNCP: () => void;
   onClearFilters: () => void;
   onOpenExternalImport: () => void;
   onImportOpportunity: (op: RadarOpportunity) => void;
-  // Novos recursos: "O que Eu Vendo", Auto-Refresh, Selo NOVO e Ficha PNCP
+  // "O que Eu Vendo", Auto-Refresh, Selo NOVO e Ficha PNCP
   radarKeywords?: RadarKeyword[];
   onAddRadarKeyword?: (termo: string, categoria?: string) => void;
   onToggleRadarKeyword?: (id: string) => void;
@@ -65,6 +93,31 @@ interface RadarViewProps {
   onlyNewMatches?: boolean;
   onToggleOnlyNewMatches?: (val: boolean) => void;
   onSelectOpportunityDetail?: (op: RadarOpportunity) => void;
+  // Paginação e Carregamento em Lote
+  radarPage?: number;
+  radarTotalPages?: number;
+  radarTotalRecords?: number;
+  radarPageSize?: number;
+  onGoToPage?: (page: number) => void;
+  onLoadMorePages?: () => void;
+  onLoadAllPages?: () => void;
+  onCancelBatchLoad?: () => void;
+  batchLoadingProgress?: { current: number; total: number } | null;
+  // Etapa 4: Compatibilidade real, Favoritos, Watchlists & Alertas configuráveis
+  inventory?: InventoryItem[];
+  suppliers?: Supplier[];
+  favoriteOpportunities?: RadarOpportunity[];
+  onToggleFavorite?: (op: RadarOpportunity) => void;
+  watchlists?: RadarWatchlist[];
+  onSaveWatchlist?: (nome: string) => void;
+  onApplyWatchlist?: (wl: RadarWatchlist) => void;
+  onDeleteWatchlist?: (id: string) => void;
+  alertSoundEnabled?: boolean;
+  onToggleAlertSound?: (val: boolean) => void;
+  alertHighMatchOnly?: boolean;
+  onToggleAlertHighMatchOnly?: (val: boolean) => void;
+  apiSourceLabel?: string;
+  lastConsultedAt?: string;
 }
 
 const IBGE_CITY_CACHE = new Map<string, Array<{ nome: string; ibge: string }>>();
@@ -95,6 +148,14 @@ export function RadarView({
   onChangeNiche,
   radarKeyword,
   onChangeKeyword,
+  radarOrgao = "",
+  onChangeOrgao,
+  radarPubStart = "",
+  onChangePubStart,
+  radarPubEnd = "",
+  onChangePubEnd,
+  radarDeadlineFilter = "TODAS",
+  onChangeDeadlineFilter,
   radarLoading,
   radarStatusBanner,
   onSearchPNCP,
@@ -113,10 +174,46 @@ export function RadarView({
   onlyNewMatches = false,
   onToggleOnlyNewMatches,
   onSelectOpportunityDetail,
+  radarPage = 1,
+  radarTotalPages = 1,
+  radarTotalRecords = 0,
+  radarPageSize = 50,
+  onGoToPage,
+  onLoadMorePages,
+  onLoadAllPages,
+  onCancelBatchLoad,
+  batchLoadingProgress = null,
+  inventory = [],
+  suppliers = [],
+  favoriteOpportunities = [],
+  onToggleFavorite,
+  watchlists = [],
+  onSaveWatchlist,
+  onApplyWatchlist,
+  onDeleteWatchlist,
+  alertSoundEnabled = false,
+  onToggleAlertSound,
+  alertHighMatchOnly = false,
+  onToggleAlertHighMatchOnly,
+  apiSourceLabel = "API Oficial PNCP (pncp.gov.br)",
+  lastConsultedAt = "",
 }: RadarViewProps) {
   const [newKwTerm, setNewKwTerm] = useState("");
   const [newKwCat, setNewKwCat] = useState("Geral");
   const [showKeywordsPanel, setShowKeywordsPanel] = useState(true);
+  const [jumpPageInput, setJumpPageInput] = useState(String(radarPage));
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [hideExpired, setHideExpired] = useState(false);
+  const [compatibilityFilter, setCompatibilityFilter] = useState<"TODOS" | "Alto" | "Médio">("TODOS");
+  const [sortBy, setSortBy] = useState<
+    "padrao" | "compatibilidade" | "encerramento" | "maior_valor" | "publicacao"
+  >("padrao");
+  const [watchlistName, setWatchlistName] = useState("");
+  const [showWatchlistForm, setShowWatchlistForm] = useState(false);
+
+  useEffect(() => {
+    setJumpPageInput(String(radarPage));
+  }, [radarPage]);
 
   // Cidades do estado selecionado (API pública do IBGE, com cache em memória)
   const [cityOptions, setCityOptions] = useState<Array<{ nome: string; ibge: string }>>([]);
@@ -181,25 +278,21 @@ export function RadarView({
     if (hit) onChangeMunicipio(hit);
   };
 
-  const activeKeywords = radarKeywords.filter((k) => k.ativo);
-  const newIdSet = new Set(newOpportunityIds);
+  const activeKeywords = useMemo(() => radarKeywords.filter((k) => k.ativo), [radarKeywords]);
+  const newIdSet = useMemo(() => new Set(newOpportunityIds), [newOpportunityIds]);
+  const favoriteKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of favoriteOpportunities) {
+      set.add(String(f.numeroControlePNCP || f.id).trim().toUpperCase());
+      set.add(String(f.id).trim().toUpperCase());
+    }
+    return set;
+  }, [favoriteOpportunities]);
 
-  const getMatchedKeywords = (op: RadarOpportunity): string[] => {
-    if (activeKeywords.length === 0) return [];
-    const haystack = `${op.objeto} ${op.categoria} ${op.orgao}`
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "");
-    return activeKeywords
-      .filter((kw) => {
-        const needle = kw.termo
-          .toLowerCase()
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .trim();
-        return needle.length > 0 && haystack.includes(needle);
-      })
-      .map((kw) => kw.termo);
+  const isFavoriteOp = (op: RadarOpportunity) => {
+    const k1 = String(op.numeroControlePNCP || "").trim().toUpperCase();
+    const k2 = String(op.id || "").trim().toUpperCase();
+    return (k1 && favoriteKeySet.has(k1)) || (k2 && favoriteKeySet.has(k2));
   };
 
   const handleAddKeywordSubmit = (e: FormEvent) => {
@@ -209,50 +302,190 @@ export function RadarView({
     setNewKwTerm("");
   };
 
-  const displayedOpportunities = opportunities.filter((op) => {
-    if (onlyNewMatches && !newIdSet.has(op.id)) return false;
-    if (radarPortalFilter !== "TODOS") {
-      const detected = detectarPortalProposta(op);
-      if (detected !== radarPortalFilter && op.portal !== radarPortalFilter) {
-        return false;
-      }
-    }
-    return true;
-  });
+  const handleWatchlistSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!onSaveWatchlist) return;
+    const cleanName = watchlistName.trim();
+    if (!cleanName) return;
+    onSaveWatchlist(cleanName);
+    setWatchlistName("");
+    setShowWatchlistForm(false);
+  };
 
-  const newMatchesCount = opportunities.filter(
-    (op) => newIdSet.has(op.id) && (activeKeywords.length === 0 || getMatchedKeywords(op).length > 0)
-  ).length;
+  const enrichedOpportunities = useMemo(() => {
+    const baseSource = onlyFavorites
+      ? deduplicateOpportunities(favoriteOpportunities)
+      : deduplicateOpportunities(opportunities);
+
+    const orgaoNorm = normalizeRadarText(radarOrgao);
+
+    const withMeta: Array<{
+      op: RadarOpportunity;
+      detectedPortal: string;
+      compat: OpportunityCompatibilityResult;
+    }> = [];
+
+    for (const op of baseSource) {
+      if (onlyNewMatches && !onlyFavorites && !newIdSet.has(op.id)) continue;
+
+      const detectedPortal = detectarPortalProposta(op);
+      if (radarPortalFilter !== "TODOS") {
+        if (detectedPortal !== radarPortalFilter && op.portal !== radarPortalFilter) continue;
+      }
+
+      if (orgaoNorm) {
+        const hayOrgao = normalizeRadarText(`${op.orgao} ${op.cnpjOrgao} ${op.unidadeNome || ""}`);
+        if (!hayOrgao.includes(orgaoNorm)) continue;
+      }
+
+      if (radarPubStart && op.dataPublicacaoPncp) {
+        const pubYmd = op.dataPublicacaoPncp.slice(0, 10);
+        if (pubYmd < radarPubStart) continue;
+      }
+      if (radarPubEnd && op.dataPublicacaoPncp) {
+        const pubYmd = op.dataPublicacaoPncp.slice(0, 10);
+        if (pubYmd > radarPubEnd) continue;
+      }
+
+      const compat = evaluateOpportunityCompatibility(
+        op,
+        inventory,
+        suppliers,
+        activeKeywords,
+        portalFees,
+        detectedPortal
+      );
+
+      if (hideExpired && compat.deadline.isExpired) continue;
+
+      if (radarDeadlineFilter === "ABERTAS" && compat.deadline.isExpired) continue;
+      if (
+        radarDeadlineFilter === "48H" &&
+        (compat.deadline.isExpired ||
+          compat.deadline.hoursLeft === null ||
+          compat.deadline.hoursLeft > 48)
+      ) {
+        continue;
+      }
+      if (
+        radarDeadlineFilter === "7D" &&
+        (compat.deadline.isExpired ||
+          compat.deadline.hoursLeft === null ||
+          compat.deadline.hoursLeft > 168)
+      ) {
+        continue;
+      }
+      if (
+        radarDeadlineFilter === "30D" &&
+        (compat.deadline.isExpired ||
+          compat.deadline.hoursLeft === null ||
+          compat.deadline.hoursLeft > 720)
+      ) {
+        continue;
+      }
+
+      if (compatibilityFilter === "Alto" && compat.level !== "Alto") continue;
+      if (compatibilityFilter === "Médio" && compat.level === "Baixo") continue;
+
+      withMeta.push({ op, detectedPortal, compat });
+    }
+
+    if (sortBy === "compatibilidade") {
+      withMeta.sort((a, b) => b.compat.score - a.compat.score);
+    } else if (sortBy === "encerramento") {
+      withMeta.sort((a, b) => {
+        const ta = new Date(a.op.dataEncerramento || 0).getTime() || Number.MAX_SAFE_INTEGER;
+        const tb = new Date(b.op.dataEncerramento || 0).getTime() || Number.MAX_SAFE_INTEGER;
+        return ta - tb;
+      });
+    } else if (sortBy === "maior_valor") {
+      withMeta.sort((a, b) => (Number(b.op.valorEstimado) || 0) - (Number(a.op.valorEstimado) || 0));
+    } else if (sortBy === "publicacao") {
+      withMeta.sort((a, b) => {
+        const ta = new Date(a.op.dataPublicacaoPncp || 0).getTime() || 0;
+        const tb = new Date(b.op.dataPublicacaoPncp || 0).getTime() || 0;
+        return tb - ta;
+      });
+    }
+
+    return withMeta;
+  }, [
+    opportunities,
+    favoriteOpportunities,
+    onlyFavorites,
+    onlyNewMatches,
+    newIdSet,
+    radarPortalFilter,
+    radarOrgao,
+    radarPubStart,
+    radarPubEnd,
+    hideExpired,
+    radarDeadlineFilter,
+    compatibilityFilter,
+    sortBy,
+    inventory,
+    suppliers,
+    activeKeywords,
+    portalFees,
+  ]);
+
+  const highCompatibilityCount = useMemo(
+    () => enrichedOpportunities.filter((item) => item.compat.level === "Alto").length,
+    [enrichedOpportunities]
+  );
+
+  const newMatchesCount = useMemo(
+    () =>
+      opportunities.filter((op) => {
+        if (!newIdSet.has(op.id)) return false;
+        const compat = evaluateOpportunityCompatibility(op, inventory, suppliers, activeKeywords, portalFees);
+        return activeKeywords.length === 0
+          ? compat.level !== "Baixo"
+          : compat.matchedKeywords.length > 0 || compat.level === "Alto";
+      }).length,
+    [opportunities, newIdSet, inventory, suppliers, activeKeywords, portalFees]
+  );
+
+  const formattedConsultedAt = lastConsultedAt
+    ? new Date(lastConsultedAt).toLocaleString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : lastScanTimeLabel || "";
 
   return (
     <div className="space-y-6">
+      {/* CABEÇALHO */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <span className="inline-block px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-            API Pública PNCP • Lei 14.133/2021
-          </span>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">
+          <p className="text-xs font-semibold text-emerald-700">
+            API Pública PNCP · Lei 14.133/2021
+          </p>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
             Radar de Oportunidades (Compras.gov / PNCP)
           </h1>
           <p className="text-sm text-slate-600">
-            Monitore oportunidades alinhadas ao que você vende, abra a ficha oficial do PNCP com
-            itens e editais e importe com 1 clique.
+            Monitore editais compatíveis com seu estoque, fornecedores e palavras-chave, acompanhe
+            watchlists e importe itens com 1 clique.
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenExternalImport}
-            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+            className="px-4 py-2.5 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition whitespace-nowrap shrink-0"
           >
-            <Plus className="w-4 h-4 text-[#00D4AA]" />+ Cadastrar / Importar Edital Manualmente
+            <Plus className="w-4 h-4 text-[#00D4AA]" /> Cadastrar / Importar Manualmente
           </button>
           <button
             type="button"
             onClick={onSearchPNCP}
             disabled={radarLoading}
-            className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs disabled:opacity-60 cursor-pointer transition"
+            className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center justify-center gap-2 shadow-xs disabled:opacity-60 cursor-pointer transition whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${radarLoading ? "animate-spin" : ""}`} />
             {radarLoading ? "Buscando..." : "Atualizar Agora"}
@@ -260,19 +493,19 @@ export function RadarView({
         </div>
       </div>
 
-      {/* MONITORAMENTO AUTOMÁTICO & NOVIDADES */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* MONITORAMENTO AUTOMÁTICO, ALERTAS CONFIGURÁVEIS & FAVORITOS */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div className="flex items-center gap-2">
             <Clock className="w-4 h-4 text-[#005FCC]" />
-            <span className="font-bold text-slate-800">Monitoramento Automático:</span>
+            <span className="font-bold text-slate-800">Monitoramento:</span>
             {onChangeAutoRefreshMinutes && (
               <select
                 value={autoRefreshMinutes}
                 onChange={(e) => onChangeAutoRefreshMinutes(Number(e.target.value))}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800"
               >
-                <option value={0}>Desligado (Manual)</option>
+                <option value={0}>Manual</option>
                 <option value={2}>A cada 2 min</option>
                 <option value={5}>A cada 5 min</option>
                 <option value={15}>A cada 15 min</option>
@@ -287,10 +520,36 @@ export function RadarView({
             </span>
           )}
 
-          {lastScanTimeLabel && (
-            <span className="text-slate-500 font-medium tabular-nums">
-              Última verificação: <strong className="text-slate-700">{lastScanTimeLabel}</strong>
-            </span>
+          {onToggleAlertSound && (
+            <button
+              type="button"
+              onClick={() => onToggleAlertSound(!alertSoundEnabled)}
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0 ${
+                alertSoundEnabled
+                  ? "bg-blue-50 border-blue-200 text-[#005FCC]"
+                  : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+              }`}
+              title="Ativar ou silenciar alerta sonoro para novas oportunidades"
+            >
+              {alertSoundEnabled ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              {alertSoundEnabled ? "Alerta sonoro ativo" : "Alerta sonoro silenciado"}
+            </button>
+          )}
+
+          {onToggleAlertHighMatchOnly && (
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-semibold select-none">
+              <input
+                type="checkbox"
+                checked={alertHighMatchOnly}
+                onChange={(e) => onToggleAlertHighMatchOnly(e.target.checked)}
+                className="rounded border-slate-300 text-[#0077FF]"
+              />
+              Alertar apenas matches relevantes
+            </label>
           )}
         </div>
 
@@ -308,14 +567,129 @@ export function RadarView({
               <input
                 type="checkbox"
                 checked={onlyNewMatches}
-                onChange={(e) => onToggleOnlyNewMatches(e.target.checked)}
+                onChange={(e) => {
+                  setOnlyFavorites(false);
+                  onToggleOnlyNewMatches(e.target.checked);
+                }}
                 className="rounded border-slate-300 text-[#0077FF]"
               />
-              Apenas Novos Matches ({newOpportunityIds.length})
+              Novos ({newOpportunityIds.length})
             </label>
           )}
+
+          <button
+            type="button"
+            onClick={() => setOnlyFavorites((prev) => !prev)}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0 ${
+              onlyFavorites
+                ? "bg-amber-50 border-amber-300 text-amber-800"
+                : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Star
+              className={`w-3.5 h-3.5 ${
+                onlyFavorites ? "fill-amber-500 text-amber-500" : "text-amber-500"
+              }`}
+            />
+            Favoritos ({favoriteOpportunities.length})
+          </button>
         </div>
       </div>
+
+      {/* WATCHLISTS PERSONALIZADAS */}
+      {(onSaveWatchlist || watchlists.length > 0) && (
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bookmark className="w-4 h-4 text-[#005FCC]" />
+              <div>
+                <h2 className="text-xs sm:text-sm font-bold text-slate-900">
+                  Watchlists de Monitoramento Salvas
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Salve combinações de UF, modalidade, órgão, valores e palavras-chave para monitorar com 1 clique.
+                </p>
+              </div>
+            </div>
+            {onSaveWatchlist && (
+              <button
+                type="button"
+                onClick={() => setShowWatchlistForm((p) => !p)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#005FCC]" />
+                {showWatchlistForm ? "Cancelar" : "Salvar Busca como Watchlist"}
+              </button>
+            )}
+          </div>
+
+          {showWatchlistForm && onSaveWatchlist && (
+            <form onSubmit={handleWatchlistSubmit} className="flex flex-col sm:flex-row gap-2 text-xs pt-1">
+              <input
+                type="text"
+                value={watchlistName}
+                onChange={(e) => setWatchlistName(e.target.value)}
+                placeholder="Nome da Watchlist (ex: Dispensas TI SP até 50k)"
+                className="flex-1 px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                required
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Salvar Watchlist Atual
+              </button>
+            </form>
+          )}
+
+          {watchlists.length === 0 ? (
+            <p className="text-[11px] text-slate-400">
+              Nenhuma watchlist salva ainda. Ajuste os filtros abaixo e clique em &quot;Salvar Busca como Watchlist&quot;.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {watchlists.map((wl) => (
+                <div
+                  key={wl.id}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlyFavorites(false);
+                      onApplyWatchlist?.(wl);
+                    }}
+                    className="font-bold text-[#041128] hover:text-[#005FCC] cursor-pointer text-left"
+                    title="Aplicar filtros e pesquisar no PNCP"
+                  >
+                    {wl.nome}
+                    <span className="text-[11px] font-normal text-slate-500 ml-1.5">
+                      {[
+                        wl.uf !== "TODOS" ? wl.uf : "BR",
+                        wl.modalidade === "8" ? "Dispensa" : wl.modalidade === "6" ? "Pregão" : "Todas",
+                        wl.keyword || wl.orgao || null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </button>
+                  {onDeleteWatchlist && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteWatchlist(wl.id)}
+                      className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
+                      title="Excluir Watchlist"
+                      aria-label={`Excluir watchlist ${wl.nome}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* O QUE EU VENDO (PALAVRAS-CHAVE) */}
       {onAddRadarKeyword && (
@@ -328,14 +702,15 @@ export function RadarView({
                   O que Eu Vendo (Palavras-Chave, Linhas & CATMAT)
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  O Radar destaca automaticamente editais compatíveis com os termos ativos abaixo.
+                  Combinado automaticamente com seu Estoque ({inventory.length} itens) e Fornecedores (
+                  {suppliers.length}) para calcular compatibilidade real.
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => setShowKeywordsPanel((p) => !p)}
-              className="text-xs font-bold text-[#005FCC] hover:underline cursor-pointer"
+              className="text-xs font-bold text-[#005FCC] hover:underline cursor-pointer whitespace-nowrap shrink-0"
             >
               {showKeywordsPanel ? "Recolher" : `Expandir (${radarKeywords.length})`}
             </button>
@@ -351,7 +726,7 @@ export function RadarView({
                   type="text"
                   value={newKwTerm}
                   onChange={(e) => setNewKwTerm(e.target.value)}
-                  placeholder="Ex: papel a4, detergente, notebook, ssd, tonner, limpeza..."
+                  placeholder="Ex: papel a4, detergente, notebook, ssd, toner, limpeza..."
                   className="flex-1 px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
                 />
                 <select
@@ -366,7 +741,7 @@ export function RadarView({
                 </select>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                  className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#00D4AA]" /> Adicionar Termo
                 </button>
@@ -416,10 +791,11 @@ export function RadarView({
         </div>
       )}
 
-      {/* BARRA DE ACESSO RÁPIDO AOS PORTAIS + FILTROS */}
+      {/* BARRA DE ACESSO RÁPIDO AOS PORTAIS + FILTROS COMPLETOS */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          setOnlyFavorites(false);
           onSearchPNCP();
         }}
         className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-4"
@@ -443,6 +819,7 @@ export function RadarView({
           </div>
         </div>
 
+        {/* Linha 1 de Filtros */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-3 border-t border-slate-100">
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">Portal de Disputa</label>
@@ -473,36 +850,6 @@ export function RadarView({
               <option value="6">6 — Pregão Eletrônico</option>
               <option value="TODOS">Todas as Modalidades</option>
             </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">
-              Valor Mínimo (R$)
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="Sem mínimo"
-              value={radarMinVal}
-              onChange={(e) => onChangeMinVal(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">
-              Valor Máximo (R$)
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="Sem máximo"
-              value={radarMaxVal}
-              onChange={(e) => onChangeMaxVal(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
-            />
           </div>
 
           <div>
@@ -559,7 +906,7 @@ export function RadarView({
                   ? "Escolha um estado primeiro"
                   : cityError
                     ? "Lista indisponível — digite a cidade"
-                    : "Digite para buscar a cidade"
+                    : "Todas as cidades ou digite..."
               }
               value={cityText}
               onChange={(e) => handleCityTextChange(e.target.value)}
@@ -575,6 +922,106 @@ export function RadarView({
                 Selecione uma cidade da lista para aplicar o filtro.
               </p>
             )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Valor Mínimo (R$)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="Sem mínimo"
+              value={radarMinVal}
+              onChange={(e) => onChangeMinVal(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Valor Máximo (R$)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="Sem máximo"
+              value={radarMaxVal}
+              onChange={(e) => onChangeMaxVal(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+            />
+          </div>
+        </div>
+
+        {/* Linha 2 de Filtros: Órgão, Datas, Prazo, Palavra-chave, Compatibilidade & Ordenação */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Órgão / CNPJ / Unidade
+            </label>
+            <input
+              type="text"
+              placeholder="Ex: Prefeitura, Secretaria..."
+              value={radarOrgao}
+              onChange={(e) => onChangeOrgao?.(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">Publicado de</label>
+            <input
+              type="date"
+              value={radarPubStart}
+              onChange={(e) => onChangePubStart?.(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">Publicado até</label>
+            <input
+              type="date"
+              value={radarPubEnd}
+              onChange={(e) => onChangePubEnd?.(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Prazo de Propostas
+            </label>
+            <select
+              value={radarDeadlineFilter}
+              onChange={(e) => onChangeDeadlineFilter?.(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+            >
+              <option value="TODAS">Todos os Prazos</option>
+              <option value="ABERTAS">Somente Abertas</option>
+              <option value="48H">Encerram em até 48h</option>
+              <option value="7D">Encerram em até 7 dias</option>
+              <option value="30D">Encerram em até 30 dias</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Compatibilidade
+            </label>
+            <select
+              value={compatibilityFilter}
+              onChange={(e) =>
+                setCompatibilityFilter(e.target.value as "TODOS" | "Alto" | "Médio")
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+            >
+              <option value="TODOS">Todas ({opportunities.length})</option>
+              <option value="Alto">Alta Compatibilidade ({highCompatibilityCount})</option>
+              <option value="Médio">Média ou Alta</option>
+            </select>
           </div>
 
           <div>
@@ -602,7 +1049,7 @@ export function RadarView({
                 key={n}
                 type="button"
                 onClick={() => onChangeNiche(n)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                   radarNiche === n
                     ? "bg-[#041128] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -611,21 +1058,61 @@ export function RadarView({
                 {n === "TODOS" ? "Todos os Nichos" : n}
               </button>
             ))}
+
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 ml-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hideExpired}
+                onChange={(e) => setHideExpired(e.target.checked)}
+                className="rounded border-slate-300 text-[#0077FF]"
+              />
+              Ocultar encerradas
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-slate-500 font-semibold">Ordenar:</span>
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as
+                      | "padrao"
+                      | "compatibilidade"
+                      | "encerramento"
+                      | "maior_valor"
+                      | "publicacao"
+                  )
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700"
+              >
+                <option value="padrao">Relevância PNCP</option>
+                <option value="compatibilidade">Maior Compatibilidade</option>
+                <option value="encerramento">Prazo Mais Próximo</option>
+                <option value="maior_valor">Maior Valor Estimado</option>
+                <option value="publicacao">Mais Recentes</option>
+              </select>
+            </div>
+
             <button
               type="button"
-              onClick={onClearFilters}
+              onClick={() => {
+                setOnlyFavorites(false);
+                setHideExpired(false);
+                setCompatibilityFilter("TODOS");
+                setSortBy("padrao");
+                onClearFilters();
+              }}
               disabled={radarLoading}
-              className="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Limpar Filtros
             </button>
             <button
               type="submit"
               disabled={radarLoading}
-              className="px-5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-60 cursor-pointer transition"
+              className="px-5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-60 cursor-pointer transition whitespace-nowrap shrink-0"
             >
               {radarLoading ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -638,7 +1125,7 @@ export function RadarView({
         </div>
       </form>
 
-      {/* STATUS DA CONEXÃO PNCP */}
+      {/* STATUS DA CONEXÃO PNCP + FONTE & HORÁRIO */}
       <div
         className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
           radarStatusBanner.mode === "fallback"
@@ -649,22 +1136,39 @@ export function RadarView({
         <span className="font-semibold flex items-center gap-2">
           <Info className="w-4 h-4 shrink-0" /> {radarStatusBanner.text}
         </span>
+        <span className="text-[11px] font-semibold opacity-90 tabular-nums">
+          Fonte: {apiSourceLabel}
+          {formattedConsultedAt ? ` · Consultado em ${formattedConsultedAt}` : ""}
+        </span>
       </div>
 
       {/* CARDS DAS OPORTUNIDADES */}
-      {displayedOpportunities.length === 0 && !radarLoading ? (
+      {enrichedOpportunities.length === 0 && !radarLoading ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
           <p className="text-sm font-bold text-slate-800">
-            {onlyNewMatches
-              ? "Nenhuma nova oportunidade aguardando leitura nos filtros atuais."
-              : "Nenhuma oportunidade encontrada para os filtros aplicados."}
+            {onlyFavorites
+              ? "Nenhuma oportunidade favoritada corresponde aos filtros selecionados."
+              : onlyNewMatches
+                ? "Nenhuma nova oportunidade aguardando leitura nos filtros atuais."
+                : "Nenhuma oportunidade encontrada para os filtros aplicados."}
           </p>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            {onlyNewMatches
-              ? "Desmarque 'Apenas Novos Matches' ou clique em Atualizar Agora para consultar o PNCP."
-              : "Tente ampliar a faixa de valores, selecionar 'Todo o Brasil' ou importar manualmente um edital."}
+            {onlyFavorites
+              ? "Clique na estrela de qualquer licitação encontrada para fixá-la nos seus Favoritos."
+              : onlyNewMatches
+                ? "Desmarque 'Novos' ou clique em Atualizar Agora para consultar o PNCP."
+                : "Tente ampliar o período de publicação, faixa de valores, ou limpar o filtro de compatibilidade."}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onlyFavorites && (
+              <button
+                type="button"
+                onClick={() => setOnlyFavorites(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+              >
+                Voltar à Lista Geral
+              </button>
+            )}
             {onlyNewMatches && onToggleOnlyNewMatches && (
               <button
                 type="button"
@@ -676,7 +1180,12 @@ export function RadarView({
             )}
             <button
               type="button"
-              onClick={onClearFilters}
+              onClick={() => {
+                setOnlyFavorites(false);
+                setCompatibilityFilter("TODOS");
+                setHideExpired(false);
+                onClearFilters();
+              }}
               className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
             >
               Limpar Filtros e Buscar
@@ -692,8 +1201,7 @@ export function RadarView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {displayedOpportunities.map((op) => {
-            const detectedPortal = detectarPortalProposta(op);
+          {enrichedOpportunities.map(({ op, detectedPortal, compat }) => {
             const portalTheme = getPortalTheme(detectedPortal);
             const resolvedOp =
               op.portal === detectedPortal ? op : { ...op, portal: detectedPortal };
@@ -708,14 +1216,30 @@ export function RadarView({
               );
             const safeOriginUrl = sanitizeHttpUrl(op.linkSistemaOrigem);
             const isNew = newIdSet.has(op.id);
-            const matchedTerms = getMatchedKeywords(op);
+            const isFav = isFavoriteOp(op);
+
+            const compatBadgeClass =
+              compat.level === "Alto"
+                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                : compat.level === "Médio"
+                  ? "bg-blue-50 text-[#005FCC] border-blue-200"
+                  : "bg-slate-50 text-slate-600 border-slate-200";
+
+            const deadlineClass =
+              compat.deadline.urgency === "expired"
+                ? "text-slate-500"
+                : compat.deadline.urgency === "critical"
+                  ? "text-rose-700 font-extrabold"
+                  : compat.deadline.urgency === "soon"
+                    ? "text-amber-700 font-bold"
+                    : "text-emerald-700 font-semibold";
 
             return (
               <div
                 key={op.id}
                 className={`bg-white rounded-2xl border shadow-xs p-5 flex flex-col justify-between gap-4 hover:border-[#0077FF]/60 transition ${portalTheme.topBorderClass} ${
-                  matchedTerms.length > 0
-                    ? "border-blue-300 ring-1 ring-blue-100"
+                  compat.level === "Alto"
+                    ? "border-emerald-300 ring-1 ring-emerald-100"
                     : "border-slate-200/90"
                 }`}
               >
@@ -725,7 +1249,12 @@ export function RadarView({
                       <span
                         className={`px-2.5 py-1 rounded-md text-xs font-bold border ${portalTheme.badgeClass}`}
                       >
-                        Disputa no {detectedPortal}
+                        {detectedPortal}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-md text-xs font-bold border ${compatBadgeClass}`}
+                      >
+                        Compatibilidade: {compat.level}
                       </span>
                       {isNew && (
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-600 text-white uppercase tracking-wide">
@@ -733,31 +1262,41 @@ export function RadarView({
                         </span>
                       )}
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-[#0062D6] border border-blue-100">
-                      {op.categoria}
-                    </span>
-                  </div>
 
-                  {matchedTerms.length > 0 && (
-                    <div className="px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px] font-bold text-[#005FCC] flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span>Match com o que você vende: {matchedTerms.join(", ")}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-500">{op.categoria}</span>
+                      {onToggleFavorite && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite(resolvedOp)}
+                          title={isFav ? "Remover dos Favoritos" : "Salvar nos Favoritos"}
+                          aria-label={isFav ? "Remover dos Favoritos" : "Salvar nos Favoritos"}
+                          className={`p-1.5 rounded-lg border cursor-pointer transition ${
+                            isFav
+                              ? "bg-amber-50 border-amber-300 text-amber-600"
+                              : "bg-white border-slate-200 text-slate-400 hover:text-amber-500 hover:border-amber-200"
+                          }`}
+                        >
+                          <Star className={`w-4 h-4 ${isFav ? "fill-amber-500 text-amber-500" : ""}`} />
+                        </button>
+                      )}
                     </div>
-                  )}
+                  </div>
 
                   <div>
                     <button
                       type="button"
-                      onClick={() => onSelectOpportunityDetail?.(op)}
+                      onClick={() => onSelectOpportunityDetail?.(resolvedOp)}
                       className="text-left group cursor-pointer"
                     >
                       <h3 className="font-bold text-slate-900 text-base group-hover:text-[#005FCC] transition">
                         {op.orgao}
                       </h3>
                     </button>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-500 mt-0.5">
                       {op.municipio}/{op.uf} · {op.modalidade} ·{" "}
                       <span className="font-mono text-[11px]">{op.numeroControlePNCP}</span>
+                      {op.dataPublicacaoPncp ? ` · Pub. ${formatDate(op.dataPublicacaoPncp)}` : ""}
                     </p>
                   </div>
 
@@ -765,12 +1304,50 @@ export function RadarView({
                     {op.objeto}
                   </p>
 
-                  {feeInfo.tipo !== "isento" && (
-                    <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-semibold flex items-center gap-1.5">
-                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span>Plataforma com custo operacional: {feeInfo.label}</span>
+                  {/* Matches reais de Estoque, Fornecedores e Termos */}
+                  {(compat.matchedInventory.length > 0 ||
+                    compat.matchedSuppliers.length > 0 ||
+                    compat.matchedKeywords.length > 0) && (
+                    <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 text-[11px] space-y-1">
+                      {compat.matchedInventory.length > 0 && (
+                        <p className="font-bold text-emerald-800 flex items-start gap-1.5">
+                          <Package className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>Estoque: {compat.matchedInventory.join(" · ")}</span>
+                        </p>
+                      )}
+                      {compat.matchedSuppliers.length > 0 && (
+                        <p className="font-semibold text-[#041128] flex items-start gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-[#005FCC] shrink-0 mt-0.5" />
+                          <span>Fornecedores: {compat.matchedSuppliers.join(" · ")}</span>
+                        </p>
+                      )}
+                      {compat.matchedKeywords.length > 0 && (
+                        <p className="font-semibold text-[#005FCC]">
+                          Palavras-chave: {compat.matchedKeywords.join(", ")}
+                        </p>
+                      )}
                     </div>
                   )}
+
+                  {/* Exigências & Riscos identificados */}
+                  <div className="text-[11px] space-y-1 text-slate-600">
+                    <p>
+                      <strong className="text-slate-700">Exigências identificadas:</strong>{" "}
+                      {compat.requirements.join(" · ")}
+                    </p>
+                    {compat.risks.length > 0 && (
+                      <p className="text-amber-800 flex items-start gap-1.5 font-medium">
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>Riscos: {compat.risks.join(" · ")}</span>
+                      </p>
+                    )}
+                    {feeInfo.tipo !== "isento" && compat.risks.every((r) => !r.includes(detectedPortal)) && (
+                      <p className="text-amber-800 flex items-center gap-1.5 font-semibold">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Custo do portal: {feeInfo.label}</span>
+                      </p>
+                    )}
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-100">
@@ -785,8 +1362,11 @@ export function RadarView({
                       <span className="block text-[11px] text-slate-600 font-semibold">
                         Fim Recebimento Propostas
                       </span>
-                      <span className="text-xs font-bold text-slate-900 tabular-nums">
+                      <span className="text-xs font-bold text-slate-900 tabular-nums block">
                         {formatDate(op.dataEncerramento)}
+                      </span>
+                      <span className={`text-[11px] tabular-nums ${deadlineClass}`}>
+                        {compat.deadline.label}
                       </span>
                     </div>
                   </div>
@@ -797,7 +1377,7 @@ export function RadarView({
                     <button
                       type="button"
                       onClick={() => onSelectOpportunityDetail(resolvedOp)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Eye className="w-3.5 h-3.5 text-[#00D4AA]" /> Ficha PNCP & Itens
                     </button>
@@ -807,9 +1387,9 @@ export function RadarView({
                     href={exactPncpUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" /> Abrir Página Oficial ↗
+                    <ExternalLink className="w-3.5 h-3.5" /> Edital Oficial ↗
                   </a>
 
                   {safeOriginUrl && safeOriginUrl !== exactPncpUrl && (
@@ -817,16 +1397,16 @@ export function RadarView({
                       href={safeOriginUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[#005FCC] text-xs font-bold"
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[#005FCC] text-xs font-bold whitespace-nowrap shrink-0"
                     >
-                      Proposta / Disputa ↗
+                      Disputa ↗
                     </a>
                   )}
 
                   <button
                     type="button"
                     onClick={() => onImportOpportunity(resolvedOp)}
-                    className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition cursor-pointer"
+                    className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <span>Importar</span>
                     <ChevronRight className="w-4 h-4" />
@@ -835,6 +1415,128 @@ export function RadarView({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* BARRA DE PAGINAÇÃO E CARREGAMENTO EM LOTE */}
+      {!onlyFavorites && (opportunities.length > 0 || radarTotalRecords > 0) && (
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-slate-700 font-semibold tabular-nums">
+            {(() => {
+              const effectiveTotal = Math.max(radarTotalRecords, opportunities.length);
+              const startIdx = opportunities.length > 0 ? (radarPage - 1) * radarPageSize + 1 : 0;
+              const endIdx = Math.min(
+                effectiveTotal,
+                opportunities.length > radarPageSize
+                  ? opportunities.length
+                  : (radarPage - 1) * radarPageSize + opportunities.length
+              );
+              return (
+                <span>
+                  Mostrando <strong>{startIdx}–{endIdx}</strong> de{" "}
+                  <strong>{effectiveTotal}</strong> registros ({enrichedOpportunities.length} exibidos
+                  após filtros locais)
+                  {radarTotalPages > 1 ? ` · Página ${radarPage} de ${radarTotalPages}` : ""}
+                </span>
+              );
+            })()}
+            {batchLoadingProgress && (
+              <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-[#005FCC] border border-blue-200 font-bold inline-flex items-center gap-1.5">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                Carregando página {batchLoadingProgress.current}/{batchLoadingProgress.total}...
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onGoToPage && (
+              <>
+                <button
+                  type="button"
+                  disabled={radarLoading || Boolean(batchLoadingProgress) || radarPage <= 1}
+                  onClick={() => onGoToPage(radarPage - 1)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-bold text-slate-700 disabled:opacity-45 cursor-pointer"
+                >
+                  Anterior
+                </button>
+                <div className="inline-flex items-center gap-1">
+                  <span className="text-slate-500 font-medium">Ir para pág:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, radarTotalPages)}
+                    value={jumpPageInput}
+                    onChange={(e) => setJumpPageInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const p = Math.max(
+                          1,
+                          Math.min(Math.max(1, radarTotalPages), Number(jumpPageInput) || 1)
+                        );
+                        onGoToPage(p);
+                      }
+                    }}
+                    className="w-14 px-2 py-1 rounded-lg border border-slate-300 text-center font-bold tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    disabled={radarLoading || Boolean(batchLoadingProgress)}
+                    onClick={() => {
+                      const p = Math.max(
+                        1,
+                        Math.min(Math.max(1, radarTotalPages), Number(jumpPageInput) || 1)
+                      );
+                      onGoToPage(p);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 font-bold text-slate-700 disabled:opacity-45 cursor-pointer"
+                  >
+                    Ir
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={radarLoading || Boolean(batchLoadingProgress) || radarPage >= radarTotalPages}
+                  onClick={() => onGoToPage(radarPage + 1)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-bold text-slate-700 disabled:opacity-45 cursor-pointer"
+                >
+                  Próxima
+                </button>
+              </>
+            )}
+
+            {onLoadMorePages && radarPage < radarTotalPages && !batchLoadingProgress && (
+              <button
+                type="button"
+                disabled={radarLoading}
+                onClick={onLoadMorePages}
+                className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#005FCC] font-bold disabled:opacity-45 cursor-pointer"
+              >
+                Carregar mais (+1 página)
+              </button>
+            )}
+
+            {onLoadAllPages && radarTotalPages > 1 && radarPage < radarTotalPages && !batchLoadingProgress && (
+              <button
+                type="button"
+                disabled={radarLoading}
+                onClick={onLoadAllPages}
+                className="px-3 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold disabled:opacity-45 cursor-pointer"
+              >
+                Carregar tudo (até 20 págs)
+              </button>
+            )}
+
+            {batchLoadingProgress && onCancelBatchLoad && (
+              <button
+                type="button"
+                onClick={onCancelBatchLoad}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+              >
+                Cancelar carregamento
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

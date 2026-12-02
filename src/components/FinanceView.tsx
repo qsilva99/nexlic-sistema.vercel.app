@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -34,6 +34,7 @@ import {
   getWarrantyStatus,
   valorPorExtenso,
 } from "../data/seed";
+import { buildEstimatedVsRealizedComparison } from "../lib/pricingEngine";
 import type {
   ActiveRole,
   BankAccountPJ,
@@ -100,6 +101,14 @@ interface FinanceViewProps {
   warranties?: SupplierWarranty[];
   onDeleteWarranty?: (id: string) => void;
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
+  initialFilter?: {
+    key: number;
+    subTab?: FinanceSubTab;
+    lancamentoFilter?: "TODOS" | "PAGAR" | "RECEBER" | "PENDENTE_CONCILIACAO" | "CONCILIADOS";
+    payableFilter?: "TODOS" | PayableStatus;
+    receivableFilter?: "TODOS" | ReceivableStatus;
+    search?: string;
+  } | null;
 }
 
 function addDaysIso(baseIso: string, days: number): string {
@@ -312,12 +321,17 @@ export function FinanceView({
   warranties = [],
   onDeleteWarranty,
   onDownloadStorageFile,
+  initialFilter,
 }: FinanceViewProps) {
 
-  const [subTab, setSubTab] = useState<FinanceSubTab>("fluxo-caixa");
+  const [subTab, setSubTab] = useState<FinanceSubTab>(initialFilter?.subTab || "fluxo-caixa");
   const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
-  const [payableFilter, setPayableFilter] = useState<"TODOS" | PayableStatus>("TODOS");
-  const [receivableFilter, setReceivableFilter] = useState<"TODOS" | ReceivableStatus>("TODOS");
+  const [payableFilter, setPayableFilter] = useState<"TODOS" | PayableStatus>(
+    initialFilter?.payableFilter || "TODOS"
+  );
+  const [receivableFilter, setReceivableFilter] = useState<"TODOS" | ReceivableStatus>(
+    initialFilter?.receivableFilter || "TODOS"
+  );
   const [warrantyFilter, setWarrantyFilter] = useState<
     "TODAS" | "Garantia Ativa" | "Vence em breve" | "Garantia Encerrada"
   >("TODAS");
@@ -336,9 +350,18 @@ export function FinanceView({
 
   const [lancamentoFilter, setLancamentoFilter] = useState<
     "TODOS" | "PAGAR" | "RECEBER" | "PENDENTE_CONCILIACAO" | "CONCILIADOS"
-  >("TODOS");
-  const [lancamentoSearch, setLancamentoSearch] = useState("");
+  >(initialFilter?.lancamentoFilter || "TODOS");
+  const [lancamentoSearch, setLancamentoSearch] = useState(initialFilter?.search || "");
   const [lancamentoAccountFilter, setLancamentoAccountFilter] = useState("TODAS");
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    if (initialFilter.subTab) setSubTab(initialFilter.subTab);
+    if (initialFilter.lancamentoFilter) setLancamentoFilter(initialFilter.lancamentoFilter);
+    if (initialFilter.payableFilter) setPayableFilter(initialFilter.payableFilter);
+    if (initialFilter.receivableFilter) setReceivableFilter(initialFilter.receivableFilter);
+    if (initialFilter.search !== undefined) setLancamentoSearch(initialFilter.search);
+  }, [initialFilter]);
   const [lancamentoModal, setLancamentoModal] = useState<{
     open: boolean;
     editingId: string | null;
@@ -639,6 +662,18 @@ export function FinanceView({
       }
     );
   }, [financialRecords]);
+
+  const estimatedVsRealized = useMemo(
+    () =>
+      buildEstimatedVsRealizedComparison(
+        tenders,
+        portalFees,
+        globalParams,
+        financialRecords,
+        issuedNfes
+      ),
+    [tenders, portalFees, globalParams, financialRecords, issuedNfes]
+  );
 
   const lancamentosStats = useMemo(() => {
     return financeiroLancamentos.reduce(
@@ -2800,6 +2835,132 @@ export function FinanceView({
                 {formatCurrency(dreSummary.lucroLiquido)}
               </p>
             </div>
+          </div>
+
+          {/* COMPARATIVO ESTIMADO (PRÉ-DISPUTA) × REALIZADO (EXECUÇÃO & NF-e) */}
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Comparativo Estimado (Cotação/Lance) × Realizado (Execução & NF-e)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Confronta o lucro projetado na formação de preço com os valores efetivamente faturados e lançados no DRE.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold tabular-nums">
+                {estimatedVsRealized.totais.qtdLicitacoesComRealizado} processo(s) com realizado apurado
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="block text-[11px] font-bold text-slate-500">Receita Estimada</span>
+                <strong className="text-base font-extrabold text-slate-900">
+                  {formatCurrency(estimatedVsRealized.totais.receitaEstimada)}
+                </strong>
+                <span className="block text-[11px] text-slate-500 mt-0.5">
+                  Margem est.: {estimatedVsRealized.totais.margemEstimadaPerc.toFixed(1)}%
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="block text-[11px] font-bold text-slate-500">Receita Realizada</span>
+                <strong className="text-base font-extrabold text-[#005FCC]">
+                  {formatCurrency(estimatedVsRealized.totais.receitaRealizada)}
+                </strong>
+                <span className="block text-[11px] text-slate-500 mt-0.5">
+                  Margem real: {estimatedVsRealized.totais.margemRealizadaPerc.toFixed(1)}%
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                <span className="block text-[11px] font-bold text-emerald-800">Lucro Estimado vs Real</span>
+                <strong className="text-base font-extrabold text-emerald-800">
+                  {formatCurrency(estimatedVsRealized.totais.lucroEstimado)} →{" "}
+                  {formatCurrency(estimatedVsRealized.totais.lucroRealizado)}
+                </strong>
+              </div>
+              <div
+                className={`p-3.5 rounded-xl border ${
+                  estimatedVsRealized.totais.desvioLucro >= 0
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-rose-50 border-rose-200 text-rose-900"
+                }`}
+              >
+                <span className="block text-[11px] font-bold uppercase">Desvio de Resultado</span>
+                <strong className="text-base font-extrabold">
+                  {estimatedVsRealized.totais.desvioLucro >= 0 ? "+" : ""}
+                  {formatCurrency(estimatedVsRealized.totais.desvioLucro)}
+                </strong>
+              </div>
+            </div>
+
+            {estimatedVsRealized.rows.length > 0 ? (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs min-w-[760px]">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="p-3 font-bold">Licitação / Órgão</th>
+                      <th className="p-3 font-bold text-right">Receita Est.</th>
+                      <th className="p-3 font-bold text-right">Lucro Est.</th>
+                      <th className="p-3 font-bold text-right">Receita Real</th>
+                      <th className="p-3 font-bold text-right">Lucro Real</th>
+                      <th className="p-3 font-bold text-right">Desvio Lucro</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {estimatedVsRealized.rows.slice(0, 12).map((row) => (
+                      <tr key={row.tenderId} className="hover:bg-slate-50/80">
+                        <td className="p-3">
+                          <span className="font-bold text-slate-900 block">{row.numeroPregao}</span>
+                          <span className="text-[11px] text-slate-500">{row.orgao}</span>
+                        </td>
+                        <td className="p-3 text-right font-semibold text-slate-700">
+                          {formatCurrency(row.receitaEstimada)}
+                        </td>
+                        <td className="p-3 text-right font-semibold text-slate-700">
+                          {formatCurrency(row.lucroEstimado)}{" "}
+                          <span className="text-[10px] text-slate-400">
+                            ({row.margemEstimadaPerc.toFixed(1)}%)
+                          </span>
+                        </td>
+                        <td className="p-3 text-right font-bold text-[#005FCC]">
+                          {row.possuiRealizado ? formatCurrency(row.receitaRealizada) : "Pendente"}
+                        </td>
+                        <td className="p-3 text-right font-bold text-emerald-700">
+                          {row.possuiRealizado ? (
+                            <>
+                              {formatCurrency(row.lucroRealizado)}{" "}
+                              <span className="text-[10px] text-slate-400">
+                                ({row.margemRealizadaPerc.toFixed(1)}%)
+                              </span>
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td
+                          className={`p-3 text-right font-extrabold ${
+                            !row.possuiRealizado
+                              ? "text-slate-400"
+                              : row.desvioLucro >= 0
+                                ? "text-emerald-700"
+                                : "text-rose-700"
+                          }`}
+                        >
+                          {row.possuiRealizado
+                            ? `${row.desvioLucro >= 0 ? "+" : ""}${formatCurrency(row.desvioLucro)}`
+                            : "Aguardando NF/DRE"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Nenhuma licitação vencida ou faturada encontrada para cruzamento Estimado × Realizado.
+              </p>
+            )}
           </div>
 
           {/* TAXAS OPERACIONAIS POR PORTAL */}

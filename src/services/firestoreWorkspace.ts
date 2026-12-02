@@ -45,14 +45,6 @@ import type {
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = "q.silva99@gmail.com";
 
-const DEFAULT_ROLE_PINS: Record<ActiveRole, string> = {
-  admin: "102030",
-  financeiro: "102031",
-  tecnico: "102032",
-};
-
-const PBKDF2_ITERATIONS = 100000;
-
 export interface WorkspaceContext {
   workspaceId: string;
   ownerUid: string;
@@ -77,53 +69,6 @@ export interface WorkspaceSnapshotCallbacks {
   onInventory: (items: InventoryItem[]) => void;
   onArpContracts: (contracts: ArpContract[]) => void;
   onError: (err: Error) => void;
-}
-
-function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function fromHex(hex: string): Uint8Array {
-  const clean = hex.trim().toLowerCase();
-  const arr = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < arr.length; i++) {
-    arr[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return arr;
-}
-
-async function derivePinHashHex(pin: string, saltHex: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
-  const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(pin),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
-  const saltBytes = fromHex(saltHex);
-  const derived = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: saltBytes.buffer as ArrayBuffer,
-      iterations,
-      hash: "SHA-256",
-    },
-    keyMaterial,
-    256
-  );
-  return toHex(new Uint8Array(derived));
-}
-
-function timingSafeHexEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
 }
 
 function sanitizeId(raw: string): string {
@@ -592,120 +537,7 @@ export async function ensureWorkspaceInitialized(user: User): Promise<WorkspaceC
     }
   }
 
-  // 4. Ensure all 3 profile PIN hashes exist in Firestore
-  const roles: ActiveRole[] = ["admin", "financeiro", "tecnico"];
-  for (const role of roles) {
-    const pinRef = doc(db, "workspaces", workspaceId, "pins", role);
-    try {
-      const snap = await getDoc(pinRef);
-      if (!snap.exists()) {
-        const saltHex = toHex(crypto.getRandomValues(new Uint8Array(16)));
-        const pinHash = await derivePinHashHex(DEFAULT_ROLE_PINS[role], saltHex, PBKDF2_ITERATIONS);
-        await setDoc(pinRef, {
-          role,
-          pinHash,
-          salt: saltHex,
-          iterations: PBKDF2_ITERATIONS,
-          ownerUid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `workspaces/${workspaceId}/pins/${role}`);
-    }
-  }
-
   return { workspaceId, ownerUid };
-}
-
-export async function verifyWorkspacePin(
-  workspaceId: string,
-  pin: string,
-  requestedRole?: ActiveRole
-): Promise<ActiveRole | null> {
-  const candidates: ActiveRole[] = requestedRole
-    ? [requestedRole]
-    : ["admin", "financeiro", "tecnico"];
-
-  for (const role of candidates) {
-    const path = `workspaces/${workspaceId}/pins/${role}`;
-    try {
-      const snap = await getDoc(doc(db, "workspaces", workspaceId, "pins", role));
-      if (!snap.exists()) continue;
-      const data = snap.data() as {
-        pinHash?: string;
-        salt?: string;
-        iterations?: number;
-      };
-      if (!data.pinHash || !data.salt) continue;
-      const computed = await derivePinHashHex(
-        pin,
-        data.salt,
-        Number(data.iterations) || PBKDF2_ITERATIONS
-      );
-      if (timingSafeHexEqual(computed, data.pinHash)) {
-        return role;
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  }
-  return null;
-}
-
-export async function updateWorkspacePinInFirestore(
-  ctx: WorkspaceContext,
-  callerRole: ActiveRole,
-  targetRole: ActiveRole,
-  currentPin: string | undefined,
-  newPin: string
-): Promise<{ ok: boolean; error?: string }> {
-  if (!/^\d{4,12}$/.test(newPin)) {
-    return { ok: false, error: "O novo PIN deve conter entre 4 e 12 dígitos numéricos." };
-  }
-  if (callerRole !== "admin" && targetRole !== callerRole) {
-    return { ok: false, error: "Você só pode alterar o PIN do seu próprio perfil." };
-  }
-
-  if (callerRole !== "admin" || targetRole === callerRole) {
-    if (!currentPin) {
-      return { ok: false, error: "Informe o PIN atual do perfil." };
-    }
-    const matched = await verifyWorkspacePin(ctx.workspaceId, currentPin, targetRole);
-    if (!matched) {
-      return { ok: false, error: "PIN atual incorreto." };
-    }
-  }
-
-  // Guarantee unique PIN across the 3 profiles
-  const otherRoles = (["admin", "financeiro", "tecnico"] as ActiveRole[]).filter(
-    (r) => r !== targetRole
-  );
-  for (const other of otherRoles) {
-    const duplicate = await verifyWorkspacePin(ctx.workspaceId, newPin, other);
-    if (duplicate) {
-      return {
-        ok: false,
-        error: "Este PIN já está em uso por outro perfil. Escolha um PIN exclusivo.",
-      };
-    }
-  }
-
-  const saltHex = toHex(crypto.getRandomValues(new Uint8Array(16)));
-  const pinHash = await derivePinHashHex(newPin, saltHex, PBKDF2_ITERATIONS);
-  const path = `workspaces/${ctx.workspaceId}/pins/${targetRole}`;
-  try {
-    await updateDoc(doc(db, "workspaces", ctx.workspaceId, "pins", targetRole), {
-      pinHash,
-      salt: saltHex,
-      iterations: PBKDF2_ITERATIONS,
-      updatedAt: serverTimestamp(),
-    });
-    return { ok: true };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
 }
 
 export function subscribeWorkspace(

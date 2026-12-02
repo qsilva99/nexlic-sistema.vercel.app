@@ -1,5 +1,6 @@
 import type { RealtimeChannel, SupabaseClient, User } from "@supabase/supabase-js";
 import { getSupabaseClient } from "../lib/supabaseClient";
+import { enrichAuditLog } from "../lib/auditUtils";
 import type {
   ActiveRole,
   AuditLog,
@@ -12,6 +13,7 @@ import type {
   FinancialRecord,
   GlobalParams,
   InventoryItem,
+  OfferAnalysisRecord,
   RadarKeyword,
   RbacUser,
   SupplierWarranty,
@@ -75,12 +77,29 @@ export function mapRowToSupabaseProfile(row: Record<string, unknown>): RbacUser 
     role: resolvedRole,
     isDefaultApprover: resolvedRole === "admin" || resolvedRole === "financeiro",
     ativo: row.ativo === true,
+    ultimoAcesso: row.ultimo_acesso ? String(row.ultimo_acesso) : undefined,
+    createdAt: row.created_at ? String(row.created_at) : undefined,
   };
 }
 
 // ============================================================================
 // AUTH & RBAC (perfis_usuarios)
 // ============================================================================
+
+export async function recordSupabaseLastAccess(
+  client: SupabaseClient,
+  userId: string
+): Promise<void> {
+  if (!userId) return;
+  try {
+    await client
+      .from("perfis_usuarios")
+      .update({ ultimo_acesso: new Date().toISOString() })
+      .eq("id", userId);
+  } catch {
+    // Non-blocking when ultimo_acesso column is not yet created
+  }
+}
 
 export async function signInWithSupabasePassword(
   email: string,
@@ -108,6 +127,7 @@ export async function signInWithSupabasePassword(
     throw new Error(BLOCKED_INACTIVE_USER_MESSAGE);
   }
 
+  void recordSupabaseLastAccess(client, data.user.id);
   return { user: data.user, profile };
 }
 
@@ -162,38 +182,25 @@ export async function fetchUserProfileFromSupabase(
     .eq("id", authUser.id)
     .maybeSingle();
 
-  const meta = (authUser.user_metadata || {}) as Record<string, unknown>;
-  const fallbackName =
-    String(meta.nome || meta.full_name || authUser.email?.split("@")[0] || "Usuário NEXLIC");
-
   if (error) {
     throw new Error(`Erro ao consultar perfis_usuarios: ${error.message}`);
   }
 
   if (!data) {
-    const roleFromMeta = normalizeRole(meta.role ?? meta.perfil ?? "tecnico");
-    const metaAtivo = meta.ativo === undefined ? true : meta.ativo === true;
-    if (!metaAtivo) {
-      await client.auth.signOut().catch(() => {});
-      throw new Error(BLOCKED_INACTIVE_USER_MESSAGE);
-    }
-    return {
-      id: authUser.id,
-      nome: fallbackName,
-      email: authUser.email || "",
-      whatsapp: String(meta.whatsapp || ""),
-      cargo: String(meta.cargo || "Operador"),
-      role: roleFromMeta,
-      isDefaultApprover: roleFromMeta === "admin" || roleFromMeta === "financeiro",
-      ativo: metaAtivo,
-    };
+    await client.auth.signOut().catch(() => {});
+    throw new Error(
+      "Acesso bloqueado: usuário sem cadastro ativo na tabela perfis_usuarios. Solicite liberação ao Administrador."
+    );
   }
 
   const rawRow = data as Record<string, unknown>;
   const profile = mapRowToSupabaseProfile({
     ...rawRow,
     id: rawRow.id || authUser.id,
-    nome: rawRow.nome || fallbackName,
+    nome:
+      rawRow.nome ||
+      authUser.email?.split("@")[0] ||
+      "Usuário NEXLIC",
     email: rawRow.email || authUser.email || "",
   });
 
@@ -395,6 +402,7 @@ export function mapRowToTender(row: Record<string, unknown>): Tender {
       alertasCriticos: "",
     },
     itens: Array.isArray(extra.itens) ? extra.itens : [],
+    exigenciasEdital: Array.isArray(extra.exigenciasEdital) ? extra.exigenciasEdital : undefined,
     responsavel_id:
       row.responsavel_id != null
         ? String(row.responsavel_id)
@@ -454,6 +462,7 @@ export function mapTenderToRow(tender: Tender, userId?: string) {
       historicoLances: tender.historicoLances || [],
       riscos: tender.riscos,
       itens: tender.itens || [],
+      exigenciasEdital: tender.exigenciasEdital,
       responsavel_id: tender.responsavel_id,
       responsavel_nome: tender.responsavel_nome,
       responsavel_cargo: tender.responsavel_cargo,
@@ -539,6 +548,8 @@ export function mapRowToFinancialRecord(row: Record<string, unknown>): Financial
     itensCobertos: String(row.itens_cobertos ?? extra.itensCobertos ?? ""),
     garantiaMeses: Number(row.garantia_meses ?? extra.garantiaMeses ?? 12),
     numeroNfCompra: String(row.numero_nf_compra ?? extra.numeroNfCompra ?? ""),
+    serieNf: extra.serieNf ? String(extra.serieNf) : undefined,
+    chaveAcessoNf: extra.chaveAcessoNf ? String(extra.chaveAcessoNf) : undefined,
     nfCompraNome: String(row.nf_compra_nome ?? extra.nfCompraNome ?? ""),
     nfCompraPath:
       row.nf_compra_path != null ? String(row.nf_compra_path) : extra.nfCompraPath,
@@ -569,6 +580,7 @@ export function mapRowToFinancialRecord(row: Record<string, unknown>): Financial
     tipoRegistro: extra.tipoRegistro,
     itensEntrada: Array.isArray(extra.itensEntrada) ? extra.itensEntrada : undefined,
     itensSaida: Array.isArray(extra.itensSaida) ? extra.itensSaida : undefined,
+    duplicatas: Array.isArray(extra.duplicatas) ? extra.duplicatas : undefined,
     formaPagamentoCompra: extra.formaPagamentoCompra
       ? String(extra.formaPagamentoCompra)
       : undefined,
@@ -612,10 +624,13 @@ export function mapFinancialRecordToRow(rec: FinancialRecord, userId?: string) {
     categoria: rec.categoria || null,
     dados_json: {
       fornecedorCnpj: rec.fornecedorCnpj,
+      serieNf: rec.serieNf,
+      chaveAcessoNf: rec.chaveAcessoNf,
       dataEmissao: rec.dataEmissao,
       tipoRegistro: rec.tipoRegistro,
       itensEntrada: rec.itensEntrada,
       itensSaida: rec.itensSaida,
+      duplicatas: rec.duplicatas,
       formaPagamentoCompra: rec.formaPagamentoCompra,
       linhaDigitavelOuPix: rec.linhaDigitavelOuPix,
       dataVencimentoCompra: rec.dataVencimentoCompra,
@@ -628,14 +643,14 @@ export function mapFinancialRecordToRow(rec: FinancialRecord, userId?: string) {
 }
 
 export function mapRowToAuditLog(row: Record<string, unknown>): AuditLog {
-  return {
+  return enrichAuditLog({
     id: String(row.id || ""),
     timestamp: String(row.timestamp || row.created_at || new Date().toISOString()),
     user: String(row.usuario || row.user || "Usuário"),
     role: normalizeRole(row.role),
     process: String(row.processo || row.process || ""),
     action: String(row.acao || row.action || ""),
-  };
+  });
 }
 
 export function mapAuditLogToRow(log: AuditLog, userId?: string) {
@@ -998,11 +1013,14 @@ const CONFIG_FINANCEIRO_IDS = new Set([
   RADAR_KEYWORDS_CONFIG_ID,
 ]);
 
+export const OFFER_ANALYSIS_PREFIX = "offer-analysis-";
+
 const CONFIG_RECORD_KINDS = new Set([
   "bank_accounts",
   "bank_webhook",
   "company_profile",
   "radar_keywords",
+  "offer_analysis",
 ]);
 
 export async function fetchFinanceiroLancamentosFromSupabase(
@@ -1028,9 +1046,11 @@ export async function fetchFinanceiroLancamentosFromSupabase(
     return (data || [])
       .filter((r) => {
         const rec = r as Record<string, unknown>;
+        const idStr = String(rec.id || "");
         const dados = (rec.dados as Record<string, unknown>) || {};
         return (
-          !CONFIG_FINANCEIRO_IDS.has(String(rec.id || "")) &&
+          !CONFIG_FINANCEIRO_IDS.has(idStr) &&
+          !idStr.startsWith(OFFER_ANALYSIS_PREFIX) &&
           !CONFIG_RECORD_KINDS.has(String(dados.recordKind || ""))
         );
       })
@@ -1040,6 +1060,70 @@ export async function fetchFinanceiroLancamentosFromSupabase(
       console.warn("[Supabase] Tabela financeiro_lancamentos ausente; fallback local.", err);
       return [];
     }
+    throw err;
+  }
+}
+
+export async function fetchOfferAnalysesFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<OfferAnalysisRecord[]> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return [];
+  try {
+    const { data, error } = await client
+      .from("financeiro_lancamentos")
+      .select("*")
+      .like("id", `${OFFER_ANALYSIS_PREFIX}%`)
+      .order("atualizado_em", { ascending: false });
+    if (error || !data) return [];
+    return data
+      .map((r) => {
+        const rec = r as Record<string, unknown>;
+        const dados = (rec.dados as Record<string, unknown>) || {};
+        return dados.analysis as OfferAnalysisRecord | undefined;
+      })
+      .filter((x): x is OfferAnalysisRecord => Boolean(x && x.id));
+  } catch {
+    return [];
+  }
+}
+
+export async function upsertOfferAnalysisInSupabase(
+  analysis: OfferAnalysisRecord
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  const rowId = analysis.id.startsWith(OFFER_ANALYSIS_PREFIX)
+    ? analysis.id
+    : `${OFFER_ANALYSIS_PREFIX}${analysis.id}`;
+  try {
+    const { error } = await client.from("financeiro_lancamentos").upsert({
+      id: rowId,
+      dados: { recordKind: "offer_analysis", analysis },
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar análise de oferta: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function deleteOfferAnalysisInSupabase(analysisId: string): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  const rowId = analysisId.startsWith(OFFER_ANALYSIS_PREFIX)
+    ? analysisId
+    : `${OFFER_ANALYSIS_PREFIX}${analysisId}`;
+  try {
+    const { error } = await client.from("financeiro_lancamentos").delete().eq("id", rowId);
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao excluir análise de oferta: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
     throw err;
   }
 }
@@ -1504,6 +1588,11 @@ export interface SupabaseRealtimeHandlers {
     row?: ComplianceDoc,
     deletedId?: string
   ) => void;
+  onOfferAnalysisChange?: (
+    eventType: "INSERT" | "UPDATE" | "DELETE",
+    row?: OfferAnalysisRecord,
+    deletedId?: string
+  ) => void;
   onAuditChange: (eventType: "INSERT" | "UPDATE" | "DELETE", row?: AuditLog, deletedId?: string) => void;
   onProfileChange?: (
     eventType: "INSERT" | "UPDATE" | "DELETE",
@@ -1604,6 +1693,12 @@ export function subscribeSupabaseRealtime(
       (payload) => {
         if (payload.eventType === "DELETE") {
           const oldId = String((payload.old as Record<string, unknown>)?.id || "");
+          if (oldId.startsWith(OFFER_ANALYSIS_PREFIX)) {
+            if (handlers.onOfferAnalysisChange) {
+              handlers.onOfferAnalysisChange("DELETE", undefined, oldId);
+            }
+            return;
+          }
           if (
             oldId &&
             !CONFIG_FINANCEIRO_IDS.has(oldId) &&
@@ -1614,7 +1709,17 @@ export function subscribeSupabaseRealtime(
           return;
         }
         const rec = (payload.new || {}) as Record<string, unknown>;
+        const recId = String(rec.id || "");
         const dados = (rec.dados as Record<string, unknown>) || {};
+        if (recId.startsWith(OFFER_ANALYSIS_PREFIX) || dados.recordKind === "offer_analysis") {
+          if (handlers.onOfferAnalysisChange && dados.analysis) {
+            handlers.onOfferAnalysisChange(
+              payload.eventType,
+              dados.analysis as OfferAnalysisRecord
+            );
+          }
+          return;
+        }
         if (rec.id === BANK_ACCOUNTS_CONFIG_ID || dados.recordKind === "bank_accounts") {
           if (Array.isArray(dados.accounts) && handlers.onBankAccountsSync) {
             handlers.onBankAccountsSync(dados.accounts as BankAccountPJ[]);

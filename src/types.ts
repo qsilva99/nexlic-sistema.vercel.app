@@ -4,6 +4,7 @@ export type TabId =
   | "dashboard"
   | "radar"
   | "analisador"
+  | "analisador-oferta"
   | "sala-lances"
   | "fornecedores"
   | "estoque"
@@ -13,9 +14,15 @@ export type TabId =
   | "faturamento-nfe"
   | "painel-financeiro"
   | "perfil-usuarios"
-  | "auditoria";
+  | "auditoria"
+  | "inteligencia";
 
-export type AnalysisSubTab = "cotacao" | "empenho" | "riscos" | "pecas-recursos";
+export type AnalysisSubTab =
+  | "cotacao"
+  | "empenho"
+  | "riscos"
+  | "pecas-recursos"
+  | "exigencias";
 
 export type TenderStatus =
   | "Em Cotação"
@@ -82,6 +89,8 @@ export interface RbacUser {
   role: ActiveRole;
   isDefaultApprover: boolean;
   ativo?: boolean;
+  ultimoAcesso?: string;
+  createdAt?: string;
 }
 
 export type ComplianceDocCategory =
@@ -139,11 +148,17 @@ export interface ReceitaCnpjData {
   telefone: string;
   email: string;
   fonte: string;
+  consultadoEm?: string;
+  socios?: Array<{ nome: string; qualificacao?: string }>;
 }
 
 export interface NfeItemDraft {
   id: string;
   inventoryItemId?: string;
+  nfEntradaIdRef?: string;
+  nfEntradaNumeroRef?: string;
+  custoCompraUnitario?: number;
+  fornecedorOrigem?: string;
   codigo: string;
   descricao: string;
   ncm: string;
@@ -169,9 +184,28 @@ export interface IssuedNfe {
   naturezaOperacao: string;
   cfopPrincipal: string;
   dataEmissao: string;
+  autorizadaEm?: string;
   chaveAcesso: string;
   protocolo: string;
-  status: "Autorizada (Homologação)" | "Emitida (Pronta p/ SEFAZ)" | "Cancelada";
+  status:
+    | "Autorizada"
+    | "Faturada"
+    | "Rejeitada"
+    | "Cancelada"
+    | "Pendente"
+    | "Autorizada (Homologação)"
+    | "Emitida (Pronta p/ SEFAZ)";
+  statusManual?: boolean;
+  codigoRejeicao?: string;
+  mensagemRejeicao?: string;
+  correcaoIa?: string;
+  motivoCancelamento?: string;
+  canceladaEm?: string;
+  canceladaPor?: string;
+  atualizadoPor?: string;
+  atualizadoEm?: string;
+  nfEntradaIdRef?: string;
+  chaveEntradaRef?: string;
   licitacaoId: string;
   numeroPregao: string;
   numeroEmpenho: string;
@@ -276,6 +310,23 @@ export interface RadarKeyword {
   criadoEm: string;
 }
 
+export interface RadarWatchlist {
+  id: string;
+  nome: string;
+  uf: string;
+  modalidade: string;
+  portal: string;
+  niche: string;
+  keyword: string;
+  orgao: string;
+  minVal: string;
+  maxVal: string;
+  pubStart?: string;
+  pubEnd?: string;
+  deadlineFilter?: string;
+  criadoEm: string;
+}
+
 export interface RadarOpportunity {
   id: string;
   numeroControlePNCP: string;
@@ -353,6 +404,18 @@ export interface SupplierQuoteOption {
   prazoEntrega: string;
 }
 
+export interface PricingHistoryEntry {
+  id: string;
+  timestamp: string;
+  usuario: string;
+  custoBaseUnitario: number;
+  impostoPerc: number;
+  margemPerc: number;
+  despesaOperacionalPerc?: number;
+  precoMinimoUnitario: number;
+  motivo?: string;
+}
+
 export interface TenderItem {
   id: string;
   numero: number;
@@ -363,12 +426,31 @@ export interface TenderItem {
   termoBusca: string;
   custoFornecedor: number;
   frete: number;
+  seguroUnitario?: number;
+  custoEntregaAdicional?: number;
+  despesaOperacionalPerc?: number;
   impostoPerc: number;
   margemPerc: number;
   marcaModelo: string;
   concorrenteAtual: number;
   meuLanceAtual: number;
   cotacoes?: SupplierQuoteOption[];
+  historicoPrecificacao?: PricingHistoryEntry[];
+}
+
+export type TenderRequirementCategory =
+  | "Habilitação Jurídica"
+  | "Fiscal, Social e Trabalhista"
+  | "Qualificação Técnica"
+  | "Qualificação Econômico-Financeira";
+
+export interface TenderRequirement {
+  id: string;
+  categoria: TenderRequirementCategory;
+  titulo: string;
+  descricao: string;
+  obrigatorio: boolean;
+  documentoSugeridoId?: string;
 }
 
 export interface Tender {
@@ -394,6 +476,7 @@ export interface Tender {
   historicoLances: BidHistoryEntry[];
   riscos: TenderRisks;
   itens: TenderItem[];
+  exigenciasEdital?: TenderRequirement[];
   responsavel_id?: string;
   responsavel_nome?: string;
   responsavel_cargo?: string;
@@ -404,6 +487,7 @@ export interface InvoiceLineItem {
   inventoryItemId?: string;
   sku?: string;
   ncm?: string;
+  cfop?: string;
   descricao: string;
   unidade: string;
   qtd: number;
@@ -421,6 +505,8 @@ export interface FinancialRecord {
   itensCobertos: string;
   garantiaMeses: number;
   numeroNfCompra: string;
+  serieNf?: string;
+  chaveAcessoNf?: string;
   nfCompraNome: string;
   nfCompraPath?: string;
   numeroNfVenda: string;
@@ -441,6 +527,7 @@ export interface FinancialRecord {
   tipoRegistro?: "entrada" | "saida" | "completo";
   itensEntrada?: InvoiceLineItem[];
   itensSaida?: InvoiceLineItem[];
+  duplicatas?: Array<{ numero: string; vencimento: string; valor: number }>;
   formaPagamentoCompra?: string;
   linhaDigitavelOuPix?: string;
   dataVencimentoCompra?: string;
@@ -504,6 +591,32 @@ export interface HomologatedAta {
   data: string;
 }
 
+export type AuditModule =
+  | "Autenticação"
+  | "Licitações"
+  | "Disputa"
+  | "Fornecedores"
+  | "Estoque"
+  | "Documentação"
+  | "Contratos"
+  | "Financeiro"
+  | "NF-e"
+  | "Empresa & Usuários"
+  | "Sistema";
+
+export type AuditOperation =
+  | "CREATE"
+  | "UPDATE"
+  | "DELETE"
+  | "APPROVE"
+  | "REJECT"
+  | "CANCEL"
+  | "LOGIN"
+  | "LOGOUT"
+  | "EXPORT"
+  | "STATUS"
+  | "SYSTEM";
+
 export interface AuditLog {
   id: string;
   timestamp: string;
@@ -511,6 +624,13 @@ export interface AuditLog {
   role: ActiveRole;
   process: string;
   action: string;
+  modulo?: AuditModule;
+  operacao?: AuditOperation;
+  registro_id?: string;
+  antes?: Record<string, unknown> | null;
+  depois?: Record<string, unknown> | null;
+  origem?: "web" | "api" | "realtime" | "sistema";
+  resultado?: "sucesso" | "bloqueado" | "erro";
 }
 
 export interface GlobalParams {
@@ -518,12 +638,17 @@ export interface GlobalParams {
   defaultMargem: number;
   regimeTributario?: string;
   custoFixoPerc?: number;
+  nfeCancelamentoPrazoHoras?: number;
+  alertaMargemMinimaPerc?: number;
+  alertaDesvioMaximoRefPerc?: number;
 }
 
 export interface ToastState {
   message: string;
   type: "success" | "error" | "info";
 }
+
+export type ViabilitySemaphore = "verde" | "amarelo" | "vermelho";
 
 export interface PricingCalculation {
   custoBaseUnitario: number;
@@ -536,6 +661,15 @@ export interface PricingCalculation {
   portalPerc: number;
   acimaDoEdital: boolean;
   riscoInexequibilidade: boolean;
+  seguroUnitario?: number;
+  custoEntregaAdicional?: number;
+  despesaOperacionalPerc?: number;
+  impostoValorUnitario?: number;
+  portalValorUnitario?: number;
+  despesaOperacionalValorUnitario?: number;
+  breakEvenUnitario?: number;
+  viabilitySemaphore?: ViabilitySemaphore;
+  viabilityReason?: string;
 }
 
 export type InventoryMovementType = "entrada" | "saida" | "reserva" | "liberacao";
@@ -679,3 +813,68 @@ export interface SupplierWarranty {
   observacao?: string;
   criadoEm?: string;
 }
+
+export type OfferAnalysisVerdict = "SIM" | "AVALIAR COM CAUTELA" | "NÃO RECOMENDADO";
+
+export interface OfferAnalysisItem {
+  numero: number;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  valorUnitarioEstimado: number;
+  valorTotalEstimado: number;
+  marcaReferencia?: string;
+}
+
+export interface OfferAnalysisCitation {
+  campo: string;
+  trecho: string;
+  paginaOuClausula?: string;
+}
+
+export interface OfferAnalysisRecord {
+  id: string;
+  createdAt: string;
+  createdBy: string;
+  sourceType: "texto" | "pdf" | "pncp";
+  actionMode?: "completa" | "resumo" | "viabilidade" | "checklist";
+  pncpControl?: string;
+  pncpUrl?: string;
+  numeroPregao?: string;
+  numeroProcesso?: string;
+  portalDisputa?: string;
+  orgao: string;
+  uf?: string;
+  municipio?: string;
+  objeto: string;
+  modalidade: string;
+  criterioJulgamento: string;
+  valorEstimado: number;
+  dataAberturaProposta?: string;
+  dataSessao?: string;
+  prazoImpugnacao?: string;
+  localEntrega?: string;
+  prazoEntrega?: string;
+  condicoesPagamento?: string;
+  vigenciaContrato?: string;
+  penalidades?: string;
+  resumoExecutivo?: string;
+  itens: OfferAnalysisItem[];
+  exigencias: Array<{
+    categoria: TenderRequirementCategory;
+    titulo: string;
+    descricao: string;
+    obrigatorio: boolean;
+    clausulaOuPagina?: string;
+    documentoSugeridoId?: string;
+  }>;
+  garantiasAmostrasMarcas?: string;
+  exclusividadeMeEpp?: string;
+  riscos: string[];
+  citacoesFonte?: OfferAnalysisCitation[];
+  dadosAusentes?: string[];
+  veredito: OfferAnalysisVerdict;
+  justificativaVeredito: string;
+  importedTenderId?: string;
+}
+

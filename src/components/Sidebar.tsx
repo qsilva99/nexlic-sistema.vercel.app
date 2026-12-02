@@ -1,11 +1,14 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BrainCircuit,
   Building2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   Cloud,
   FileCheck,
+  FileSearch,
   FileText,
   Gavel,
   History,
@@ -20,12 +23,22 @@ import {
   ShieldCheck,
   Sparkles,
   TrendingUp,
+  Users,
   Warehouse,
   X,
 } from "lucide-react";
 import { ROLE_LABELS, TAB_TITLES } from "../data/seed";
 import type { ActiveRole, CompanyProfile, RbacUser, TabId } from "../types";
 import { BrandLogo } from "./BrandLogo";
+
+export interface GlobalSearchItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  tab: TabId;
+  tenderId?: string;
+}
 
 interface TopHeaderProps {
   activeTab: TabId;
@@ -43,6 +56,8 @@ interface TopHeaderProps {
   onConnectCloud: () => void;
   onDisconnectCloud: () => void;
   onSignOut: () => void;
+  globalSearchItems?: GlobalSearchItem[];
+  onSelectSearchItem?: (item: GlobalSearchItem) => void;
 }
 
 export function TopHeader({
@@ -61,10 +76,12 @@ export function TopHeader({
   onConnectCloud,
   onDisconnectCloud,
   onSignOut,
+  globalSearchItems = [],
+  onSelectSearchItem,
 }: TopHeaderProps) {
   const tabMeta = TAB_TITLES[activeTab] || {
-    title: "Painel Executivo",
-    group: "Operacional",
+    title: "Dashboard Executivo",
+    group: "1. Visão Geral",
   };
   const shortRoleLabel =
     activeRole === "admin"
@@ -73,6 +90,60 @@ export function TopHeader({
         ? "Financeiro"
         : "Técnico";
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setMobileSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 30);
+      } else if (e.key === "Escape") {
+        setSearchFocused(false);
+        setMobileSearchOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, []);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return globalSearchItems
+      .filter(
+        (it) =>
+          it.title.toLowerCase().includes(q) ||
+          it.subtitle.toLowerCase().includes(q) ||
+          it.category.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [globalSearchItems, searchQuery]);
+
+  const handleChooseResult = (item: GlobalSearchItem) => {
+    onSelectSearchItem?.(item);
+    setSearchQuery("");
+    setSearchFocused(false);
+    setMobileSearchOpen(false);
+  };
+
   return (
     <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/90 sticky top-0 z-30 no-print">
       <div className="px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
@@ -80,7 +151,7 @@ export function TopHeader({
           <button
             type="button"
             onClick={onToggleMobileMenu}
-            className="lg:hidden p-2 -ml-1 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+            className="lg:hidden p-2 -ml-1 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer"
             aria-label="Alternar menu lateral"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -101,7 +172,72 @@ export function TopHeader({
           </div>
         </div>
 
+        {/* GLOBAL SEARCH (Desktop md+) */}
+        <div
+          ref={searchContainerRef}
+          className="hidden md:block relative flex-1 max-w-sm lg:max-w-md mx-2"
+        >
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchFocused(true);
+              }}
+              placeholder="Busca global: edital, órgão, SKU, fornecedor... (Ctrl+K)"
+              aria-label="Busca global no sistema"
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50/80 hover:bg-white focus:bg-white text-xs text-slate-800 placeholder:text-slate-400 transition"
+            />
+          </div>
+
+          {searchFocused && searchQuery.trim().length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Resultados da busca global"
+              className="absolute left-0 right-0 mt-1.5 bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden z-50 max-h-80 overflow-y-auto"
+            >
+              {searchResults.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500">
+                  Nenhum registro encontrado para &ldquo;{searchQuery.trim()}&rdquo;.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {searchResults.map((item) => (
+                    <button
+                      key={`${item.category}-${item.id}`}
+                      type="button"
+                      onClick={() => handleChooseResult(item)}
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50/70 transition flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{item.subtitle}</p>
+                      </div>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                        {item.category}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileSearchOpen((prev) => !prev)}
+            className="md:hidden p-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+            aria-label="Abrir busca global"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
           {pendingCount > 0 && (
             <button
               type="button"
@@ -126,18 +262,18 @@ export function TopHeader({
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span className="hidden sm:inline">Nuvem Conectada (Tempo Real)</span>
+              <span className="hidden xl:inline">Supabase Tempo Real</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={onConnectCloud}
-              title="Configurar ou entrar com sua conta Supabase para sincronizar em tempo real"
+              title="Conectar ao Supabase"
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-50/90 hover:bg-blue-50 border border-amber-200 hover:border-blue-300 text-[11px] sm:text-xs font-bold text-amber-900 hover:text-[#0062D6] transition whitespace-nowrap cursor-pointer"
             >
               <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
               <Cloud className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="hidden sm:inline">Modo Local / Aguardando Supabase</span>
+              <span className="hidden xl:inline">Reconectar Supabase</span>
             </button>
           )}
 
@@ -149,8 +285,8 @@ export function TopHeader({
               <ShieldCheck className="w-4 h-4" />
             </div>
             <div className="leading-tight text-left">
-              <span className="block text-xs font-bold text-slate-900 max-w-[130px] truncate">
-                {authUser?.nome || "Administrador"}
+              <span className="block text-xs font-bold text-slate-900 max-w-[120px] truncate">
+                {authUser?.nome || "Usuário"}
               </span>
               <span className="block text-[10px] font-semibold text-slate-500">
                 {shortRoleLabel}
@@ -166,7 +302,7 @@ export function TopHeader({
               title="Minha Conta • Alterar Senha"
             >
               <KeyRound className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Alterar Senha</span>
+              <span className="hidden 2xl:inline">Alterar Senha</span>
             </button>
           )}
 
@@ -181,8 +317,57 @@ export function TopHeader({
           </button>
         </div>
       </div>
+
+      {/* MOBILE SEARCH DRAWER */}
+      {mobileSearchOpen && (
+        <div className="md:hidden px-4 pb-3 border-t border-slate-100 bg-white space-y-2">
+          <div className="relative pt-2">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-4.5 pointer-events-none" />
+            <input
+              type="search"
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar edital, órgão, SKU, fornecedor..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs"
+            />
+          </div>
+          {searchQuery.trim().length > 0 && (
+            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 max-h-56 overflow-y-auto bg-white">
+              {searchResults.length === 0 ? (
+                <p className="p-3 text-xs text-slate-500 text-center">Nenhum resultado encontrado.</p>
+              ) : (
+                searchResults.map((item) => (
+                  <button
+                    key={`mob-${item.category}-${item.id}`}
+                    type="button"
+                    onClick={() => handleChooseResult(item)}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{item.subtitle}</p>
+                    </div>
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                      {item.category}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </header>
   );
+}
+
+interface NavItemConfig {
+  id: TabId;
+  label: string;
+  icon: typeof LayoutDashboard;
+  badge?: number | string;
+  badgeAccent?: "blue" | "rose" | "amber" | "neutral";
 }
 
 interface SidebarProps {
@@ -216,18 +401,34 @@ export function Sidebar({
   onCloseMobile,
   onSelectTab,
 }: SidebarProps) {
-  const operationalItems: Array<{
-    id: TabId;
-    label: string;
-    icon: typeof LayoutDashboard;
-    badge?: number | string;
-    badgeAccent?: "blue" | "rose" | "amber" | "neutral";
-  }> = [
-    { id: "dashboard", label: "Dashboard de Editais", icon: LayoutDashboard, badge: tendersCount, badgeAccent: "neutral" },
-    { id: "radar", label: "Radar PNCP / Compras.gov", icon: Search },
-    { id: "analisador", label: "Analisador & Cotação IA", icon: Sparkles },
-    { id: "sala-lances", label: "Sala de Lances (Disputa)", icon: Gavel, badge: approvedForBiddingCount, badgeAccent: "rose" },
-    { id: "fornecedores", label: "Fornecedores & Catálogo", icon: Package },
+  const visaoGeralItems: NavItemConfig[] = [
+    {
+      id: "dashboard",
+      label: "Dashboard",
+      icon: LayoutDashboard,
+      badge: tendersCount,
+      badgeAccent: "neutral",
+    },
+  ];
+
+  const licitacoesItems: NavItemConfig[] = [
+    { id: "radar", label: "Radar", icon: Search },
+    { id: "analisador", label: "Analisador de Editais", icon: Sparkles },
+    { id: "analisador-oferta", label: "Analisador de Ofertas", icon: FileSearch },
+    {
+      id: "sala-lances",
+      label: "Sala de Disputa",
+      icon: Gavel,
+      badge: approvedForBiddingCount > 0 ? approvedForBiddingCount : undefined,
+      badgeAccent: "rose",
+    },
+  ];
+
+  const operacoesItems: NavItemConfig[] = [
+    { id: "fornecedores", label: "Fornecedores", icon: Package },
+    ...(activeRole !== "tecnico"
+      ? [{ id: "compras-nfs" as TabId, label: "Compras", icon: Receipt }]
+      : []),
     {
       id: "estoque",
       label: "Estoque",
@@ -235,39 +436,106 @@ export function Sidebar({
       badge: lowStockCount > 0 ? lowStockCount : undefined,
       badgeAccent: lowStockCount > 0 ? "amber" : "neutral",
     },
-    { id: "documentos", label: "Documentos & Habilitação", icon: FileCheck },
+    { id: "documentos", label: "Documentos", icon: FileCheck },
     {
       id: "atas",
-      label: "Atas & Contratos (ARP)",
+      label: "Atas e Contratos",
       icon: History,
       badge: expiringArpCount > 0 ? expiringArpCount : undefined,
       badgeAccent: expiringArpCount > 0 ? "amber" : "neutral",
     },
   ];
 
-  const financialItems: Array<{
-    id: TabId;
-    label: string;
-    icon: typeof TrendingUp;
-    badge?: number;
-  }> = [
+  const financeiroItems: NavItemConfig[] = [
     {
       id: "painel-financeiro",
-      label: "Financeiro, Faturamento & DRE",
+      label: "Painel Financeiro",
       icon: TrendingUp,
       badge: pendingCount > 0 ? pendingCount : undefined,
+      badgeAccent: "amber",
     },
-    { id: "faturamento-nfe", label: "Emissão NF-e & Certificado", icon: FileText },
-    { id: "compras-nfs", label: "Compras, Custos & NFs", icon: Receipt },
-    { id: "perfil-usuarios", label: "Empresa & Usuários", icon: Building2 },
+    { id: "faturamento-nfe", label: "Faturamento e NF-e", icon: FileText },
   ];
 
-  const getBadgeStyle = (accent: "blue" | "rose" | "amber" | "neutral" | undefined, active: boolean) => {
-    if (active) return "bg-white/15 text-white";
+  const adminItems: NavItemConfig[] = [
+    ...(activeRole !== "tecnico"
+      ? [{ id: "perfil-usuarios" as TabId, label: "Usuários & Empresa", icon: Users }]
+      : []),
+    ...(activeRole === "admin"
+      ? [{ id: "auditoria" as TabId, label: "Auditoria", icon: ClipboardCheck }]
+      : []),
+  ];
+
+  const getBadgeStyle = (
+    accent: "blue" | "rose" | "amber" | "neutral" | undefined,
+    active: boolean
+  ) => {
+    if (active) return "bg-white/20 text-white";
     if (accent === "blue") return "bg-[#0077FF]/20 text-[#66B2FF]";
     if (accent === "rose") return "bg-rose-500/20 text-rose-300";
     if (accent === "amber") return "bg-amber-500/25 text-amber-300";
     return "bg-white/10 text-slate-300";
+  };
+
+  const renderNavGroup = (
+    title: string,
+    accentClass: string,
+    items: NavItemConfig[],
+    activeGradient = "from-[#0077FF] to-[#005FCC]",
+    headerExtra?: React.ReactNode
+  ) => {
+    if (items.length === 0) return null;
+    return (
+      <div>
+        {!collapsed && (
+          <div className="px-3 mb-1.5 flex items-center justify-between">
+            <span className={`text-[10px] font-extrabold uppercase tracking-[0.14em] ${accentClass}`}>
+              {title}
+            </span>
+            {headerExtra}
+          </div>
+        )}
+        <nav className="space-y-1" aria-label={title}>
+          {items.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={collapsed ? item.label : undefined}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectTab(item.id)}
+                className={`w-full flex items-center ${
+                  collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
+                } py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer relative ${
+                  active
+                    ? `bg-gradient-to-r ${activeGradient} text-white font-bold shadow-sm`
+                    : "text-slate-300 hover:bg-[#0A2048] hover:text-white"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${active ? "text-white" : "text-slate-400"}`}
+                  />
+                  <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>{item.label}</span>
+                </span>
+                {item.badge !== undefined && !collapsed && (
+                  <span
+                    className={`text-[11px] px-2 py-0.5 rounded-md font-bold tabular-nums shrink-0 ${getBadgeStyle(
+                      item.badgeAccent,
+                      active
+                    )}`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+    );
   };
 
   return (
@@ -289,7 +557,11 @@ export function Sidebar({
       >
         {/* TOP LOGO SLOT */}
         <div className="h-16 px-4 border-b border-[#122B59] flex items-center justify-between gap-2 shrink-0">
-          <div className={`flex items-center min-w-0 ${collapsed ? "lg:justify-center lg:w-full" : ""}`}>
+          <div
+            className={`flex items-center min-w-0 ${
+              collapsed ? "lg:justify-center lg:w-full" : ""
+            }`}
+          >
             <BrandLogo
               logoUrl={company.logoUrl}
               companyName={company.nomeFantasia || "NEXLIC"}
@@ -302,7 +574,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#0A2048]"
+            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#0A2048] cursor-pointer"
             aria-label="Fechar menu"
           >
             <X className="w-5 h-5" />
@@ -315,164 +587,98 @@ export function Sidebar({
             title={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
             aria-label={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
           >
-            {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+            {collapsed ? (
+              <ChevronRight className="w-4 h-4" />
+            ) : (
+              <ChevronLeft className="w-4 h-4" />
+            )}
           </button>
         </div>
 
-        {/* NAVIGATION GROUPS */}
-        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-          {/* OPERACIONAL */}
-          <div>
-            {!collapsed && (
-              <div className="px-3 mb-2">
-                <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#66B2FF]">
-                  Operacional
-                </span>
-              </div>
-            )}
-            <nav className="space-y-1">
-              {operationalItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={collapsed ? item.label : undefined}
-                    onClick={() => onSelectTab(item.id)}
-                    className={`w-full flex items-center ${
-                      collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
-                    } py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer relative ${
-                      active
-                        ? "bg-gradient-to-r from-[#0077FF] to-[#005FCC] text-white font-bold shadow-sm"
-                        : "text-slate-300 hover:bg-[#0A2048] hover:text-white"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon
-                        className={`w-4 h-4 shrink-0 ${
-                          active ? "text-white" : "text-slate-400"
-                        }`}
-                      />
-                      <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>
-                        {item.label}
-                      </span>
-                    </span>
-                    {item.badge !== undefined && !collapsed && (
-                      <span
-                        className={`text-[11px] px-2 py-0.5 rounded-md font-bold tabular-nums shrink-0 ${getBadgeStyle(
-                          item.badgeAccent,
-                          active
-                        )}`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
+        {/* 5 NAVIGATION GROUPS + NEXLIC INTELIGÊNCIA */}
+        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          {renderNavGroup("1. Visão Geral", "text-[#66B2FF]", visaoGeralItems)}
+          {renderNavGroup("2. Licitações", "text-[#66B2FF]", licitacoesItems)}
+          {renderNavGroup("3. Operações", "text-sky-300", operacoesItems)}
 
-          {/* FINANCEIRO & ADM */}
-          <div>
-            {!collapsed && (
-              <div className="px-3 mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#00D4AA]">
-                  Financeiro & Adm
-                </span>
-                {activeRole === "tecnico" && <Lock className="w-3.5 h-3.5 text-slate-400" />}
-              </div>
-            )}
-
-            {activeRole === "tecnico" ? (
-              !collapsed && (
+          {/* 4. FINANCEIRO */}
+          {activeRole === "tecnico" ? (
+            <div>
+              {!collapsed && (
+                <div className="px-3 mb-1.5 flex items-center justify-between">
+                  <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#00D4AA]">
+                    4. Financeiro
+                  </span>
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                </div>
+              )}
+              {!collapsed && (
                 <div className="mx-1 p-3 rounded-xl bg-[#0A2048] border border-[#132D5E] text-xs text-slate-300 space-y-1">
                   <div className="flex items-center gap-1.5 font-bold text-white">
                     <Lock className="w-3.5 h-3.5 text-[#00D4AA]" /> Acesso Restrito
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    DRE, NF-e e taxas são gerenciados pelo Financeiro.
+                    Financeiro, NF-e e governança são exclusivos dos perfis Financeiro e Admin.
                   </p>
                 </div>
-              )
-            ) : (
-              <nav className="space-y-1">
-                {financialItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={collapsed ? item.label : undefined}
-                      onClick={() => onSelectTab(item.id)}
-                      className={`w-full flex items-center ${
-                        collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
-                      } py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer ${
-                        active
-                          ? "bg-gradient-to-r from-[#0077FF] to-[#00A896] text-white font-bold shadow-sm"
-                          : "text-slate-300 hover:bg-[#0A2048] hover:text-white"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon
-                          className={`w-4 h-4 shrink-0 ${
-                            active ? "text-white" : "text-slate-400"
-                          }`}
-                        />
-                        <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>
-                          {item.label}
-                        </span>
-                      </span>
-                      {item.badge !== undefined && !collapsed && (
-                        <span className="px-2 py-0.5 text-[11px] font-bold rounded-md bg-amber-500 text-slate-950 tabular-nums shrink-0">
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
-          </div>
-
-          {/* GOVERNANÇA • ADMIN */}
-          {activeRole === "admin" && (
-            <div>
-              {!collapsed && (
-                <div className="px-3 mb-2 flex items-center justify-between">
-                  <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-slate-400">
-                    Governança • Admin
-                  </span>
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#00D4AA]" />
-                </div>
               )}
-              <button
-                type="button"
-                title={collapsed ? "Relatórios & Auditoria" : undefined}
-                onClick={() => onSelectTab("auditoria")}
-                className={`w-full flex items-center ${
-                  collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
-                } py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer ${
-                  activeTab === "auditoria"
-                    ? "bg-gradient-to-r from-[#0077FF] to-[#005FCC] text-white font-bold shadow-sm"
-                    : "text-slate-300 hover:bg-[#0A2048] hover:text-white"
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <ClipboardCheck
-                    className={`w-4 h-4 shrink-0 ${
-                      activeTab === "auditoria" ? "text-white" : "text-slate-400"
-                    }`}
-                  />
-                  <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>
-                    Relatórios & Auditoria
-                  </span>
-                </span>
-              </button>
             </div>
+          ) : (
+            renderNavGroup(
+              "4. Financeiro",
+              "text-[#00D4AA]",
+              financeiroItems,
+              "from-[#0077FF] to-[#00A896]"
+            )
           )}
+
+          {/* 5. ADMINISTRAÇÃO */}
+          {adminItems.length > 0 &&
+            renderNavGroup(
+              "5. Administração",
+              "text-slate-400",
+              adminItems,
+              "from-[#0077FF] to-[#005FCC]",
+              activeRole === "admin" ? (
+                <Building2 className="w-3.5 h-3.5 text-[#00D4AA]" />
+              ) : undefined
+            )}
+
+          {/* NEXLIC INTELIGÊNCIA */}
+          <div className="pt-2 border-t border-[#122B59]">
+            {!collapsed && (
+              <div className="px-3 mb-1.5 flex items-center justify-between">
+                <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#00D4AA]">
+                  NEXLIC Inteligência
+                </span>
+                <BrainCircuit className="w-3.5 h-3.5 text-[#00D4AA]" />
+              </div>
+            )}
+            <button
+              type="button"
+              title={collapsed ? "NEXLIC Inteligência" : undefined}
+              aria-current={activeTab === "inteligencia" ? "page" : undefined}
+              onClick={() => onSelectTab("inteligencia")}
+              className={`w-full flex items-center ${
+                collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
+              } py-2.5 rounded-xl text-[13px] font-bold transition cursor-pointer ${
+                activeTab === "inteligencia"
+                  ? "bg-gradient-to-r from-[#0077FF] to-[#00D4AA] text-white shadow-sm"
+                  : "bg-[#0A2048]/80 border border-[#132D5E] text-slate-100 hover:bg-[#0F2A5B] hover:text-white"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <BrainCircuit
+                  className={`w-4 h-4 shrink-0 ${
+                    activeTab === "inteligencia" ? "text-white" : "text-[#00D4AA]"
+                  }`}
+                />
+                <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>
+                  NEXLIC Inteligência
+                </span>
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* FOOTER COMPANY BADGE */}

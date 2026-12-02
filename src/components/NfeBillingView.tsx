@@ -1,6 +1,8 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
+  Clock,
   Download,
   FileCode2,
   FileText,
@@ -10,14 +12,19 @@ import {
   Printer,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
+import { getNfePrazoInfo, type EmissorNfeStatus } from "../services/emissorAdapter";
 import type {
+  ActiveRole,
   CompanyProfile,
   DigitalCertificateInfo,
+  FinancialRecord,
+  GlobalParams,
   InventoryItem,
   IssuedNfe,
   NfeItemDraft,
@@ -32,6 +39,9 @@ interface NfeBillingViewProps {
   company: CompanyProfile;
   tenders: Tender[];
   inventory?: InventoryItem[];
+  financialRecords?: FinancialRecord[];
+  globalParams?: GlobalParams;
+  activeRole?: ActiveRole;
   certificate: DigitalCertificateInfo | null;
   issuedNfes: IssuedNfe[];
   onInspectCertificate: (
@@ -42,7 +52,23 @@ interface NfeBillingViewProps {
   onRemoveCertificate: () => Promise<void>;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onIssueNfe: (nfe: IssuedNfe) => void;
-  onCancelNfe: (nfeId: string) => void;
+  onCancelNfe: (nfeId: string, motivo?: string) => void;
+  onManualChangeNfeStatus?: (
+    nfeId: string,
+    status: EmissorNfeStatus,
+    details?: { codigoRejeicao?: string; mensagemRejeicao?: string }
+  ) => void;
+  onExplainRejection?: (input: {
+    codigo?: string;
+    mensagem: string;
+    nfeNumero?: string;
+    cfop?: string;
+    ncm?: string;
+  }) => Promise<{
+    causaProvavel: string;
+    camposVerificar: string[];
+    passosCorrecao: string[];
+  } | null>;
   onAddCorrectionLetter: (nfeId: string, texto: string) => void;
   onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
 }
@@ -155,6 +181,9 @@ export function NfeBillingView({
   company,
   tenders,
   inventory = [],
+  financialRecords = [],
+  globalParams,
+  activeRole = "admin",
   certificate,
   issuedNfes,
   onInspectCertificate,
@@ -162,6 +191,8 @@ export function NfeBillingView({
   onLookupCnpj,
   onIssueNfe,
   onCancelNfe,
+  onManualChangeNfeStatus,
+  onExplainRejection,
   onAddCorrectionLetter,
   onRegisterWarranty,
 }: NfeBillingViewProps) {
@@ -175,6 +206,66 @@ export function NfeBillingView({
   const [rfbQueryCnpj, setRfbQueryCnpj] = useState(company.cnpj);
   const [rfbLoading, setRfbLoading] = useState(false);
   const [rfbResult, setRfbResult] = useState<ReceitaCnpjData | null>(null);
+  const [destRfbResult, setDestRfbResult] = useState<ReceitaCnpjData | null>(null);
+
+  // Painel de Notas Faturadas filters & modals
+  const [panelStatusFilter, setPanelStatusFilter] = useState<string>("TODAS");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [cancelTarget, setCancelTarget] = useState<{ nfe: IssuedNfe; motivo: string; error?: string } | null>(null);
+  const [rejectionModalNfe, setRejectionModalNfe] = useState<IssuedNfe | null>(null);
+  const [rejCodeInput, setRejCodeInput] = useState("");
+  const [rejMsgInput, setRejMsgInput] = useState("");
+  const [rejAiLoading, setRejAiLoading] = useState(false);
+  const [rejAiResult, setRejAiResult] = useState<{
+    causaProvavel: string;
+    camposVerificar: string[];
+    passosCorrecao: string[];
+  } | null>(null);
+  const [itemMarginMap, setItemMarginMap] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const prazoCancelamentoHoras = globalParams?.nfeCancelamentoPrazoHoras ?? 24;
+  const canChangeManualStatus = activeRole === "admin" || activeRole === "financeiro";
+
+  const entradaOptions = useMemo(() => {
+    const rows: Array<{
+      key: string;
+      nfEntradaId: string;
+      nfNumero: string;
+      fornecedor: string;
+      inventoryItemId?: string;
+      codigo: string;
+      descricao: string;
+      ncm: string;
+      unidade: string;
+      qtd: number;
+      custoUnitario: number;
+    }> = [];
+    for (const rec of financialRecords) {
+      if (rec.itensEntrada && rec.itensEntrada.length > 0) {
+        for (const item of rec.itensEntrada) {
+          rows.push({
+            key: `${rec.id}::${item.id}`,
+            nfEntradaId: rec.id,
+            nfNumero: rec.numeroNfCompra || "S/N",
+            fornecedor: rec.fornecedor,
+            inventoryItemId: item.inventoryItemId,
+            codigo: item.sku || "",
+            descricao: item.descricao,
+            ncm: item.ncm || "48025610",
+            unidade: item.unidade || "UN",
+            qtd: item.qtd,
+            custoUnitario: Number(item.valorUnitario) || 0,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [financialRecords]);
 
   // NF-e Issuance form state
   const nextSeq = String(100 + issuedNfes.length + 1).padStart(6, "0");
@@ -283,6 +374,7 @@ export function NfeBillingView({
         if (target === "tester") {
           setRfbResult(data);
         } else {
+          setDestRfbResult(data);
           setDestinatarioCnpj(data.cnpj);
           setDestinatarioNome(data.razaoSocial || data.nomeFantasia);
           setDestinatarioEndereco(
@@ -584,13 +676,31 @@ export function NfeBillingView({
           </div>
 
           {rfbResult ? (
-            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs space-y-1.5">
+            <div
+              className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                !rfbResult.situacaoCadastral.toUpperCase().includes("ATIVA")
+                  ? "bg-rose-50 border-rose-300 text-rose-950"
+                  : "bg-emerald-50/70 border-emerald-200"
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <strong className="text-slate-900">{rfbResult.razaoSocial}</strong>
-                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold text-[10px]">
+                <span
+                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                    !rfbResult.situacaoCadastral.toUpperCase().includes("ATIVA")
+                      ? "bg-rose-600 text-white"
+                      : "bg-emerald-600 text-white"
+                  }`}
+                >
                   {rfbResult.situacaoCadastral}
                 </span>
               </div>
+              {!rfbResult.situacaoCadastral.toUpperCase().includes("ATIVA") && (
+                <div className="p-2 rounded-lg bg-rose-100 border border-rose-300 text-rose-900 font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  Alerta Fiscal: situação cadastral diferente de ATIVA ({rfbResult.situacaoCadastral}).
+                </div>
+              )}
               <p className="text-slate-700">
                 <strong>CNPJ:</strong> {rfbResult.cnpj} • <strong>Porte:</strong>{" "}
                 {rfbResult.porte || "-"} • <strong>Simples Nacional:</strong>{" "}
@@ -603,7 +713,31 @@ export function NfeBillingView({
               <p className="text-slate-600">
                 <strong>CNAE:</strong> {rfbResult.cnaePrincipal || "-"}
               </p>
-              <p className="text-[11px] text-emerald-800 font-semibold">
+              {rfbResult.socios && rfbResult.socios.length > 0 && (
+                <div className="pt-1 border-t border-slate-200/70">
+                  <strong className="text-slate-800 block mb-0.5">
+                    Quadro Societário (QSA - {rfbResult.socios.length}):
+                  </strong>
+                  <div className="flex flex-wrap gap-1">
+                    {rfbResult.socios.slice(0, 5).map((s, idx) => (
+                      <span
+                        key={`${s.nome}-${idx}`}
+                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-700"
+                      >
+                        {s.nome}
+                        {s.qualificacao ? ` (${s.qualificacao})` : ""}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <p
+                className={`text-[11px] font-semibold ${
+                  !rfbResult.situacaoCadastral.toUpperCase().includes("ATIVA")
+                    ? "text-rose-800"
+                    : "text-emerald-800"
+                }`}
+              >
                 Fonte: {rfbResult.fonte}
               </p>
             </div>
@@ -616,8 +750,8 @@ export function NfeBillingView({
               <p>• Consulta Cadastral CNPJ / Simples Nacional (Receita Federal): <strong>Ativa</strong></p>
               <p>• Validação de Certificado A1 (.PFX / .P12 ICP-Brasil): <strong>Ativa</strong></p>
               <p>
-                • Geração NF-e XML 4.00 & DANFE: <strong>Ativa</strong> (transmissão direta para
-                SEFAZ em produção requer credenciamento estadual da IE e provedor fiscal).
+                • Geração NF-e XML 4.00 & DANFE: <strong>Modo local de preparação</strong> (transmissão
+                direta para SEFAZ em produção requer credenciamento estadual da IE e provedor fiscal).
               </p>
             </div>
           )}
@@ -881,6 +1015,21 @@ export function NfeBillingView({
               />
             </div>
           </div>
+          {destRfbResult && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                !destRfbResult.situacaoCadastral.toUpperCase().includes("ATIVA")
+                  ? "bg-rose-50 border-rose-300 text-rose-900 font-bold"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-900"
+              }`}
+            >
+              <span>
+                RFB Destinatário: <strong>{destRfbResult.razaoSocial}</strong> · Situação:{" "}
+                <strong>{destRfbResult.situacaoCadastral}</strong>
+              </span>
+              <span className="text-[11px]">{destRfbResult.fonte}</span>
+            </div>
+          )}
         </div>
 
         {/* 3. ITENS & TRIBUTOS */}
@@ -968,36 +1117,94 @@ export function NfeBillingView({
                           className="w-full px-2 py-1 rounded border border-slate-300"
                         />
                       </td>
-                      <td className="p-1.5 min-w-[240px] space-y-1">
-                        {inventory.length > 0 && (
+                      <td className="p-1.5 min-w-[260px] space-y-1">
+                        {(inventory.length > 0 || entradaOptions.length > 0) && (
                           <select
-                            value={it.inventoryItemId || ""}
+                            value={
+                              it.nfEntradaIdRef
+                                ? `ent::${it.nfEntradaIdRef}::${it.descricao}`
+                                : it.inventoryItemId || ""
+                            }
                             onChange={(e) => {
-                              const selected = inventory.find((inv) => inv.id === e.target.value);
+                              const val = e.target.value;
+                              if (val.startsWith("ent::")) {
+                                const foundEnt = entradaOptions.find(
+                                  (opt) => `ent::${opt.nfEntradaId}::${opt.descricao}` === val
+                                );
+                                if (foundEnt) {
+                                  const defaultMargin = itemMarginMap[it.id] ?? (globalParams?.defaultMargem ?? 25);
+                                  const suggestedSale =
+                                    foundEnt.custoUnitario > 0
+                                      ? Number((foundEnt.custoUnitario * (1 + defaultMargin / 100)).toFixed(2))
+                                      : it.valorUnitario;
+                                  setItemMarginMap((m) => ({ ...m, [it.id]: defaultMargin }));
+                                  updateIt({
+                                    inventoryItemId: foundEnt.inventoryItemId,
+                                    nfEntradaIdRef: foundEnt.nfEntradaId,
+                                    nfEntradaNumeroRef: foundEnt.nfNumero,
+                                    custoCompraUnitario: foundEnt.custoUnitario,
+                                    fornecedorOrigem: foundEnt.fornecedor,
+                                    codigo: foundEnt.codigo || it.codigo,
+                                    descricao: foundEnt.descricao,
+                                    ncm: foundEnt.ncm || it.ncm || "48025610",
+                                    unidade: foundEnt.unidade || "UN",
+                                    valorUnitario: suggestedSale,
+                                  });
+                                }
+                                return;
+                              }
+                              const selected = inventory.find((inv) => inv.id === val);
                               if (selected) {
+                                const custo = Number(selected.custoMedioUnitario) || 0;
+                                const margin = itemMarginMap[it.id] ?? (globalParams?.defaultMargem ?? 25);
+                                const suggested =
+                                  Number(selected.precoBaseVenda) ||
+                                  (custo > 0 ? Number((custo * (1 + margin / 100)).toFixed(2)) : it.valorUnitario);
                                 updateIt({
                                   inventoryItemId: selected.id,
+                                  nfEntradaIdRef: undefined,
+                                  nfEntradaNumeroRef: selected.nfCompra,
+                                  custoCompraUnitario: custo || undefined,
+                                  fornecedorOrigem: selected.fornecedorNome,
                                   codigo: selected.sku || it.codigo,
                                   descricao: selected.nome,
                                   ncm: selected.ncm || it.ncm || "48025610",
                                   unidade: selected.unidade || "UN",
-                                  valorUnitario:
-                                    Number(selected.precoBaseVenda) ||
-                                    Number(selected.custoMedioUnitario) ||
-                                    it.valorUnitario,
+                                  valorUnitario: suggested,
                                 });
                               } else {
-                                updateIt({ inventoryItemId: undefined });
+                                updateIt({
+                                  inventoryItemId: undefined,
+                                  nfEntradaIdRef: undefined,
+                                  nfEntradaNumeroRef: undefined,
+                                  custoCompraUnitario: undefined,
+                                });
                               }
                             }}
                             className="w-full px-2 py-1 rounded border border-blue-200 bg-blue-50/40 text-[11px] font-semibold text-slate-700"
                           >
-                            <option value="">Puxar produto do catálogo/estoque...</option>
-                            {inventory.map((inv) => (
-                              <option key={inv.id} value={inv.id}>
-                                {inv.sku} — {inv.nome} ({inv.quantidadeAtual} {inv.unidade})
-                              </option>
-                            ))}
+                            <option value="">Puxar produto (NF Entrada ou Estoque)...</option>
+                            {entradaOptions.length > 0 && (
+                              <optgroup label="Itens de NFs de Entrada (Compra)">
+                                {entradaOptions.map((opt) => (
+                                  <option
+                                    key={opt.key}
+                                    value={`ent::${opt.nfEntradaId}::${opt.descricao}`}
+                                  >
+                                    NF #{opt.nfNumero} ({opt.fornecedor.slice(0, 16)}) — {opt.descricao} | Custo: {formatCurrency(opt.custoUnitario)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {inventory.length > 0 && (
+                              <optgroup label="Catálogo / Estoque">
+                                {inventory.map((inv) => (
+                                  <option key={inv.id} value={inv.id}>
+                                    {inv.sku} — {inv.nome} ({inv.quantidadeAtual} {inv.unidade})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
                           </select>
                         )}
                         <input
@@ -1008,6 +1215,33 @@ export function NfeBillingView({
                           onChange={(e) => updateIt({ descricao: e.target.value })}
                           className="w-full px-2 py-1 rounded border border-slate-300"
                         />
+                        {it.custoCompraUnitario !== undefined && it.custoCompraUnitario > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] bg-emerald-50/80 border border-emerald-200 rounded px-2 py-1">
+                            <span className="font-bold text-slate-700">
+                              Custo {it.nfEntradaNumeroRef ? `NF #${it.nfEntradaNumeroRef}` : "Estoque"}:{" "}
+                              {formatCurrency(it.custoCompraUnitario)}
+                            </span>
+                            <label className="inline-flex items-center gap-1 font-bold text-emerald-800">
+                              Margem %:
+                              <input
+                                type="number"
+                                step="1"
+                                value={
+                                  itemMarginMap[it.id] ??
+                                  Math.round(((it.valorUnitario - it.custoCompraUnitario) / it.custoCompraUnitario) * 100)
+                                }
+                                onChange={(e) => {
+                                  const m = Number(e.target.value) || 0;
+                                  setItemMarginMap((prev) => ({ ...prev, [it.id]: m }));
+                                  updateIt({
+                                    valorUnitario: Number((it.custoCompraUnitario! * (1 + m / 100)).toFixed(2)),
+                                  });
+                                }}
+                                className="w-12 px-1 py-0.5 rounded border border-emerald-300 bg-white text-center tabular-nums"
+                              />
+                            </label>
+                          </div>
+                        )}
                         {matchedInv && invDisponivel !== null && (
                           <span
                             className={`block text-[10px] font-bold ${
@@ -1271,11 +1505,34 @@ export function NfeBillingView({
         </div>
       </form>
 
-      {/* HISTÓRICO DE NFS EMITIDAS */}
+      {/* PAINEL DE NOTAS FATURADAS (EMITIDAS) */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-        <h3 className="text-base font-bold text-slate-900">
-          Notas Fiscais Emitidas ({issuedNfes.length})
-        </h3>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Painel de Notas Faturadas ({issuedNfes.length})
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Prazo de cancelamento configurado: <strong>{prazoCancelamentoHoras}h</strong> após autorização/emissão.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {["TODAS", "Autorizada", "Faturada", "Rejeitada", "Cancelada", "Pendente"].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setPanelStatusFilter(st)}
+                className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer ${
+                  panelStatusFilter === st
+                    ? "bg-[#041128] text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {st === "TODAS" ? `Todas (${issuedNfes.length})` : st}
+              </button>
+            ))}
+          </div>
+        </div>
 
         {issuedNfes.length === 0 ? (
           <p className="text-xs text-slate-500">
@@ -1284,95 +1541,344 @@ export function NfeBillingView({
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs min-w-[820px]">
+            <table className="w-full text-left text-xs min-w-[920px]">
               <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
                   <th className="p-3">NF / Série</th>
                   <th className="p-3">Destinatário & Pregão</th>
                   <th className="p-3">Chave de Acesso</th>
                   <th className="p-3 text-right">Valor Total</th>
-                  <th className="p-3">Status</th>
+                  <th className="p-3">Status & Prazo</th>
                   <th className="p-3 text-right">Funções Fiscais</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {issuedNfes.map((nfe) => (
-                  <tr key={nfe.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-bold tabular-nums">
-                      #{nfe.numero} <span className="text-slate-400">S{nfe.serie}</span>
-                      <span className="block text-[10px] text-slate-500">{nfe.ambiente}</span>
-                    </td>
-                    <td className="p-3">
-                      <strong className="block text-slate-900">{nfe.destinatarioNome}</strong>
-                      <span className="text-slate-500">
-                        {nfe.destinatarioCnpj || "-"} • {nfe.numeroPregao}
-                      </span>
-                      {nfe.cartaCorrecao && (
-                        <span className="block text-[11px] text-indigo-700 mt-0.5">
-                          CC-e: {nfe.cartaCorrecao}
-                        </span>
-                      )}
-                    </td>
-                    <td className="p-3 font-mono text-[11px] text-slate-600">
-                      {nfe.chaveAcesso}
-                    </td>
-                    <td className="p-3 text-right font-extrabold text-slate-900 tabular-nums">
-                      {formatCurrency(nfe.valorTotal)}
-                    </td>
-                    <td className="p-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                          nfe.status === "Cancelada"
-                            ? "bg-rose-100 text-rose-800"
-                            : "bg-emerald-100 text-emerald-800"
-                        }`}
-                      >
-                        {nfe.status}
-                      </span>
-                    </td>
-                    <td className="p-3 text-right">
-                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewDanfe(nfe)}
-                          className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold"
-                        >
-                          DANFE
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => downloadXml(nfe)}
-                          className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold inline-flex items-center gap-1"
-                        >
-                          <Download className="w-3 h-3" /> XML
-                        </button>
-                        {nfe.status !== "Cancelada" && (
-                          <>
+                {issuedNfes
+                  .filter((nfe) => {
+                    if (panelStatusFilter === "TODAS") return true;
+                    if (panelStatusFilter === "Autorizada") {
+                      return nfe.status === "Autorizada" || nfe.status === "Autorizada (Homologação)";
+                    }
+                    if (panelStatusFilter === "Pendente") {
+                      return nfe.status === "Pendente" || nfe.status === "Emitida (Pronta p/ SEFAZ)";
+                    }
+                    return nfe.status === panelStatusFilter;
+                  })
+                  .map((nfe) => {
+                    const prazoInfo = getNfePrazoInfo(nfe, prazoCancelamentoHoras, nowMs);
+                    const isCancelled = nfe.status === "Cancelada";
+                    const isRejected = nfe.status === "Rejeitada";
+                    const statusBadgeClass = isCancelled
+                      ? "bg-rose-100 text-rose-800"
+                      : isRejected
+                        ? "bg-amber-100 text-amber-900"
+                        : nfe.status === "Pendente" || nfe.status === "Emitida (Pronta p/ SEFAZ)"
+                          ? "bg-slate-100 text-slate-800"
+                          : "bg-emerald-100 text-emerald-800";
+
+                    return (
+                      <tr key={nfe.id} className="hover:bg-slate-50">
+                        <td className="p-3 font-bold tabular-nums">
+                          #{nfe.numero} <span className="text-slate-400">S{nfe.serie}</span>
+                          <span className="block text-[10px] text-slate-500">{nfe.ambiente}</span>
+                        </td>
+                        <td className="p-3">
+                          <strong className="block text-slate-900">{nfe.destinatarioNome}</strong>
+                          <span className="text-slate-500">
+                            {nfe.destinatarioCnpj || "-"} • {nfe.numeroPregao}
+                          </span>
+                          {nfe.cartaCorrecao && (
+                            <span className="block text-[11px] text-indigo-700 mt-0.5">
+                              CC-e: {nfe.cartaCorrecao}
+                            </span>
+                          )}
+                          {nfe.motivoCancelamento && (
+                            <span className="block text-[11px] text-rose-700 mt-0.5">
+                              Motivo cancelamento: {nfe.motivoCancelamento}
+                            </span>
+                          )}
+                          {isRejected && (nfe.codigoRejeicao || nfe.mensagemRejeicao) && (
+                            <span className="block text-[11px] text-amber-800 mt-0.5 font-semibold">
+                              Rejeição {nfe.codigoRejeicao ? `cStat ${nfe.codigoRejeicao}: ` : ""}
+                              {nfe.mensagemRejeicao}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 font-mono text-[11px] text-slate-600">
+                          {nfe.chaveAcesso}
+                        </td>
+                        <td className="p-3 text-right font-extrabold text-slate-900 tabular-nums">
+                          {formatCurrency(nfe.valorTotal)}
+                        </td>
+                        <td className="p-3 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${statusBadgeClass}`}>
+                              {nfe.status}
+                            </span>
+                            {nfe.statusManual && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[9px] font-extrabold uppercase">
+                                manual
+                              </span>
+                            )}
+                          </div>
+                          {!isCancelled && (
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold tabular-nums ${
+                                prazoInfo.expired
+                                  ? "text-slate-400"
+                                  : prazoInfo.warningLessThan4h
+                                    ? "text-rose-700"
+                                    : "text-slate-600"
+                              }`}
+                            >
+                              <Clock className="w-3 h-3" />
+                              {prazoInfo.expired
+                                ? "Prazo cancelamento expirado"
+                                : prazoInfo.warningLessThan4h
+                                  ? `⚠ Restam ${prazoInfo.formattedRemaining}`
+                                  : `Cancela em até ${prazoInfo.formattedRemaining}`}
+                            </span>
+                          )}
+                          {canChangeManualStatus && onManualChangeNfeStatus && !isCancelled && (
+                            <select
+                              value={nfe.status}
+                              onChange={(e) =>
+                                onManualChangeNfeStatus(nfe.id, e.target.value as EmissorNfeStatus)
+                              }
+                              className="block w-full mt-1 px-2 py-1 rounded border border-slate-300 bg-white text-[10px] font-bold"
+                            >
+                              <option value="Autorizada">Autorizada</option>
+                              <option value="Faturada">Faturada</option>
+                              <option value="Rejeitada">Rejeitada</option>
+                              <option value="Pendente">Pendente</option>
+                              <option value="Autorizada (Homologação)">Autorizada (Homologação)</option>
+                              <option value="Emitida (Pronta p/ SEFAZ)">Emitida (Pronta p/ SEFAZ)</option>
+                            </select>
+                          )}
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setCceTarget({ id: nfe.id, text: nfe.cartaCorrecao || "" })}
-                              className="px-2 py-1 rounded-lg bg-amber-50 text-amber-900 hover:bg-amber-100 font-bold"
+                              onClick={() => setPreviewDanfe(nfe)}
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold cursor-pointer"
                             >
-                              CC-e
+                              DANFE
                             </button>
                             <button
                               type="button"
-                              onClick={() => onCancelNfe(nfe.id)}
-                              className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold"
+                              onClick={() => downloadXml(nfe)}
+                              className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              Cancelar
+                              <Download className="w-3 h-3" /> XML
                             </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                            {isRejected && onExplainRejection && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRejectionModalNfe(nfe);
+                                  setRejCodeInput(nfe.codigoRejeicao || "");
+                                  setRejMsgInput(nfe.mensagemRejeicao || "");
+                                  setRejAiResult(null);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 hover:bg-amber-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3" /> Corrigir com IA
+                              </button>
+                            )}
+                            {!isCancelled && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setCceTarget({ id: nfe.id, text: nfe.cartaCorrecao || "" })}
+                                  className="px-2 py-1 rounded-lg bg-amber-50 text-amber-900 hover:bg-amber-100 font-bold cursor-pointer"
+                                >
+                                  CC-e
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={prazoInfo.expired}
+                                  title={
+                                    prazoInfo.expired
+                                      ? `Prazo de ${prazoCancelamentoHoras}h expirado`
+                                      : "Cancelar NF-e com justificativa"
+                                  }
+                                  onClick={() =>
+                                    setCancelTarget({
+                                      nfe,
+                                      motivo: "",
+                                    })
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-45 font-bold cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* MODAL CANCELAMENTO DE NF-E COM MOTIVO (>= 15 CARACTERES) */}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Cancelar NF-e #{cancelTarget.nfe.numero}
+            </h3>
+            <p className="text-xs text-slate-600">
+              Informe o motivo legal do cancelamento (mínimo 15 caracteres). Esta justificativa ficará registrada no histórico fiscal.
+            </p>
+            <textarea
+              rows={4}
+              placeholder="Ex: Erro no preenchimento dos dados de destinatário ou desistência do pedido antes da saída."
+              value={cancelTarget.motivo}
+              onChange={(e) =>
+                setCancelTarget({ ...cancelTarget, motivo: e.target.value, error: undefined })
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+            />
+            {cancelTarget.error && (
+              <p className="text-xs font-bold text-rose-700">{cancelTarget.error}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = cancelTarget.motivo.trim();
+                  if (trimmed.length < 15) {
+                    setCancelTarget({
+                      ...cancelTarget,
+                      error: "Digite pelo menos 15 caracteres para justificar o cancelamento.",
+                    });
+                    return;
+                  }
+                  onCancelNfe(cancelTarget.nfe.id, trimmed);
+                  setCancelTarget(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirmar Cancelamento
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DIAGNÓSTICO DE REJEIÇÃO SEFAZ VIA IA */}
+      {rejectionModalNfe && onExplainRejection && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-600" />
+                Corrigir Rejeição SEFAZ — NF-e #{rejectionModalNfe.numero}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRejectionModalNfe(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Código cStat</label>
+                <input
+                  type="text"
+                  placeholder="Ex: 539 / 215"
+                  value={rejCodeInput}
+                  onChange={(e) => setRejCodeInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-600 mb-1">Mensagem de Rejeição *</label>
+                <input
+                  type="text"
+                  placeholder="Cole a mensagem retornada pelo emissor/SEFAZ..."
+                  value={rejMsgInput}
+                  onChange={(e) => setRejMsgInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={rejAiLoading || !rejMsgInput.trim()}
+                onClick={async () => {
+                  setRejAiLoading(true);
+                  try {
+                    if (onManualChangeNfeStatus) {
+                      onManualChangeNfeStatus(rejectionModalNfe.id, "Rejeitada", {
+                        codigoRejeicao: rejCodeInput.trim(),
+                        mensagemRejeicao: rejMsgInput.trim(),
+                      });
+                    }
+                    const res = await onExplainRejection({
+                      codigo: rejCodeInput.trim(),
+                      mensagem: rejMsgInput.trim(),
+                      nfeNumero: rejectionModalNfe.numero,
+                      cfop: rejectionModalNfe.cfopPrincipal,
+                      ncm: rejectionModalNfe.itens[0]?.ncm,
+                    });
+                    setRejAiResult(res);
+                  } finally {
+                    setRejAiLoading(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {rejAiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {rejAiLoading ? "Analisando..." : "Diagnosticar e Sugerir Correção"}
+              </button>
+            </div>
+            {rejAiResult && (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-2">
+                <p>
+                  <strong className="text-amber-950">Causa provável:</strong> {rejAiResult.causaProvavel}
+                </p>
+                {rejAiResult.camposVerificar.length > 0 && (
+                  <div>
+                    <strong className="text-amber-950 block">Campos a conferir:</strong>
+                    <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
+                      {rejAiResult.camposVerificar.map((c, idx) => (
+                        <li key={idx}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rejAiResult.passosCorrecao.length > 0 && (
+                  <div>
+                    <strong className="text-amber-950 block">Passos para corrigir e retransmitir:</strong>
+                    <ol className="list-decimal pl-4 space-y-0.5 text-amber-900">
+                      {rejAiResult.passosCorrecao.map((p, idx) => (
+                        <li key={idx}>{p}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* MODAL DANFE PRÉ-VISUALIZAÇÃO / IMPRESSÃO */}
       {previewDanfe && (

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
+import type { User as SupabaseUser } from "@supabase/supabase-js";
 import {
-  ArrowRight,
   Check,
   Cloud,
   Copy,
@@ -31,16 +31,16 @@ interface AuthScreenProps {
   companyLogo?: string;
   companyName?: string;
   initialError?: string | null;
-  onSupabaseAuthenticated: (profile: RbacUser) => void;
-  onQuickEnter?: () => void;
+  serverMissingSecrets?: boolean;
+  onSupabaseAuthenticated: (profile: RbacUser, user: SupabaseUser) => void;
 }
 
 export function AuthScreen({
   companyLogo,
   companyName,
   initialError = null,
+  serverMissingSecrets = false,
   onSupabaseAuthenticated,
-  onQuickEnter,
 }: AuthScreenProps) {
   const initialCfg = getSupabaseConfig();
   const [supabaseUrl, setSupabaseUrl] = useState(initialCfg.url);
@@ -78,7 +78,7 @@ export function AuthScreen({
     clearSupabaseConfig();
     setSupabaseUrl("");
     setSupabaseAnonKey("");
-    setConfigSavedMsg("Credenciais locais removidas. Modo local ativo.");
+    setConfigSavedMsg("Credenciais locais removidas. Configure o Supabase para autenticar.");
     setError(null);
   };
 
@@ -101,13 +101,13 @@ export function AuthScreen({
 
     setSubmitting(true);
     try {
-      const { profile } = await signInWithSupabasePassword(email, password);
+      const { user, profile } = await signInWithSupabasePassword(email, password);
       if (profile.ativo !== true) {
         await signOutFromSupabase().catch(() => {});
         setError(BLOCKED_INACTIVE_USER_MESSAGE);
         return;
       }
-      onSupabaseAuthenticated(profile);
+      onSupabaseAuthenticated(profile, user);
     } catch (err) {
       setError(
         err instanceof Error
@@ -173,24 +173,32 @@ export function AuthScreen({
         </div>
 
         <div className="p-6 space-y-5">
+          {(serverMissingSecrets || !isConfigured) && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-950">
+              Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets
+            </div>
+          )}
+
           {/* STATUS / CONFIG TOGGLE */}
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
             <div className="flex items-center gap-2">
               <span
                 className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                  isConfigured ? "bg-emerald-500" : "bg-amber-500"
+                  isConfigured && !serverMissingSecrets ? "bg-emerald-500" : "bg-amber-500"
                 }`}
               />
               <div>
                 <strong className="text-slate-900 block">
-                  {isConfigured ? "Supabase Configurado" : "Modo Local / Aguardando Supabase"}
+                  {isConfigured && !serverMissingSecrets
+                    ? "Supabase Configurado"
+                    : "Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets"}
                 </strong>
                 <span className="text-[11px] text-slate-500">
                   {activeCfg.source === "env"
                     ? "Conectado via variáveis VITE_SUPABASE_*"
                     : activeCfg.source === "local"
                       ? "Conectado via configuração salva no navegador"
-                      : "Configure URL e Anon Key ou acesse em modo local"}
+                      : "Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets ou configure abaixo"}
                 </span>
               </div>
             </div>
@@ -380,26 +388,6 @@ export function AuthScreen({
               </span>
             </button>
           </form>
-
-          {onQuickEnter && (
-            <div className="space-y-2.5 pt-1">
-              <div className="relative flex items-center">
-                <div className="flex-grow border-t border-slate-200" />
-                <span className="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  ou modo offline
-                </span>
-                <div className="flex-grow border-t border-slate-200" />
-              </div>
-              <button
-                type="button"
-                onClick={onQuickEnter}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <span>Continuar em Modo Local (Sem Supabase)</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          )}
         </div>
       </div>
     </div>

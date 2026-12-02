@@ -1,3 +1,4 @@
+import { calculateItemPricing } from "../lib/pricingEngine";
 import type {
   ActiveRole,
   ArpContract,
@@ -19,6 +20,7 @@ import type {
   TabId,
   Tender,
   TenderItem,
+  TenderRequirement,
   WarrantyUnit,
 } from "../types";
 
@@ -26,19 +28,21 @@ export const DEFAULT_BRAND_LOGO =
   "/assets/aistudio/Logo_corporativo_NEXLIC_em_azul_tecnol_gico_05a10c02.png";
 
 export const TAB_TITLES: Record<TabId, { title: string; group: string }> = {
-  dashboard: { title: "Dashboard de Editais", group: "Operacional" },
-  radar: { title: "Radar PNCP / Compras.gov", group: "Operacional" },
-  analisador: { title: "Analisador & Cotação IA", group: "Operacional" },
-  "sala-lances": { title: "Sala de Lances (Disputa)", group: "Operacional" },
-  fornecedores: { title: "Fornecedores & Catálogo", group: "Operacional" },
-  estoque: { title: "Estoque & Reservas", group: "Operacional" },
-  documentos: { title: "Documentos & Habilitação", group: "Operacional" },
-  atas: { title: "Atas & Contratos (ARP)", group: "Operacional" },
-  "painel-financeiro": { title: "Financeiro, Faturamento & DRE", group: "Financeiro & Adm" },
-  "faturamento-nfe": { title: "Emissão NF-e & Certificado", group: "Financeiro & Adm" },
-  "compras-nfs": { title: "Compras, Custos & NFs", group: "Financeiro & Adm" },
-  "perfil-usuarios": { title: "Empresa & Usuários", group: "Financeiro & Adm" },
-  auditoria: { title: "Relatórios & Auditoria", group: "Governança • Admin" },
+  dashboard: { title: "Dashboard Executivo", group: "1. Visão Geral" },
+  radar: { title: "Radar de Oportunidades", group: "2. Licitações" },
+  analisador: { title: "Analisador de Editais", group: "2. Licitações" },
+  "analisador-oferta": { title: "Analisador de Ofertas", group: "2. Licitações" },
+  "sala-lances": { title: "Sala de Disputa", group: "2. Licitações" },
+  fornecedores: { title: "Fornecedores", group: "3. Operações" },
+  "compras-nfs": { title: "Compras & NFs de Entrada", group: "3. Operações" },
+  estoque: { title: "Estoque & Reservas", group: "3. Operações" },
+  documentos: { title: "Documentos & Habilitação", group: "3. Operações" },
+  atas: { title: "Atas e Contratos", group: "3. Operações" },
+  "painel-financeiro": { title: "Painel Financeiro & DRE", group: "4. Financeiro" },
+  "faturamento-nfe": { title: "Faturamento e NF-e", group: "4. Financeiro" },
+  "perfil-usuarios": { title: "Empresa & Usuários", group: "5. Administração" },
+  auditoria: { title: "Auditoria & Governança", group: "5. Administração" },
+  inteligencia: { title: "NEXLIC Inteligência", group: "Inteligência" },
 };
 
 export interface PortalTheme {
@@ -547,45 +551,18 @@ export function calcularPrecificacaoItem(
   defaultMargem: number,
   role: ActiveRole,
   portalFeeConfig: PortalFeeConfig,
-  totalItemsCount = 1
+  totalItemsCount = 1,
+  options?: { alertaMargemMinimaPerc?: number; alertaDesvioMaximoRefPerc?: number }
 ): PricingCalculation {
-  const custo = Number(item.custoFornecedor) || 0;
-  const frete = Number(item.frete) || 0;
-  const qtd = Number(item.qtd) || 1;
-  const valorRef = Number(item.valorRef) || 0;
-
-  const impostoPerc = role === "tecnico" ? Number(defaultImposto) : Number(item.impostoPerc ?? defaultImposto);
-  const margemPerc = role === "tecnico" ? Number(defaultMargem) : Number(item.margemPerc ?? defaultMargem);
-  const portalPerc = portalFeeConfig?.tipo === "percentual" ? Number(portalFeeConfig.valor) : 0;
-  const portalFixoUnit =
-    portalFeeConfig?.tipo === "fixo"
-      ? Number(portalFeeConfig.valor) / Math.max(1, totalItemsCount) / qtd
-      : 0;
-
-  const custoBaseUnitario = custo + frete + portalFixoUnit;
-  const divisor = 1 - (impostoPerc + margemPerc + portalPerc) / 100;
-  const precoMinimoUnitario = divisor > 0.05 ? custoBaseUnitario / divisor : custoBaseUnitario * 1.35;
-  const precoMinimoTotal = precoMinimoUnitario * qtd;
-
-  const impostoValorUnitario = precoMinimoUnitario * (impostoPerc / 100);
-  const portalValorUnitario = precoMinimoUnitario * (portalPerc / 100) + portalFixoUnit;
-  const lucroUnitario = precoMinimoUnitario - (custo + frete) - impostoValorUnitario - portalValorUnitario;
-  const lucroTotal = lucroUnitario * qtd;
-  const acimaDoEdital = valorRef > 0 && precoMinimoUnitario > valorRef;
-  const riscoInexequibilidade = valorRef > 0 && precoMinimoUnitario < valorRef * 0.5;
-
-  return {
-    custoBaseUnitario,
-    precoMinimoUnitario,
-    precoMinimoTotal,
-    lucroUnitario,
-    lucroTotal,
-    impostoPerc,
-    margemPerc,
-    portalPerc,
-    acimaDoEdital,
-    riscoInexequibilidade,
-  };
+  return calculateItemPricing(
+    item,
+    defaultImposto,
+    defaultMargem,
+    role,
+    portalFeeConfig,
+    totalItemsCount,
+    options
+  );
 }
 
 export const ROLE_LABELS: Record<ActiveRole, { title: string; color: string }> = {
@@ -989,5 +966,73 @@ export function getComplianceDocSemaphore(doc: ComplianceDoc): {
     isOk: true,
   };
 }
+
+export function getDefaultLei14133Requirements(): TenderRequirement[] {
+  return [
+    {
+      id: "req-lei-jur-1",
+      categoria: "Habilitação Jurídica",
+      titulo: "Contrato Social Consolidado & Cartão CNPJ",
+      descricao: "Ato constitutivo em vigor compatível com o objeto licitado e comprovante de inscrição no CNPJ.",
+      obrigatorio: true,
+      documentoSugeridoId: "fixed-doc-contrato-cnpj",
+    },
+    {
+      id: "req-lei-fis-1",
+      categoria: "Fiscal, Social e Trabalhista",
+      titulo: "Certidão Negativa Federal / PGFN",
+      descricao: "Regularidade perante a Fazenda Federal e Seguridade Social.",
+      obrigatorio: true,
+      documentoSugeridoId: "fixed-doc-federal",
+    },
+    {
+      id: "req-lei-fis-2",
+      categoria: "Fiscal, Social e Trabalhista",
+      titulo: "CRF - Regularidade do FGTS",
+      descricao: "Certificado de Regularidade do FGTS emitido pela Caixa Econômica Federal.",
+      obrigatorio: true,
+      documentoSugeridoId: "fixed-doc-fgts",
+    },
+    {
+      id: "req-lei-fis-3",
+      categoria: "Fiscal, Social e Trabalhista",
+      titulo: "CNDT - Débitos Trabalhistas",
+      descricao: "Prova de inexistência de débitos inadimplidos perante a Justiça do Trabalho.",
+      obrigatorio: true,
+      documentoSugeridoId: "fixed-doc-cndt",
+    },
+    {
+      id: "req-lei-fis-4",
+      categoria: "Fiscal, Social e Trabalhista",
+      titulo: "Certidão Negativa Estadual (SEFAZ)",
+      descricao: "Regularidade com a Fazenda Estadual do domicílio ou sede da licitante.",
+      obrigatorio: true,
+      documentoSugeridoId: "fixed-doc-estadual-ba",
+    },
+    {
+      id: "req-lei-fis-5",
+      categoria: "Fiscal, Social e Trabalhista",
+      titulo: "Certidão Negativa Municipal / Mobiliária",
+      descricao: "Regularidade fiscal junto à Fazenda Municipal da sede.",
+      obrigatorio: true,
+      documentoSugeridoId: "fixed-doc-municipal",
+    },
+    {
+      id: "req-lei-tec-1",
+      categoria: "Qualificação Técnica",
+      titulo: "Atestado de Capacidade Técnica compatível",
+      descricao: "Atestado(s) emitido(s) por pessoa jurídica de direito público ou privado comprovando fornecimento similar.",
+      obrigatorio: true,
+    },
+    {
+      id: "req-lei-eco-1",
+      categoria: "Qualificação Econômico-Financeira",
+      titulo: "Certidão Negativa de Falência e Balanço Patrimonial",
+      descricao: "Certidão negativa de feitos sobre falência expedida pelo distribuidor da sede (quando exigida pelo edital).",
+      obrigatorio: false,
+    },
+  ];
+}
+
 
 

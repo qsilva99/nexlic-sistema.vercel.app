@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -78,6 +78,12 @@ interface InventoryViewProps {
   onReserveStock: (payload: StockReservePayload) => void;
   onReleaseReservation: (itemId: string, reservationId: string) => void;
   onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
+  initialFilter?: {
+    key: number;
+    lowStockOnly?: boolean;
+    categoryFilter?: string;
+    searchTerm?: string;
+  } | null;
 }
 
 function getReservedTotal(item: InventoryItem): number {
@@ -124,10 +130,20 @@ export function InventoryView({
   onReserveStock,
   onReleaseReservation,
   onRegisterWarranty,
+  initialFilter,
 }: InventoryViewProps) {
-  const [searchTerm, setSearchTerm] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<string>("TODOS");
-  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [searchTerm, setSearchTerm] = useState(initialFilter?.searchTerm || "");
+  const [categoryFilter, setCategoryFilter] = useState<string>(
+    initialFilter?.categoryFilter || "TODOS"
+  );
+  const [lowStockOnly, setLowStockOnly] = useState(Boolean(initialFilter?.lowStockOnly));
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    if (initialFilter.lowStockOnly !== undefined) setLowStockOnly(initialFilter.lowStockOnly);
+    if (initialFilter.categoryFilter) setCategoryFilter(initialFilter.categoryFilter);
+    if (initialFilter.searchTerm !== undefined) setSearchTerm(initialFilter.searchTerm);
+  }, [initialFilter]);
 
   // Create / Edit Form state
   const [showItemForm, setShowItemForm] = useState(false);

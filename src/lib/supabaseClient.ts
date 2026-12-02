@@ -135,12 +135,46 @@ create table if not exists public.perfis_usuarios (
   whatsapp text default '',
   role text not null default 'tecnico' check (role in ('admin', 'tecnico', 'financeiro')),
   ativo boolean not null default true,
+  ultimo_acesso timestamptz,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
 alter table public.perfis_usuarios
   add column if not exists ativo boolean not null default true;
+alter table public.perfis_usuarios
+  add column if not exists ultimo_acesso timestamptz;
+alter table public.perfis_usuarios
+  add column if not exists updated_at timestamptz default now();
+
+create or replace function public.nexlic_is_active_user()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.perfis_usuarios p
+    where p.id = auth.uid()
+      and p.ativo = true
+  );
+$$;
+
+create or replace function public.nexlic_current_role()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.role
+  from public.perfis_usuarios p
+  where p.id = auth.uid()
+    and p.ativo = true
+  limit 1;
+$$;
 
 create table if not exists public.licitacoes (
   id text primary key,
@@ -221,43 +255,34 @@ create table if not exists public.auditoria_logs (
   id text primary key,
   timestamp text not null,
   usuario text not null,
-  role text not null default 'admin',
+  role text not null default 'tecnico',
   processo text not null,
   acao text not null,
+  modulo text,
+  operacao text,
+  registro_id text,
+  antes jsonb,
+  depois jsonb,
+  origem text,
+  resultado text,
   user_id uuid references auth.users(id),
   created_at timestamptz default now()
 );
 
-alter table public.perfis_usuarios enable row level security;
-alter table public.licitacoes enable row level security;
-alter table public.estoque_itens enable row level security;
-alter table public.notas_fiscais enable row level security;
-alter table public.auditoria_logs enable row level security;
-
-create policy "Perfis autenticados leitura" on public.perfis_usuarios
-  for select to authenticated using (true);
-
-drop policy if exists "Admins atualizam perfis" on public.perfis_usuarios;
-create policy "Admins atualizam perfis"
-  on public.perfis_usuarios
-  for update
-  to authenticated
-  using (
-    exists (
-      select 1 from public.perfis_usuarios p
-      where p.id = auth.uid()
-        and (p.perfil = 'admin' or p.role = 'admin')
-        and p.ativo = true
-    )
-  )
-  with check (
-    exists (
-      select 1 from public.perfis_usuarios p
-      where p.id = auth.uid()
-        and (p.perfil = 'admin' or p.role = 'admin')
-        and p.ativo = true
-    )
-  );
+alter table public.auditoria_logs
+  add column if not exists modulo text;
+alter table public.auditoria_logs
+  add column if not exists operacao text;
+alter table public.auditoria_logs
+  add column if not exists registro_id text;
+alter table public.auditoria_logs
+  add column if not exists antes jsonb;
+alter table public.auditoria_logs
+  add column if not exists depois jsonb;
+alter table public.auditoria_logs
+  add column if not exists origem text;
+alter table public.auditoria_logs
+  add column if not exists resultado text;
 
 create table if not exists public.financeiro_lancamentos (
   id text primary key,
@@ -265,47 +290,121 @@ create table if not exists public.financeiro_lancamentos (
   atualizado_em timestamptz default now()
 );
 
-alter table public.financeiro_lancamentos enable row level security;
-
-drop policy if exists "Acesso autenticado financeiro" on public.financeiro_lancamentos;
-create policy "Acesso autenticado financeiro"
-  on public.financeiro_lancamentos
-  for all
-  to authenticated
-  using (true)
-  with check (true);
-
 create table if not exists public.garantias_vendas (
   id text primary key,
   dados jsonb not null,
   atualizado_em timestamptz default now()
 );
 
+create table if not exists public.certidoes (
+  id text primary key,
+  dados jsonb not null,
+  atualizado_em timestamptz default now()
+);
+
+alter table public.perfis_usuarios enable row level security;
+alter table public.licitacoes enable row level security;
+alter table public.estoque_itens enable row level security;
+alter table public.notas_fiscais enable row level security;
+alter table public.auditoria_logs enable row level security;
+alter table public.financeiro_lancamentos enable row level security;
 alter table public.garantias_vendas enable row level security;
+alter table public.certidoes enable row level security;
+
+drop policy if exists "Perfis autenticados leitura" on public.perfis_usuarios;
+create policy "Perfis autenticados leitura"
+  on public.perfis_usuarios
+  for select
+  to authenticated
+  using (id = auth.uid() or public.nexlic_is_active_user());
+
+drop policy if exists "Admins atualizam perfis" on public.perfis_usuarios;
+create policy "Admins atualizam perfis"
+  on public.perfis_usuarios
+  for update
+  to authenticated
+  using (public.nexlic_current_role() = 'admin')
+  with check (public.nexlic_current_role() = 'admin');
+
+drop policy if exists "Usuario atualiza ultimo acesso" on public.perfis_usuarios;
+create policy "Usuario atualiza ultimo acesso"
+  on public.perfis_usuarios
+  for update
+  to authenticated
+  using (id = auth.uid() and ativo = true)
+  with check (
+    id = auth.uid()
+    and ativo = true
+    and role = public.nexlic_current_role()
+  );
+
+drop policy if exists "Acesso autenticado financeiro" on public.financeiro_lancamentos;
+create policy "Financeiro e Admin acessam lancamentos"
+  on public.financeiro_lancamentos
+  for all
+  to authenticated
+  using (public.nexlic_current_role() in ('admin', 'financeiro'))
+  with check (public.nexlic_current_role() in ('admin', 'financeiro'));
+
+drop policy if exists "Notas fiscais autenticadas" on public.notas_fiscais;
+create policy "Financeiro e Admin acessam notas fiscais"
+  on public.notas_fiscais
+  for all
+  to authenticated
+  using (public.nexlic_current_role() in ('admin', 'financeiro'))
+  with check (public.nexlic_current_role() in ('admin', 'financeiro'));
 
 drop policy if exists "Garantias autenticadas" on public.garantias_vendas;
-create policy "Garantias autenticadas"
+create policy "Usuarios ativos acessam garantias"
   on public.garantias_vendas
   for all
   to authenticated
-  using (true)
-  with check (true);
+  using (public.nexlic_is_active_user())
+  with check (public.nexlic_is_active_user());
 
-create policy "Licitacoes autenticadas" on public.licitacoes
-  for all to authenticated using (true) with check (true);
+drop policy if exists "Certidoes usuarios ativos" on public.certidoes;
+create policy "Certidoes usuarios ativos"
+  on public.certidoes
+  for all
+  to authenticated
+  using (public.nexlic_is_active_user())
+  with check (public.nexlic_is_active_user());
 
-create policy "Estoque autenticado" on public.estoque_itens
-  for all to authenticated using (true) with check (true);
+drop policy if exists "Licitacoes autenticadas" on public.licitacoes;
+create policy "Usuarios ativos acessam licitacoes"
+  on public.licitacoes
+  for all
+  to authenticated
+  using (public.nexlic_is_active_user())
+  with check (public.nexlic_is_active_user());
 
-create policy "Notas fiscais autenticadas" on public.notas_fiscais
-  for all to authenticated using (true) with check (true);
+drop policy if exists "Estoque autenticado" on public.estoque_itens;
+create policy "Usuarios ativos acessam estoque"
+  on public.estoque_itens
+  for all
+  to authenticated
+  using (public.nexlic_is_active_user())
+  with check (public.nexlic_is_active_user());
 
-create policy "Auditoria autenticada" on public.auditoria_logs
-  for all to authenticated using (true) with check (true);
+drop policy if exists "Auditoria autenticada" on public.auditoria_logs;
+drop policy if exists "Auditoria insercao usuarios ativos" on public.auditoria_logs;
+create policy "Auditoria insercao usuarios ativos"
+  on public.auditoria_logs
+  for insert
+  to authenticated
+  with check (public.nexlic_is_active_user());
+
+drop policy if exists "Auditoria leitura exclusiva Admin" on public.auditoria_logs;
+create policy "Auditoria leitura exclusiva Admin"
+  on public.auditoria_logs
+  for select
+  to authenticated
+  using (public.nexlic_current_role() = 'admin');
 
 alter publication supabase_realtime add table public.perfis_usuarios;
 alter publication supabase_realtime add table public.financeiro_lancamentos;
 alter publication supabase_realtime add table public.garantias_vendas;
+alter publication supabase_realtime add table public.certidoes;
 alter publication supabase_realtime add table public.licitacoes;
 alter publication supabase_realtime add table public.estoque_itens;
 alter publication supabase_realtime add table public.notas_fiscais;
@@ -315,12 +414,16 @@ insert into storage.buckets (id, name, public)
 values ('documentos-nfs', 'documentos-nfs', false)
 on conflict (id) do nothing;
 
+drop policy if exists "Storage documentos-nfs leitura" on storage.objects;
 create policy "Storage documentos-nfs leitura" on storage.objects
-  for select to authenticated using (bucket_id = 'documentos-nfs');
+  for select to authenticated using (bucket_id = 'documentos-nfs' and public.nexlic_is_active_user());
+drop policy if exists "Storage documentos-nfs escrita" on storage.objects;
 create policy "Storage documentos-nfs escrita" on storage.objects
-  for insert to authenticated with check (bucket_id = 'documentos-nfs');
+  for insert to authenticated with check (bucket_id = 'documentos-nfs' and public.nexlic_is_active_user());
+drop policy if exists "Storage documentos-nfs atualizacao" on storage.objects;
 create policy "Storage documentos-nfs atualizacao" on storage.objects
-  for update to authenticated using (bucket_id = 'documentos-nfs');
+  for update to authenticated using (bucket_id = 'documentos-nfs' and public.nexlic_is_active_user());
+drop policy if exists "Storage documentos-nfs exclusao" on storage.objects;
 create policy "Storage documentos-nfs exclusao" on storage.objects
-  for delete to authenticated using (bucket_id = 'documentos-nfs');
+  for delete to authenticated using (bucket_id = 'documentos-nfs' and public.nexlic_is_active_user());
 `;

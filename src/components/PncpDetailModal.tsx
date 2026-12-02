@@ -20,13 +20,23 @@ import {
   parsePncpControlNumber,
   sanitizeHttpUrl,
 } from "../data/seed";
-import type { PncpFileDetail, PncpItemDetail, RadarOpportunity } from "../types";
+import { normalizeRadarText } from "../lib/radarCompatibility";
+import type {
+  InventoryItem,
+  PncpFileDetail,
+  PncpItemDetail,
+  RadarOpportunity,
+  Supplier,
+} from "../types";
 
 interface PncpDetailModalProps {
   opportunity: RadarOpportunity | null;
   onClose: () => void;
   onImportWithItems: (opp: RadarOpportunity, items: PncpItemDetail[]) => void;
-  getAuthHeaders?: () => Record<string, string>;
+  getAuthHeaders?: (forceRefresh?: boolean) => Record<string, string> | Promise<Record<string, string>>;
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  inventory?: InventoryItem[];
+  suppliers?: Supplier[];
 }
 
 type ModalTab = "ficha" | "itens" | "arquivos";
@@ -131,6 +141,9 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   onClose,
   onImportWithItems,
   getAuthHeaders,
+  apiFetch,
+  inventory = [],
+  suppliers = [],
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>("ficha");
   const [items, setItems] = useState<PncpItemDetail[]>([]);
@@ -142,6 +155,8 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
 
   const getAuthHeadersRef = useRef(getAuthHeaders);
   getAuthHeadersRef.current = getAuthHeaders;
+  const apiFetchRef = useRef(apiFetch);
+  apiFetchRef.current = apiFetch;
 
   const loadPncpLiveDetails = useCallback(async (opp: RadarOpportunity) => {
     const parsed = parsePncpControlNumber(
@@ -160,7 +175,15 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
       return;
     }
 
-    const headers = getAuthHeadersRef.current ? getAuthHeadersRef.current() : {};
+    const resolvedHeaders = getAuthHeadersRef.current
+      ? await Promise.resolve(getAuthHeadersRef.current(false))
+      : {};
+    const doServerFetch = async (url: string) => {
+      if (apiFetchRef.current) {
+        return apiFetchRef.current(url);
+      }
+      return fetch(url, { headers: resolvedHeaders });
+    };
     setLoadingItems(true);
     setLoadingFiles(true);
     setItemsError("");
@@ -177,7 +200,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
           sequencial: String(seqNum),
         });
         try {
-          const res = await fetch(`/api/pncp/items?${qs.toString()}`, { headers });
+          const res = await doServerFetch(`/api/pncp/items?${qs.toString()}`);
           if (res.ok) {
             const payload = (await res.json()) as { items?: unknown };
             if (Array.isArray(payload?.items)) {
@@ -211,7 +234,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
           sequencial: String(seqNum),
         });
         try {
-          const res = await fetch(`/api/pncp/files?${qs.toString()}`, { headers });
+          const res = await doServerFetch(`/api/pncp/files?${qs.toString()}`);
           if (res.ok) {
             const payload = (await res.json()) as { files?: unknown };
             if (Array.isArray(payload?.files)) {
@@ -626,37 +649,75 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {safeItems.map((it, idx) => (
-                        <tr key={`${it?.numeroItem ?? idx}-${idx}`} className="hover:bg-slate-50/70">
-                          <td className="px-3 py-2.5 font-bold text-[#041128] tabular-nums">
-                            {String(it?.numeroItem ?? idx + 1).padStart(2, "0")}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-800 max-w-md">
-                            <p className="font-medium leading-snug">
-                              {it?.descricao || `Item ${idx + 1}`}
-                            </p>
-                            {(it?.materialOuServicoNome || it?.criterioJulgamentoNome) && (
-                              <span className="text-[11px] text-slate-400">
-                                {[it?.materialOuServicoNome, it?.criterioJulgamentoNome]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
-                            {Number(it?.quantidade) || 0}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600">
-                            {it?.unidadeMedida || "UN"}
-                          </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">
-                            {formatCurrency(Number(it?.valorUnitarioEstimado) || 0)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-bold text-[#041128] tabular-nums">
-                            {formatCurrency(Number(it?.valorTotal) || 0)}
-                          </td>
-                        </tr>
-                      ))}
+                      {safeItems.map((it, idx) => {
+                        const descNorm = normalizeRadarText(it?.descricao || "");
+                        const matchedStock = inventory.find((inv) => {
+                          const invNorm = normalizeRadarText(inv.nome);
+                          const toks = invNorm.split(" ").filter((t) => t.length >= 4);
+                          return (
+                            (invNorm.length >= 5 && descNorm.includes(invNorm)) ||
+                            (toks.length >= 2 && toks.filter((t) => descNorm.includes(t)).length >= 2)
+                          );
+                        });
+                        const matchedSup = !matchedStock
+                          ? suppliers.find((sup) =>
+                              (sup.produtos || []).some((p) => {
+                                const pNorm = normalizeRadarText(p.nome);
+                                const toks = pNorm.split(" ").filter((t) => t.length >= 4);
+                                return (
+                                  (pNorm.length >= 5 && descNorm.includes(pNorm)) ||
+                                  (toks.length >= 2 && toks.filter((t) => descNorm.includes(t)).length >= 2)
+                                );
+                              })
+                            )
+                          : undefined;
+
+                        return (
+                          <tr
+                            key={`${it?.numeroItem ?? idx}-${idx}`}
+                            className={`hover:bg-slate-50/70 ${matchedStock ? "bg-emerald-50/35" : ""}`}
+                          >
+                            <td className="px-3 py-2.5 font-bold text-[#041128] tabular-nums">
+                              {String(it?.numeroItem ?? idx + 1).padStart(2, "0")}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-800 max-w-md">
+                              <p className="font-medium leading-snug">
+                                {it?.descricao || `Item ${idx + 1}`}
+                              </p>
+                              {(it?.materialOuServicoNome || it?.criterioJulgamentoNome) && (
+                                <span className="text-[11px] text-slate-400">
+                                  {[it?.materialOuServicoNome, it?.criterioJulgamentoNome]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </span>
+                              )}
+                              {matchedStock && (
+                                <p className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                                  Estoque local: {matchedStock.nome} ({matchedStock.quantidadeAtual}{" "}
+                                  {matchedStock.unidade})
+                                </p>
+                              )}
+                              {!matchedStock && matchedSup && (
+                                <p className="text-[11px] font-semibold text-[#005FCC] mt-0.5">
+                                  Catálogo fornecedor: {matchedSup.nomeFantasia || matchedSup.razaoSocial}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
+                              {Number(it?.quantidade) || 0}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600">
+                              {it?.unidadeMedida || "UN"}
+                            </td>
+                            <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">
+                              {formatCurrency(Number(it?.valorUnitarioEstimado) || 0)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-bold text-[#041128] tabular-nums">
+                              {formatCurrency(Number(it?.valorTotal) || 0)}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

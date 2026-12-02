@@ -227,6 +227,11 @@ export function SuppliersView({
 
   // Edit Supplier Modal
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [pendingDeleteTarget, setPendingDeleteTarget] = useState<
+    | { kind: "supplier"; supplier: Supplier }
+    | { kind: "product"; supplierId: string; product: SupplierProduct }
+    | null
+  >(null);
 
   // Bidirectional Material Modal (Cadastrar / Editar Material & Vincular Fornecedores)
   const [materialModal, setMaterialModal] = useState<{
@@ -1179,7 +1184,7 @@ export function SuppliersView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteSupplier(sup.id)}
+                          onClick={() => setPendingDeleteTarget({ kind: "supplier", supplier: sup })}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" /> Excluir
@@ -1241,9 +1246,15 @@ export function SuppliersView({
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => onDeleteProduct(sup.id, p.id)}
+                                    onClick={() =>
+                                      setPendingDeleteTarget({
+                                        kind: "product",
+                                        supplierId: sup.id,
+                                        product: p,
+                                      })
+                                    }
                                     title="Remover item"
-                                    className="text-slate-400 hover:text-rose-600 font-bold"
+                                    className="text-slate-400 hover:text-rose-600 font-bold cursor-pointer"
                                   >
                                     ×
                                   </button>
@@ -2162,6 +2173,62 @@ export function SuppliersView({
           </div>
         );
       })()}
+
+      {pendingDeleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
+              {pendingDeleteTarget.kind === "supplier"
+                ? "Confirmar exclusão de fornecedor"
+                : "Confirmar remoção de item do catálogo"}
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {pendingDeleteTarget.kind === "supplier" ? (
+                <>
+                  Deseja remover o fornecedor{" "}
+                  <strong className="text-slate-900">
+                    {pendingDeleteTarget.supplier.nomeFantasia ||
+                      pendingDeleteTarget.supplier.razaoSocial}
+                  </strong>{" "}
+                  e seu histórico? Esta ação será registrada na auditoria.
+                </>
+              ) : (
+                <>
+                  Deseja remover o item{" "}
+                  <strong className="text-slate-900">{pendingDeleteTarget.product.nome}</strong> do
+                  catálogo deste fornecedor?
+                </>
+              )}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (pendingDeleteTarget.kind === "supplier") {
+                    onDeleteSupplier(pendingDeleteTarget.supplier.id);
+                  } else {
+                    onDeleteProduct(
+                      pendingDeleteTarget.supplierId,
+                      pendingDeleteTarget.product.id
+                    );
+                  }
+                  setPendingDeleteTarget(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirmar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

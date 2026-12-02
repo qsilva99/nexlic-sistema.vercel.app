@@ -5,6 +5,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, Type } from "@google/genai";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import forge from "node-forge";
 
 dotenv.config();
@@ -14,290 +15,32 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, ".data");
-const USERS_FILE = path.resolve(DATA_DIR, "users.json");
-const PINS_FILE = path.resolve(DATA_DIR, "pins.json");
 const CERT_META_FILE = path.resolve(DATA_DIR, "certificate.json");
-const FIREBASE_CONFIG_FILE = path.resolve(__dirname, "firebase-applet-config.json");
-const SESSION_SIGNING_KEY =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
-const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
-const revokedTokens = new Set<string>();
 
-function readFirebaseProjectId(): string {
-  try {
-    if (fs.existsSync(FIREBASE_CONFIG_FILE)) {
-      const cfg = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, "utf8")) as {
-        projectId?: string;
-      };
-      if (cfg?.projectId) return String(cfg.projectId);
-    }
-  } catch {
-    // fallback to env
-  }
-  return process.env.FIREBASE_PROJECT_ID || "";
-}
-
-let cachedGoogleCerts: Record<string, string> = {};
-let cachedGoogleCertsExpiresAt = 0;
-
-async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
-  if (Date.now() < cachedGoogleCertsExpiresAt && Object.keys(cachedGoogleCerts).length > 0) {
-    return cachedGoogleCerts;
-  }
-  const resp = await fetch(
-    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
-  );
-  if (!resp.ok) {
-    throw new Error("Não foi possível obter certificados públicos do Firebase Auth.");
-  }
-  const cacheControl = resp.headers.get("cache-control") || "";
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  cachedGoogleCerts = (await resp.json()) as Record<string, string>;
-  cachedGoogleCertsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
-  return cachedGoogleCerts;
-}
-
-interface VerifiedFirebaseToken {
-  uid: string;
-  email: string;
-  emailVerified: boolean;
-  name?: string;
-}
-
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
-  const projectId = readFirebaseProjectId();
-  if (!projectId) {
-    throw new Error("Firebase projectId não configurado no servidor.");
-  }
-  const parts = idToken.split(".");
-  if (parts.length !== 3) {
-    throw new Error("Token Firebase malformado.");
-  }
-  const [encodedHeader, encodedPayload, encodedSig] = parts;
-  const header = JSON.parse(Buffer.from(encodedHeader, "base64url").toString("utf8")) as {
-    alg?: string;
-    kid?: string;
-  };
-  const payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8")) as {
-    aud?: string;
-    iss?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
-  };
-
-  if (header.alg !== "RS256" || !header.kid) {
-    throw new Error("Cabeçalho JWT Firebase inválido.");
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (!payload.exp || payload.exp <= nowSec) {
-    throw new Error("Sessão Google/Firebase expirada. Faça login novamente.");
-  }
-  if (payload.iat && payload.iat > nowSec + 300) {
-    throw new Error("Token Firebase com iat inválido.");
-  }
-  if (payload.aud !== projectId) {
-    throw new Error("Token Firebase não pertence a este projeto.");
-  }
-  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
-    throw new Error("Emissor do token Firebase inválido.");
-  }
-  if (!payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128) {
-    throw new Error("UID do usuário Firebase ausente.");
-  }
-  if (!payload.email || payload.email_verified !== true) {
-    throw new Error("É necessário usar uma conta Google com e-mail verificado.");
-  }
-
-  const certs = await getGoogleSecureTokenCerts();
-  const certPem = certs[header.kid];
-  if (!certPem) {
-    throw new Error("Chave de assinatura do token Firebase não reconhecida.");
-  }
-
-  const verifier = crypto.createVerify("RSA-SHA256");
-  verifier.update(`${encodedHeader}.${encodedPayload}`);
-  verifier.end();
-  const sigBuf = Buffer.from(encodedSig, "base64url");
-  if (!verifier.verify(certPem, sigBuf)) {
-    throw new Error("Assinatura do token Firebase inválida.");
-  }
-
-  return {
-    uid: payload.sub,
-    email: payload.email,
-    emailVerified: true,
-    name: payload.name,
-  };
-}
+const MISSING_SUPABASE_SECRETS_MSG =
+  "Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets";
 
 type UserRole = "admin" | "tecnico" | "financeiro";
-
-interface StoredUser {
-  id: string;
-  nome: string;
-  email: string;
-  whatsapp: string;
-  cargo: string;
-  role: UserRole;
-  createdAt: string;
-}
-
-interface PublicUser {
-  id: string;
-  nome: string;
-  email: string;
-  whatsapp: string;
-  cargo: string;
-  role: UserRole;
-  isDefaultApprover: boolean;
-}
-
-interface StoredPinRecord {
-  role: UserRole;
-  pinHash: string;
-  updatedAt: string;
-}
 
 interface TokenPayload {
   sub: string;
   email: string;
   nome: string;
+  cargo: string;
+  whatsapp: string;
   role: UserRole;
-  jti: string;
   exp: number;
 }
 
 interface AuthenticatedRequest extends Request {
   authUser?: TokenPayload;
+  supabaseClient?: SupabaseClient;
 }
-
-const DEFAULT_TEAM_DIRECTORY: StoredUser[] = [
-  {
-    id: "u-admin",
-    nome: "Administrador Geral",
-    email: "admin@nexlic.com.br",
-    whatsapp: "5575999998888",
-    cargo: "Diretor / Administrador",
-    role: "admin",
-    createdAt: "2026-01-01T00:00:00.000Z",
-  },
-];
-
-const INITIAL_PROFILE_PINS: Record<UserRole, string> = {
-  admin: "102030",
-  financeiro: "102031",
-  tecnico: "102032",
-};
-
-const ENV_PIN_VARS: Record<UserRole, string> = {
-  admin: "ADMIN_ACCESS_PIN",
-  financeiro: "FINANCEIRO_ACCESS_PIN",
-  tecnico: "TECNICO_ACCESS_PIN",
-};
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-}
-
-function readStoredUsers(): StoredUser[] {
-  ensureDataDir();
-  if (!USERS_FILE.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Caminho inválido para armazenamento de usuários.");
-  }
-  if (!fs.existsSync(USERS_FILE)) {
-    writeStoredUsers(DEFAULT_TEAM_DIRECTORY);
-    return DEFAULT_TEAM_DIRECTORY;
-  }
-  try {
-    const raw = fs.readFileSync(USERS_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      const cleaned = (parsed as StoredUser[]).filter(
-        (u) => u.role === "admin" && u.id !== "u-financeiro" && u.id !== "u-tecnico"
-      );
-      if (cleaned.length !== parsed.length) {
-        const next = cleaned.length > 0 ? cleaned : DEFAULT_TEAM_DIRECTORY;
-        writeStoredUsers(next);
-        return next;
-      }
-      return cleaned;
-    }
-    writeStoredUsers(DEFAULT_TEAM_DIRECTORY);
-    return DEFAULT_TEAM_DIRECTORY;
-  } catch {
-    return DEFAULT_TEAM_DIRECTORY;
-  }
-}
-
-function writeStoredUsers(users: StoredUser[]): void {
-  ensureDataDir();
-  if (!USERS_FILE.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Caminho inválido para armazenamento de usuários.");
-  }
-  const tmpFile = path.resolve(DATA_DIR, `users.${process.pid}.tmp`);
-  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Caminho temporário inválido.");
-  }
-  fs.writeFileSync(tmpFile, JSON.stringify(users, null, 2), "utf8");
-  fs.renameSync(tmpFile, USERS_FILE);
-}
-
-function readStoredPins(): StoredPinRecord[] {
-  ensureDataDir();
-  if (!PINS_FILE.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Caminho inválido para armazenamento de PINs.");
-  }
-  let records: StoredPinRecord[] = [];
-  if (fs.existsSync(PINS_FILE)) {
-    try {
-      const raw = fs.readFileSync(PINS_FILE, "utf8");
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        records = parsed as StoredPinRecord[];
-      }
-    } catch {
-      records = [];
-    }
-  }
-
-  let changed = false;
-  const roles: UserRole[] = ["admin", "financeiro", "tecnico"];
-  for (const role of roles) {
-    if (!records.some((r) => r.role === role && typeof r.pinHash === "string" && r.pinHash.includes(":"))) {
-      records = records.filter((r) => r.role !== role);
-      records.push({
-        role,
-        pinHash: hashPassword(INITIAL_PROFILE_PINS[role]),
-        updatedAt: new Date().toISOString(),
-      });
-      changed = true;
-    }
-  }
-
-  if (changed || !fs.existsSync(PINS_FILE)) {
-    writeStoredPins(records);
-  }
-  return records;
-}
-
-function writeStoredPins(records: StoredPinRecord[]): void {
-  ensureDataDir();
-  if (!PINS_FILE.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Caminho inválido para armazenamento de PINs.");
-  }
-  const tmpFile = path.resolve(DATA_DIR, `pins.${process.pid}.tmp`);
-  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
-    throw new Error("Caminho temporário inválido.");
-  }
-  fs.writeFileSync(tmpFile, JSON.stringify(records, null, 2), "utf8");
-  fs.renameSync(tmpFile, PINS_FILE);
 }
 
 interface StoredCertificateMeta {
@@ -354,122 +97,222 @@ function writeStoredCertMeta(meta: StoredCertificateMeta | null): void {
   fs.renameSync(tmpFile, CERT_META_FILE);
 }
 
-function toPublicUser(user: StoredUser): PublicUser {
-  return {
-    id: user.id,
-    nome: user.nome,
-    email: user.email,
-    whatsapp: user.whatsapp,
-    cargo: user.cargo,
-    role: user.role,
-    isDefaultApprover: user.role === "admin",
-  };
+const supabaseTokenCache = new Map<string, { user: TokenPayload; cachedAt: number }>();
+const SUPABASE_TOKEN_CACHE_TTL_MS = 15 * 1000;
+
+function getSupabaseServerConfig(): { url: string; anonKey: string } {
+  const url = String(process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const anonKey = String(
+    process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || ""
+  ).trim();
+  return { url, anonKey };
 }
 
-function hashPassword(secret: string): string {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(secret, salt, 64).toString("hex");
-  return `${salt}:${derived}`;
+function createRequestSupabaseClient(url: string, anonKey: string, accessToken: string): SupabaseClient {
+  return createClient(url, anonKey, {
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
 }
 
-function verifyPassword(secret: string, storedHash: string): boolean {
-  const parts = storedHash.split(":");
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(secret, salt, 64);
-  const expected = Buffer.from(expectedHex, "hex");
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
-}
-
-function verifyConstantTimeString(a: string, b: string): boolean {
-  const ha = crypto.createHash("sha256").update(a).digest();
-  const hb = crypto.createHash("sha256").update(b).digest();
-  return crypto.timingSafeEqual(ha, hb);
-}
-
-function verifyRolePin(role: UserRole, pin: string, records: StoredPinRecord[]): boolean {
-  const envPin = (process.env[ENV_PIN_VARS[role]] || "").trim();
-  if (envPin) {
-    return verifyConstantTimeString(pin, envPin);
+function readJwtExpMs(token: string): number {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return 0;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      exp?: number;
+    };
+    return typeof payload.exp === "number" ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
   }
-  const record = records.find((r) => r.role === role);
-  if (!record) return false;
-  return verifyPassword(pin, record.pinHash);
 }
 
-function getProfileUser(role: UserRole): PublicUser {
-  const users = readStoredUsers();
-  const matched = users.find((u) => u.role === role);
-  if (matched) return toPublicUser(matched);
-  const fallback = DEFAULT_TEAM_DIRECTORY.find((u) => u.role === role)!;
-  return toPublicUser(fallback);
-}
+async function verifySupabaseAccessToken(
+  token: string,
+  skipCache = false
+): Promise<{
+  user?: TokenPayload;
+  supabaseClient?: SupabaseClient;
+  statusCode?: number;
+  error?: string;
+}> {
+  const { url, anonKey } = getSupabaseServerConfig();
+  if (!url || !anonKey) {
+    return {
+      statusCode: 503,
+      error: MISSING_SUPABASE_SECRETS_MSG,
+    };
+  }
 
-function signAuthToken(user: PublicUser): string {
-  const payload: TokenPayload = {
-    sub: user.id,
-    email: user.email,
-    nome: user.nome,
-    role: user.role,
-    jti: crypto.randomUUID(),
-    exp: Date.now() + TOKEN_TTL_MS,
-  };
-  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto
-    .createHmac("sha256", SESSION_SIGNING_KEY)
-    .update(encodedPayload)
-    .digest("base64url");
-  return `${encodedPayload}.${sig}`;
-}
-
-function verifyAuthToken(token: string): TokenPayload | null {
   const parts = token.split(".");
-  if (parts.length !== 2) return null;
-  const [encodedPayload, providedSig] = parts;
-  if (!encodedPayload || !providedSig) return null;
+  if (parts.length !== 3) {
+    return {
+      statusCode: 401,
+      error: "Token inválido. Autentique-se com sua conta Supabase Auth.",
+    };
+  }
 
-  const expectedSig = crypto
-    .createHmac("sha256", SESSION_SIGNING_KEY)
-    .update(encodedPayload)
-    .digest("base64url");
+  const now = Date.now();
+  const tokenExpMs = readJwtExpMs(token);
+  if (tokenExpMs > 0 && tokenExpMs <= now) {
+    supabaseTokenCache.delete(token);
+    return {
+      statusCode: 401,
+      error: "Sessão Supabase expirada. Faça login novamente.",
+    };
+  }
 
-  const providedBuf = Buffer.from(providedSig, "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (providedBuf.length !== expectedBuf.length) return null;
-  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+  const supabase = createRequestSupabaseClient(url, anonKey, token);
+
+  if (!skipCache) {
+    const cached = supabaseTokenCache.get(token);
+    if (
+      cached &&
+      now - cached.cachedAt < SUPABASE_TOKEN_CACHE_TTL_MS &&
+      cached.user.exp > now
+    ) {
+      return { user: cached.user, supabaseClient: supabase };
+    }
+  }
 
   try {
-    const payload = JSON.parse(
-      Buffer.from(encodedPayload, "base64url").toString("utf8")
-    ) as TokenPayload;
-    if (!payload.sub || !payload.role || !payload.exp || payload.exp <= Date.now()) {
-      return null;
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    const authUser = userData?.user;
+    if (userErr || !authUser?.id) {
+      supabaseTokenCache.delete(token);
+      return {
+        statusCode: 401,
+        error: "Sessão Supabase inválida ou expirada. Faça login novamente.",
+      };
     }
-    if (revokedTokens.has(payload.jti)) {
-      return null;
+
+    const uid = String(authUser.id).trim();
+    const email = String(authUser.email || "").trim().toLowerCase();
+
+    // Confirma obrigatoriamente em perfis_usuarios que o usuário existe e está ativo
+    const { data: prof, error: profErr } = await supabase
+      .from("perfis_usuarios")
+      .select("*")
+      .eq("id", uid)
+      .maybeSingle();
+
+    if (profErr) {
+      return {
+        statusCode: 403,
+        error: `Falha ao validar perfil em perfis_usuarios: ${profErr.message}`,
+      };
     }
-    return payload;
-  } catch {
-    return null;
+
+    if (!prof) {
+      return {
+        statusCode: 403,
+        error: "Acesso negado: usuário não cadastrado em perfis_usuarios.",
+      };
+    }
+
+    const profRecord = prof as Record<string, unknown>;
+    if (profRecord.ativo !== true) {
+      supabaseTokenCache.delete(token);
+      return {
+        statusCode: 403,
+        error: "Acesso bloqueado: este cargo encontra-se VAGO ou inativo em perfis_usuarios.",
+      };
+    }
+
+    const rawRole = String(profRecord.role ?? profRecord.perfil ?? "")
+      .trim()
+      .toLowerCase();
+    if (rawRole !== "admin" && rawRole !== "financeiro" && rawRole !== "tecnico") {
+      return {
+        statusCode: 403,
+        error: "Perfil de acesso inválido em perfis_usuarios.",
+      };
+    }
+
+    const resolvedRole: UserRole = rawRole;
+    const resolvedNome =
+      String(profRecord.nome || "").trim() || email.split("@")[0] || "Usuário NEXLIC";
+
+    const cacheUntil = Math.min(
+      now + SUPABASE_TOKEN_CACHE_TTL_MS,
+      tokenExpMs > now ? tokenExpMs : now + SUPABASE_TOKEN_CACHE_TTL_MS
+    );
+
+    const payload: TokenPayload = {
+      sub: uid,
+      email: String(profRecord.email || email || "").trim().toLowerCase(),
+      nome: resolvedNome,
+      cargo: String(profRecord.cargo || "").trim(),
+      whatsapp: String(profRecord.whatsapp || "").trim(),
+      role: resolvedRole,
+      exp: cacheUntil,
+    };
+    supabaseTokenCache.set(token, { user: payload, cachedAt: now });
+    return { user: payload, supabaseClient: supabase };
+  } catch (error) {
+    return {
+      statusCode: 503,
+      error:
+        error instanceof Error
+          ? `Falha ao validar token Supabase: ${error.message}`
+          : "Falha ao conectar com Supabase Auth.",
+    };
   }
 }
 
-function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const { url, anonKey } = getSupabaseServerConfig();
+  if (!url || !anonKey) {
+    res.status(503).json({ error: MISSING_SUPABASE_SECRETS_MSG });
+    return;
+  }
+
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    res.status(401).json({ error: "Autenticação necessária. Informe seu PIN de acesso." });
+    res.status(401).json({
+      error: "Autenticação necessária. Envie Authorization: Bearer <access_token do Supabase>.",
+    });
     return;
   }
+
   const token = authHeader.slice("Bearer ".length).trim();
-  const payload = verifyAuthToken(token);
-  if (!payload) {
-    res.status(401).json({ error: "Sessão inválida ou expirada. Informe o PIN novamente." });
+  if (!token) {
+    res.status(401).json({ error: "Token de autenticação ausente." });
     return;
   }
-  req.authUser = payload;
-  next();
+
+  const reqPath = `${req.baseUrl || ""}${req.path || ""}`;
+  const isSensitiveRbacRoute =
+    reqPath.startsWith("/api/certificate") ||
+    reqPath.startsWith("/api/auth") ||
+    reqPath.startsWith("/api/nfe");
+
+  const verified = await verifySupabaseAccessToken(token, isSensitiveRbacRoute);
+  if (verified.user) {
+    req.authUser = verified.user;
+    req.supabaseClient = verified.supabaseClient;
+    next();
+    return;
+  }
+
+  res.status(verified.statusCode || 401).json({
+    error: verified.error || "Sessão inválida ou expirada. Faça login novamente.",
+  });
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -480,12 +323,21 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
   next();
 }
 
-function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
-function isValidPin(pin: string): boolean {
-  return /^\d{4,12}$/.test(pin);
+function requireFinanceiroOrAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (
+    !req.authUser ||
+    (req.authUser.role !== "admin" && req.authUser.role !== "financeiro")
+  ) {
+    res.status(403).json({
+      error: "Acesso restrito aos perfis Administrador ou Financeiro.",
+    });
+    return;
+  }
+  next();
 }
 
 function getAiClient(): GoogleGenAI | null {
@@ -610,235 +462,123 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
 
-  // Initialize default scrypt-hashed PINs and team directory on boot
-  readStoredPins();
-  readStoredUsers();
+  const startupSb = getSupabaseServerConfig();
+  if (!startupSb.url || !startupSb.anonKey) {
+    console.warn(`[NEXLIC] ${MISSING_SUPABASE_SECRETS_MSG}`);
+  }
 
-  // Healthcheck
+  // Healthcheck (público)
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY) });
-  });
-
-  // =========================================================================
-  // PIN AUTHENTICATION & PROFILE MANAGEMENT ROUTES
-  // =========================================================================
-
-  app.get("/api/auth/status", (_req, res) => {
-    readStoredPins();
+    const sb = getSupabaseServerConfig();
+    const configured = Boolean(sb.url && sb.anonKey);
     res.json({
-      mode: "open-admin",
-      initialized: true,
+      ok: true,
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      supabaseAuthConfigured: configured,
+      message: configured ? undefined : MISSING_SUPABASE_SECRETS_MSG,
     });
   });
 
-  // Temporary passwordless startup: issues an Admin session token automatically
-  app.post("/api/auth/auto-admin", (_req, res) => {
-    const publicUser = getProfileUser("admin");
-    const token = signAuthToken(publicUser);
-    res.json({ token, user: publicUser });
+  // Status de autenticação (público)
+  app.get("/api/auth/status", (_req, res) => {
+    const sb = getSupabaseServerConfig();
+    const configured = Boolean(sb.url && sb.anonKey);
+    res.json({
+      mode: "supabase-jwt",
+      initialized: configured,
+      supabaseAuthConfigured: configured,
+      message: configured ? undefined : MISSING_SUPABASE_SECRETS_MSG,
+    });
   });
 
-  // Authenticate with profile PIN (auto-detects role or validates selected role)
-  app.post("/api/auth/login-pin", (req, res) => {
-    const pin = String(req.body?.pin || "").trim();
-    const requestedRoleRaw = req.body?.role ? String(req.body.role) : "";
-    const requestedRole: UserRole | null =
-      requestedRoleRaw === "admin" ||
-      requestedRoleRaw === "financeiro" ||
-      requestedRoleRaw === "tecnico"
-        ? requestedRoleRaw
-        : null;
-
-    if (!isValidPin(pin)) {
-      res.status(400).json({ error: "Informe um PIN numérico válido (4 a 12 dígitos)." });
+  // Barreira global: todas as demais rotas /api/* exigem Authorization: Bearer <access_token do Supabase>
+  app.use("/api", (req, res, next) => {
+    if (req.path === "/health" || req.path === "/auth/status") {
+      next();
       return;
     }
-
-    const records = readStoredPins();
-    const candidateRoles: UserRole[] = requestedRole
-      ? [requestedRole]
-      : ["admin", "financeiro", "tecnico"];
-
-    const matchedRole = candidateRoles.find((role) => verifyRolePin(role, pin, records));
-    if (!matchedRole) {
-      res.status(401).json({ error: "PIN inválido. Verifique o código do seu perfil." });
-      return;
-    }
-
-    const publicUser = getProfileUser(matchedRole);
-    const token = signAuthToken(publicUser);
-    res.json({ token, user: publicUser });
-  });
-
-  // Exchange a verified Firebase Auth Google ID token + Firestore-validated role for a server API session token
-  app.post("/api/auth/firebase-session", async (req, res) => {
-    const idToken = String(req.body?.idToken || "").trim();
-    const roleRaw = String(req.body?.role || "");
-    const role: UserRole | null =
-      roleRaw === "admin" || roleRaw === "financeiro" || roleRaw === "tecnico"
-        ? roleRaw
-        : null;
-
-    if (!idToken || !role) {
-      res.status(400).json({ error: "Token Firebase e perfil de acesso são obrigatórios." });
-      return;
-    }
-
-    try {
-      const verified = await verifyFirebaseIdToken(idToken);
-      const baseUser = getProfileUser(role);
-      const sessionUser: PublicUser = {
-        ...baseUser,
-        id: verified.uid,
-        email: verified.email,
-        nome: verified.name || baseUser.nome,
-      };
-      const token = signAuthToken(sessionUser);
-      res.json({ token, user: sessionUser });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : "Falha ao validar sessão Firebase.";
-      res.status(401).json({ error: msg });
-    }
-  });
-
-  // Update PIN inside logged-in profile (Admin can also update Financeiro / Técnico PINs)
-  app.put("/api/auth/pin", requireAuth, (req: AuthenticatedRequest, res) => {
-    const caller = req.authUser!;
-    const targetRoleRaw = req.body?.targetRole ? String(req.body.targetRole) : caller.role;
-    const targetRole: UserRole | null =
-      targetRoleRaw === "admin" || targetRoleRaw === "financeiro" || targetRoleRaw === "tecnico"
-        ? targetRoleRaw
-        : null;
-
-    if (!targetRole) {
-      res.status(400).json({ error: "Perfil inválido." });
-      return;
-    }
-
-    if (caller.role !== "admin" && targetRole !== caller.role) {
-      res.status(403).json({ error: "Você só pode alterar o PIN do seu próprio perfil." });
-      return;
-    }
-
-    const currentPin = String(req.body?.currentPin || "").trim();
-    const newPin = String(req.body?.newPin || "").trim();
-
-    if (!isValidPin(newPin)) {
-      res.status(400).json({ error: "O novo PIN deve conter entre 4 e 12 dígitos numéricos." });
-      return;
-    }
-
-    if (process.env[ENV_PIN_VARS[targetRole]]?.trim()) {
-      res.status(409).json({
-        error: "Este perfil usa um PIN fixo definido nas variáveis de ambiente do servidor.",
-      });
-      return;
-    }
-
-    const records = readStoredPins();
-
-    // Always verify currentPin when editing own PIN (Admin editing another role can override directly)
-    if (targetRole === caller.role || caller.role !== "admin") {
-      if (!currentPin || !verifyRolePin(targetRole, currentPin, records)) {
-        res.status(401).json({ error: "PIN atual incorreto." });
-        return;
-      }
-    }
-
-    // Ensure new PIN does not collide with another profile's PIN
-    const otherRoles = (["admin", "financeiro", "tecnico"] as UserRole[]).filter(
-      (r) => r !== targetRole
-    );
-    if (otherRoles.some((r) => verifyRolePin(r, newPin, records))) {
-      res.status(409).json({
-        error: "Este PIN já está em uso por outro perfil. Escolha um PIN exclusivo.",
-      });
-      return;
-    }
-
-    const updatedAt = new Date().toISOString();
-    const updatedRecords = records.map((r) =>
-      r.role === targetRole
-        ? { ...r, pinHash: hashPassword(newPin), updatedAt }
-        : r
-    );
-    writeStoredPins(updatedRecords);
-
-    res.json({ ok: true, role: targetRole, updatedAt });
+    void requireAuth(req as AuthenticatedRequest, res, next);
   });
 
   app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
     const auth = req.authUser!;
-    res.json({ user: getProfileUser(auth.role) });
+    res.json({
+      user: {
+        id: auth.sub,
+        nome: auth.nome,
+        email: auth.email,
+        whatsapp: auth.whatsapp,
+        cargo: auth.cargo,
+        role: auth.role,
+        isDefaultApprover: auth.role === "admin" || auth.role === "financeiro",
+      },
+    });
   });
 
-  app.post("/api/auth/logout", requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser?.jti) {
-      revokedTokens.add(req.authUser.jti);
+  // List team directory strictly from perfis_usuarios (Admin only)
+  app.get(
+    "/api/auth/users",
+    requireAuth,
+    requireAdmin,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        if (!req.supabaseClient) {
+          res.status(503).json({ error: MISSING_SUPABASE_SECRETS_MSG });
+          return;
+        }
+        const { data, error } = await req.supabaseClient
+          .from("perfis_usuarios")
+          .select("*")
+          .order("nome", { ascending: true });
+
+        if (error || !Array.isArray(data)) {
+          res.status(503).json({
+            error: error?.message || "Falha ao consultar tabela perfis_usuarios no Supabase.",
+          });
+          return;
+        }
+
+        const users = data.map((row) => {
+          const r = row as Record<string, unknown>;
+          const roleRaw = String(r.role ?? r.perfil ?? "tecnico").toLowerCase();
+          const resolvedRole: UserRole =
+            roleRaw === "admin" || roleRaw === "financeiro" || roleRaw === "tecnico"
+              ? roleRaw
+              : "tecnico";
+          return {
+            id: String(r.id || ""),
+            nome: String(r.nome || ""),
+            email: String(r.email || ""),
+            whatsapp: String(r.whatsapp || ""),
+            cargo: String(r.cargo || ""),
+            role: resolvedRole,
+            ativo: r.ativo === true,
+            ultimoAcesso: r.ultimo_acesso ? String(r.ultimo_acesso) : undefined,
+            createdAt: r.created_at ? String(r.created_at) : undefined,
+            isDefaultApprover: resolvedRole === "admin" || resolvedRole === "financeiro",
+          };
+        });
+        res.json({ users });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Erro ao listar usuários.";
+        res.status(500).json({ error: msg });
+      }
     }
-    res.json({ ok: true });
+  );
+
+  // Legacy local user provisioning disabled — managed strictly via Supabase Auth + perfis_usuarios
+  app.post("/api/auth/users", requireAuth, requireAdmin, (_req: AuthenticatedRequest, res) => {
+    res.status(410).json({
+      error:
+        "Cadastro local desativado por segurança. Crie o usuário no Supabase Authentication e vincule o perfil em perfis_usuarios.",
+    });
   });
 
-  // List team directory (Admin or Financeiro)
-  app.get("/api/auth/users", requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser?.role === "tecnico") {
-      res.status(403).json({ error: "Acesso restrito ao Gestor Financeiro e Administrador." });
-      return;
-    }
-    const users = readStoredUsers().map(toPublicUser);
-    res.json({ users });
-  });
-
-  // Admin creates a team member entry in directory
-  app.post("/api/auth/users", requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
-    const nome = String(req.body?.nome || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const whatsapp = String(req.body?.whatsapp || "").trim();
-    const cargo = String(req.body?.cargo || "").trim();
-    const role: UserRole = "admin";
-
-    if (!nome || !isValidEmail(email)) {
-      res.status(400).json({
-        error: "Informe nome completo e e-mail válido.",
-      });
-      return;
-    }
-
-    const users = readStoredUsers();
-    if (users.some((u) => u.email.toLowerCase() === email)) {
-      res.status(409).json({ error: "Já existe um membro cadastrado com este e-mail." });
-      return;
-    }
-
-    const newUser: StoredUser = {
-      id: `u-${crypto.randomUUID().slice(0, 8)}`,
-      nome,
-      email,
-      whatsapp,
-      cargo: cargo || "Administrador",
-      role,
-      createdAt: new Date().toISOString(),
-    };
-
-    writeStoredUsers([...users, newUser]);
-    res.status(201).json({ user: toPublicUser(newUser) });
-  });
-
-  // Admin removes a team member
-  app.delete("/api/auth/users/:id", requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
-    const targetId = String(req.params.id || "");
-    if (req.authUser?.sub === targetId) {
-      res.status(400).json({ error: "Não é possível remover o perfil principal ativo." });
-      return;
-    }
-    const users = readStoredUsers();
-    const filtered = users.filter((u) => u.id !== targetId);
-    if (filtered.length === users.length) {
-      res.status(404).json({ error: "Usuário não encontrado." });
-      return;
-    }
-    writeStoredUsers(filtered);
-    res.json({ ok: true });
+  app.delete("/api/auth/users/:id", requireAuth, requireAdmin, (_req: AuthenticatedRequest, res) => {
+    res.status(410).json({
+      error:
+        "Exclusão local desativada por segurança. Utilize o controle Ativo / Vago (Inativo) na tabela perfis_usuarios.",
+    });
   });
 
   // =========================================================================
@@ -1074,13 +814,28 @@ ${String(adText)}`,
     const portalFilter = String(req.query.portal || "TODOS");
     const nicheFilter = String(req.query.niche || "TODOS");
     const keyword = String(req.query.keyword || "").trim().toLowerCase();
+    const orgaoFilter = String(req.query.orgao || "").trim().toLowerCase();
     const page = Math.max(1, Math.floor(Number(req.query.pagina) || 1));
     const requestedSize = Math.floor(Number(req.query.tamanhoPagina) || 50);
     const pageSize = requestedSize === 25 ? 25 : Math.min(50, Math.max(10, requestedSize));
 
+    const parseYyyyMmDd = (raw: unknown): Date | null => {
+      const clean = String(raw || "").replace(/[^0-9]/g, "");
+      if (clean.length !== 8) return null;
+      const y = Number(clean.slice(0, 4));
+      const m = Number(clean.slice(4, 6)) - 1;
+      const d = Number(clean.slice(6, 8));
+      const dt = new Date(y, m, d);
+      return Number.isNaN(dt.getTime()) ? null : dt;
+    };
+
     try {
       const today = new Date();
       const sevenDaysAgo = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
+      const startDt = parseYyyyMmDd(req.query.dataInicial) || sevenDaysAgo;
+      const endDt = parseYyyyMmDd(req.query.dataFinal) || today;
+      const minDate = startDt <= endDt ? startDt : endDt;
+      const maxDate = startDt <= endDt ? endDt : startDt;
       const fmtDate = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
       const ufParam = ufFilter && ufFilter !== "TODOS" ? `&uf=${encodeURIComponent(ufFilter)}` : "";
       const ibgeParam = ibgeFilter ? `&codigoMunicipioIbge=${encodeURIComponent(ibgeFilter)}` : "";
@@ -1088,8 +843,8 @@ ${String(adText)}`,
 
       const fetchModalidade = async (code: string, sizeToUse: number) => {
         const apiUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
-          sevenDaysAgo
-        )}&dataFinal=${fmtDate(today)}&codigoModalidadeContratacao=${encodeURIComponent(
+          minDate
+        )}&dataFinal=${fmtDate(maxDate)}&codigoModalidadeContratacao=${encodeURIComponent(
           code
         )}${ufParam}${ibgeParam}&pagina=${page}&tamanhoPagina=${sizeToUse}`;
 
@@ -1233,11 +988,18 @@ ${String(adText)}`,
             !keyword ||
             item.objeto.toLowerCase().includes(keyword) ||
             item.orgao.toLowerCase().includes(keyword);
-          return matchPortal && matchNiche && matchKw;
+          const matchOrgao =
+            !orgaoFilter ||
+            item.orgao.toLowerCase().includes(orgaoFilter) ||
+            item.cnpjOrgao.toLowerCase().includes(orgaoFilter) ||
+            (item.unidadeNome || "").toLowerCase().includes(orgaoFilter);
+          return matchPortal && matchNiche && matchKw && matchOrgao;
         });
 
       res.json({
         source: "live",
+        apiSource: "API Oficial PNCP (pncp.gov.br)",
+        consultedAt: new Date().toISOString(),
         opportunities: mapped,
         page,
         pageSize: effectivePageSize,
@@ -1449,126 +1211,905 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
   });
 
   // Digital Certificate A1 (.pfx / .p12) inspection & metadata status (Financeiro / Admin)
-  app.get("/api/certificate/status", requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser?.role === "tecnico") {
-      res.status(403).json({ error: "Acesso restrito ao Financeiro e Administrador." });
+  app.get(
+    "/api/certificate/status",
+    requireAuth,
+    requireFinanceiroOrAdmin,
+    (_req: AuthenticatedRequest, res) => {
+      res.json({ certificate: readStoredCertMeta() });
+    }
+  );
+
+  app.post(
+    "/api/certificate/inspect",
+    requireAuth,
+    requireFinanceiroOrAdmin,
+    (req: AuthenticatedRequest, res) => {
+      const pfxBase64 = String(req.body?.pfxBase64 || "");
+      const password = String(req.body?.password || "");
+      const fileName = String(req.body?.fileName || "certificado.pfx").trim();
+
+      if (!pfxBase64 || !password) {
+        res.status(400).json({ error: "Selecione o arquivo .pfx/.p12 e informe a senha do certificado." });
+        return;
+      }
+
+      try {
+        const cleanB64 = pfxBase64.includes(",") ? pfxBase64.split(",")[1] : pfxBase64;
+        const derBytes = forge.util.decode64(cleanB64);
+        if (derBytes.length > 5 * 1024 * 1024) {
+          res.status(400).json({ error: "Arquivo de certificado excede o limite de 5 MB." });
+          return;
+        }
+
+        const p12Asn1 = forge.asn1.fromDer(derBytes);
+        const p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, password);
+        const certBags = p12.getBags({ bagType: forge.pki.oids.certBag });
+        const bags = certBags[forge.pki.oids.certBag] || [];
+        const primaryBag = bags.find((b) => Boolean(b.cert));
+
+        if (!primaryBag?.cert) {
+          res.status(400).json({ error: "Nenhum certificado X.509 válido encontrado no arquivo." });
+          return;
+        }
+
+        const cert = primaryBag.cert;
+        const getAttr = (attrs: forge.pki.CertificateField[], name: string) =>
+          String(attrs.find((a) => a.shortName === name || a.name === name)?.value || "");
+
+        const cn = getAttr(cert.subject.attributes, "CN") || "Titular não identificado";
+        const issuerCn =
+          getAttr(cert.issuer.attributes, "CN") ||
+          getAttr(cert.issuer.attributes, "O") ||
+          "Autoridade Certificadora";
+        const issuerText = cert.issuer.attributes.map((a) => String(a.value || "")).join(" ");
+        const subjectText = cert.subject.attributes.map((a) => String(a.value || "")).join(" ");
+
+        const cnpjMatch = `${cn} ${subjectText}`.match(/\d{14}/);
+        const formattedCnpj = cnpjMatch
+          ? cnpjMatch[0].replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")
+          : "";
+
+        const notBefore = cert.validity.notBefore.toISOString();
+        const notAfter = cert.validity.notAfter.toISOString();
+        const now = Date.now();
+        const endMs = cert.validity.notAfter.getTime();
+        const startMs = cert.validity.notBefore.getTime();
+
+        const meta: StoredCertificateMeta = {
+          id: `cert-${crypto.randomUUID().slice(0, 8)}`,
+          fileName,
+          titular: cn.split(":")[0].trim(),
+          cnpjTitular: formattedCnpj,
+          emissor: issuerCn,
+          serialNumber: cert.serialNumber || "-",
+          validadeInicio: notBefore,
+          validadeFim: notAfter,
+          valido: now >= startMs && now <= endMs,
+          diasRestantes: Math.ceil((endMs - now) / 86400000),
+          icpBrasil: /icp-brasil|receita federal|rfb|ac /i.test(`${issuerText} ${issuerCn}`),
+          uploadedAt: new Date().toISOString(),
+        };
+
+        writeStoredCertMeta(meta);
+        res.json({ certificate: meta });
+      } catch {
+        res.status(400).json({
+          error: "Não foi possível abrir o certificado .pfx/.p12. Verifique se o arquivo e a senha estão corretos.",
+        });
+      }
+    }
+  );
+
+  app.delete(
+    "/api/certificate",
+    requireAuth,
+    requireFinanceiroOrAdmin,
+    (_req: AuthenticatedRequest, res) => {
+      writeStoredCertMeta(null);
+      res.json({ ok: true });
+    }
+  );
+
+  // SSRF-safe summary of a specific PNCP purchase (metadata + items + files)
+  app.get("/api/pncp/purchase-summary", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const rawQuery = String(req.query.numeroControle || req.query.q || "").trim();
+    const urlMatch = rawQuery.match(/\/editais\/(\d{14})\/(\d{4})\/(\d+)/i);
+    const rawControl = urlMatch ? "" : rawQuery;
+    const rawCnpj = String(urlMatch?.[1] || req.query.cnpj || "").replace(/\D/g, "");
+    const rawAno = String(urlMatch?.[2] || req.query.ano || "").replace(/\D/g, "");
+    const rawSeq = String(urlMatch?.[3] || req.query.sequencial || "").replace(/\D/g, "");
+
+    const parsed = parsePncpControlParts(rawControl, rawCnpj, rawAno, rawSeq);
+    if (!/^\d{14}$/.test(parsed.cnpj) || parsed.ano < 2020 || parsed.ano > 2100 || parsed.seq < 1) {
+      res.status(400).json({
+        error:
+          "Informe um Número de Controle PNCP válido (ex: 00000000000191-1-000123/2025) ou cnpj/ano/sequencial válidos.",
+      });
       return;
     }
-    res.json({ certificate: readStoredCertMeta() });
+
+    const baseCompraUrl = `https://pncp.gov.br/api/consulta/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}`;
+    const itensUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}/itens?pagina=1&tamanhoPagina=200`;
+    const filesUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}/arquivos`;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      const [compraRes, itensRes, filesRes] = await Promise.all([
+        fetch(baseCompraUrl, { headers: { Accept: "application/json" }, signal: controller.signal }),
+        fetch(itensUrl, { headers: { Accept: "application/json" }, signal: controller.signal }).catch(
+          () => null
+        ),
+        fetch(filesUrl, { headers: { Accept: "application/json" }, signal: controller.signal }).catch(
+          () => null
+        ),
+      ]);
+      clearTimeout(timeout);
+
+      if (!compraRes.ok) {
+        res.status(compraRes.status === 404 ? 404 : 502).json({
+          error: `Contratação não encontrada no PNCP (status ${compraRes.status}).`,
+        });
+        return;
+      }
+
+      const compra = (await compraRes.json()) as Record<string, unknown>;
+      const orgaoEntidade = (compra.orgaoEntidade as Record<string, unknown>) || {};
+      const unidadeOrgao = (compra.unidadeOrgao as Record<string, unknown>) || {};
+      const rawItems = itensRes && itensRes.ok ? await itensRes.json() : [];
+      const itemsList = Array.isArray(rawItems)
+        ? rawItems
+        : Array.isArray((rawItems as { data?: unknown[] })?.data)
+          ? (rawItems as { data: unknown[] }).data
+          : [];
+      const rawFiles = filesRes && filesRes.ok ? await filesRes.json() : [];
+      const filesList = Array.isArray(rawFiles) ? rawFiles : [];
+
+      res.json({
+        numeroControlePNCP: String(
+          compra.numeroControlePNCP || `${parsed.cnpj}-1-${parsed.seq}/${parsed.ano}`
+        ),
+        cnpjOrgao: parsed.cnpj,
+        anoCompra: parsed.ano,
+        sequencialCompra: parsed.seq,
+        orgao: String(orgaoEntidade.razaoSocial || "Órgão Público"),
+        uf: String(unidadeOrgao.ufSigla || ""),
+        municipio: String(unidadeOrgao.municipioNome || ""),
+        unidadeNome: String(unidadeOrgao.nomeUnidade || ""),
+        portal: detectPortalFromPNCP(compra),
+        modalidade: String(compra.modalidadeNome || "Dispensa / Pregão"),
+        criterioJulgamento: String(compra.criterioJulgamentoNome || "Menor Preço"),
+        objeto: String(compra.objetoCompra || ""),
+        informacaoComplementar: String(compra.informacaoComplementar || ""),
+        valorEstimado: Number(compra.valorTotalEstimado) || 0,
+        dataPublicacaoPncp: compra.dataPublicacaoPncp ? String(compra.dataPublicacaoPncp) : undefined,
+        dataAberturaProposta: compra.dataAberturaProposta ? String(compra.dataAberturaProposta) : undefined,
+        dataEncerramentoProposta: compra.dataEncerramentoProposta
+          ? String(compra.dataEncerramentoProposta)
+          : undefined,
+        linkPncp: `https://pncp.gov.br/app/editais/${parsed.cnpj}/${parsed.ano}/${parsed.seq}`,
+        linkSistemaOrigem: sanitizeHttpUrl(String(compra.linkSistemaOrigem || "")) || undefined,
+        itens: itemsList.map((it, idx) => {
+          const rec = (it as Record<string, unknown>) || {};
+          const qtd = Number(rec.quantidade) || 1;
+          const unit = Number(rec.valorUnitarioEstimado) || 0;
+          return {
+            numero: Number(rec.numeroItem) || idx + 1,
+            descricao: String(rec.descricao || `Item ${idx + 1}`),
+            unidade: String(rec.unidadeMedida || "UN"),
+            qtd,
+            valorUnitarioEstimado: unit,
+            valorTotalEstimado: Number(rec.valorTotal) || unit * qtd,
+          };
+        }),
+        arquivos: filesList.map((f, idx) => {
+          const rec = (f as Record<string, unknown>) || {};
+          const seqDoc = Number(rec.sequencialDocumento) || idx + 1;
+          return {
+            titulo: String(rec.titulo || rec.nomeArquivo || `Anexo ${seqDoc}`),
+            tipoDocumentoNome: String(rec.tipoDocumentoNome || "Edital / Anexo"),
+            downloadUrl:
+              sanitizeHttpUrl(String(rec.url || rec.uri || "")) ||
+              `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}/arquivos/${seqDoc}`,
+          };
+        }),
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Falha ao consultar contratação no PNCP.";
+      res.status(502).json({ error: msg });
+    }
   });
 
-  app.post("/api/certificate/inspect", requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser?.role === "tecnico") {
-      res.status(403).json({ error: "Acesso restrito ao Financeiro e Administrador." });
+  // Extract habilitation & document requirements from edital text/PDF (Lei 14.133/2021)
+  app.post("/api/tender/extract-requirements", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const { editalText, pdfBase64, objeto, orgao, numeroPregao } = req.body ?? {};
+    const hasText = typeof editalText === "string" && editalText.trim().length > 0;
+    const hasPdf = typeof pdfBase64 === "string" && pdfBase64.length > 0;
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: "Chave GEMINI_API_KEY não configurada no servidor.",
+      });
       return;
     }
 
-    const pfxBase64 = String(req.body?.pfxBase64 || "");
-    const password = String(req.body?.password || "");
-    const fileName = String(req.body?.fileName || "certificado.pfx").trim();
-
-    if (!pfxBase64 || !password) {
-      res.status(400).json({ error: "Selecione o arquivo .pfx/.p12 e informe a senha do certificado." });
+    if (!hasText && !hasPdf && !objeto) {
+      res.status(400).json({ error: "Informe o texto do edital, PDF ou objeto da licitação." });
       return;
     }
 
     try {
-      const cleanB64 = pfxBase64.includes(",") ? pfxBase64.split(",")[1] : pfxBase64;
-      const derBytes = forge.util.decode64(cleanB64);
-      if (derBytes.length > 5 * 1024 * 1024) {
-        res.status(400).json({ error: "Arquivo de certificado excede o limite de 5 MB." });
-        return;
+      const promptText = `Você é um especialista jurídico em licitações públicas brasileiras (Lei 14.133/2021).
+Extraia todas as exigências de habilitação e documentos obrigatórios/complementares solicitados pelo edital abaixo, classificando cada item exatamente em uma das 4 categorias:
+- "Habilitação Jurídica"
+- "Fiscal, Social e Trabalhista"
+- "Qualificação Técnica"
+- "Qualificação Econômico-Financeira"
+
+Quando reconhecer algum dos 6 documentos padrão da empresa, informe em documentoSugeridoId o ID correspondente:
+- "fixed-doc-contrato-cnpj" (Contrato Social / Cartão CNPJ / Ato constitutivo)
+- "fixed-doc-federal" (Certidão Negativa Federal / PGFN / INSS)
+- "fixed-doc-fgts" (CRF / FGTS)
+- "fixed-doc-cndt" (CNDT / Trabalhista)
+- "fixed-doc-estadual-ba" (Certidão Estadual / ICMS / SEFAZ)
+- "fixed-doc-municipal" (Certidão Municipal / ISS / Mobiliária)
+Para documentos adicionais (atestados, balanço, falência, declarações, registros), deixe documentoSugeridoId como "".
+
+Contexto:
+- Órgão: ${String(orgao || "")}
+- Pregão/Edital: ${String(numeroPregao || "")}
+- Objeto: ${String(objeto || "")}
+${hasText ? `\nTEXTO DO EDITAL:\n${String(editalText)}` : ""}`;
+
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        { text: promptText },
+      ];
+      if (hasPdf) {
+        const cleanBase64 = pdfBase64.includes(",") ? pdfBase64.split(",")[1] : pdfBase64;
+        parts.unshift({
+          inlineData: { mimeType: "application/pdf", data: cleanBase64 },
+        });
       }
 
-      const p12Asn1 = forge.asn1.fromDer(derBytes);
-      const p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, password);
-      const certBags = p12.getBags({ bagType: forge.pki.oids.certBag });
-      const bags = certBags[forge.pki.oids.certBag] || [];
-      const primaryBag = bags.find((b) => Boolean(b.cert));
-
-      if (!primaryBag?.cert) {
-        res.status(400).json({ error: "Nenhum certificado X.509 válido encontrado no arquivo." });
-        return;
-      }
-
-      const cert = primaryBag.cert;
-      const getAttr = (attrs: forge.pki.CertificateField[], name: string) =>
-        String(attrs.find((a) => a.shortName === name || a.name === name)?.value || "");
-
-      const cn = getAttr(cert.subject.attributes, "CN") || "Titular não identificado";
-      const issuerCn =
-        getAttr(cert.issuer.attributes, "CN") ||
-        getAttr(cert.issuer.attributes, "O") ||
-        "Autoridade Certificadora";
-      const issuerText = cert.issuer.attributes.map((a) => String(a.value || "")).join(" ");
-      const subjectText = cert.subject.attributes.map((a) => String(a.value || "")).join(" ");
-
-      const cnpjMatch = `${cn} ${subjectText}`.match(/\d{14}/);
-      const formattedCnpj = cnpjMatch
-        ? cnpjMatch[0].replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")
-        : "";
-
-      const notBefore = cert.validity.notBefore.toISOString();
-      const notAfter = cert.validity.notAfter.toISOString();
-      const now = Date.now();
-      const endMs = cert.validity.notAfter.getTime();
-      const startMs = cert.validity.notBefore.getTime();
-
-      const meta: StoredCertificateMeta = {
-        id: `cert-${crypto.randomUUID().slice(0, 8)}`,
-        fileName,
-        titular: cn.split(":")[0].trim(),
-        cnpjTitular: formattedCnpj,
-        emissor: issuerCn,
-        serialNumber: cert.serialNumber || "-",
-        validadeInicio: notBefore,
-        validadeFim: notAfter,
-        valido: now >= startMs && now <= endMs,
-        diasRestantes: Math.ceil((endMs - now) / 86400000),
-        icpBrasil: /icp-brasil|receita federal|rfb|ac /i.test(`${issuerText} ${issuerCn}`),
-        uploadedAt: new Date().toISOString(),
-      };
-
-      writeStoredCertMeta(meta);
-      res.json({ certificate: meta });
-    } catch {
-      res.status(400).json({
-        error: "Não foi possível abrir o certificado .pfx/.p12. Verifique se o arquivo e a senha estão corretos.",
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: { parts },
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              exigencias: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    categoria: {
+                      type: Type.STRING,
+                      enum: [
+                        "Habilitação Jurídica",
+                        "Fiscal, Social e Trabalhista",
+                        "Qualificação Técnica",
+                        "Qualificação Econômico-Financeira",
+                      ],
+                    },
+                    titulo: { type: Type.STRING },
+                    descricao: { type: Type.STRING },
+                    obrigatorio: { type: Type.BOOLEAN },
+                    documentoSugeridoId: { type: Type.STRING },
+                  },
+                  required: ["categoria", "titulo", "descricao", "obrigatorio"],
+                },
+              },
+            },
+            required: ["exigencias"],
+          },
+        },
       });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as {
+        exigencias?: Array<Record<string, unknown>>;
+      };
+      const exigencias = (Array.isArray(parsed.exigencias) ? parsed.exigencias : []).map(
+        (ex, idx) => ({
+          id: `req-${Date.now()}-${idx}`,
+          categoria: String(ex.categoria || "Fiscal, Social e Trabalhista"),
+          titulo: String(ex.titulo || "Exigência de Habilitação"),
+          descricao: String(ex.descricao || ""),
+          obrigatorio: ex.obrigatorio !== false,
+          documentoSugeridoId: ex.documentoSugeridoId ? String(ex.documentoSugeridoId) : undefined,
+        })
+      );
+      res.json({ exigencias });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Erro ao extrair exigências do edital.";
+      res.status(500).json({ error: msg });
     }
   });
 
-  app.delete("/api/certificate", requireAuth, (req: AuthenticatedRequest, res) => {
-    if (req.authUser?.role === "tecnico") {
-      res.status(403).json({ error: "Acesso restrito ao Financeiro e Administrador." });
+  // Analyze an offer/edital thoroughly and provide go/no-go verdict (Analisador de Oferta Avançado)
+  app.post("/api/offer-analyzer/analyze", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const {
+      textContent,
+      texto,
+      pdfBase64,
+      pncpSummary,
+      actionMode = "completa",
+      companyContextSummary,
+    } = req.body ?? {};
+    const effectiveText =
+      typeof textContent === "string" && textContent.trim().length > 0
+        ? textContent
+        : typeof texto === "string"
+          ? texto
+          : "";
+    const hasText = effectiveText.trim().length > 0;
+    const hasPdf = typeof pdfBase64 === "string" && pdfBase64.length > 0;
+    const hasPncp = Boolean(pncpSummary && typeof pncpSummary === "object");
+
+    if (!hasText && !hasPdf && !hasPncp) {
+      res.status(400).json({ error: "Envie texto, PDF ou dados do PNCP para analisar a oferta." });
       return;
     }
-    writeStoredCertMeta(null);
-    res.json({ ok: true });
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: "Chave GEMINI_API_KEY não configurada no servidor.",
+      });
+      return;
+    }
+
+    const safeMode =
+      actionMode === "resumo" || actionMode === "viabilidade" || actionMode === "checklist"
+        ? actionMode
+        : "completa";
+
+    const modeDirective =
+      safeMode === "resumo"
+        ? "FOCO PRINCIPAL (RESUMIR EDITAL): produza um resumoExecutivo claro em tópicos práticos cobrindo objeto, prazos críticos, portal, condições de entrega/pagamento, vigência, penalidades e todos os 18 campos estruturados."
+        : safeMode === "viabilidade"
+          ? "FOCO PRINCIPAL (ANALISAR VIABILIDADE DE PARTICIPAÇÃO): avalie detalhadamente se vale participar cruzando o objeto, itens, local de entrega, prazos e habilitação técnica/econômica com o perfil operacional da empresa informado abaixo, justificando o veredito com precisão."
+          : safeMode === "checklist"
+            ? "FOCO PRINCIPAL (GERAR CHECKLIST DE HABILITAÇÃO): extraia exaustivamente TODOS os documentos de habilitação jurídica, regularidade fiscal/social/trabalhista, qualificação técnica (atestados, registros, alvarás) e econômico-financeira, indicando cláusula/página de origem e sugerindo o ID padrão do cofre quando aplicável."
+            : "FOCO PRINCIPAL (ANÁLISE COMPLETA): extraia todos os 18 campos estruturados, itens, exigências de habilitação, riscos, resumo executivo, citações e veredito.";
+
+    try {
+      const promptText = `Você é um consultor jurídico e analista sênior em licitações públicas brasileiras (Lei 14.133/2021).
+REGRAS RÍGIDAS DE FIDELIDADE AO DOCUMENTO:
+1. NUNCA invente números, datas, CNPJs, valores, exigências ou cláusulas que não estejam explícitos no documento/texto/PNCP enviado.
+2. Quando uma informação não constar no material fornecido, preencha o campo string como "" (ou 0 para número) e inclua o nome legível desse campo no array "dadosAusentes" (ex.: "Prazo de impugnação não localizado no trecho enviado").
+3. Em "citacoesFonte", inclua de 3 a 8 citações literais curtas (trecho + página ou cláusula/seção) comprovando prazos, objeto, entrega, habilitação ou riscos extraídos.
+4. Classifique cada exigência exatamente entre: "Habilitação Jurídica", "Fiscal, Social e Trabalhista", "Qualificação Técnica", "Qualificação Econômico-Financeira".
+5. Quando reconhecer documento padrão do cofre em uma exigência, preencha "documentoSugeridoId" com:
+   - "fixed-doc-contrato-cnpj" (Contrato Social / Cartão CNPJ)
+   - "fixed-doc-federal" (CND Federal / PGFN / INSS)
+   - "fixed-doc-fgts" (CRF / FGTS)
+   - "fixed-doc-cndt" (CNDT Trabalhista)
+   - "fixed-doc-estadual-ba" (CND Estadual / SEFAZ)
+   - "fixed-doc-municipal" (CND Municipal / ISS)
+   Caso contrário, deixe "".
+
+${modeDirective}
+
+${
+  companyContextSummary
+    ? `CAPACIDADE OPERACIONAL REAL DA EMPRESA (para análise de viabilidade):\n${JSON.stringify(
+        companyContextSummary
+      ).slice(0, 8000)}\n`
+    : ""
+}
+${hasPncp ? `DADOS OFICIAIS PNCP:\n${JSON.stringify(pncpSummary).slice(0, 12000)}\n` : ""}
+${hasText ? `TEXTO DO EDITAL / AVISO:\n${effectiveText.slice(0, 28000)}` : ""}`;
+
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        { text: promptText },
+      ];
+      if (hasPdf) {
+        const cleanBase64 = pdfBase64.includes(",") ? pdfBase64.split(",")[1] : pdfBase64;
+        parts.unshift({
+          inlineData: { mimeType: "application/pdf", data: cleanBase64 },
+        });
+      }
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: { parts },
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              numeroPregao: { type: Type.STRING },
+              numeroProcesso: { type: Type.STRING },
+              portalDisputa: { type: Type.STRING },
+              orgao: { type: Type.STRING },
+              uf: { type: Type.STRING },
+              municipio: { type: Type.STRING },
+              objeto: { type: Type.STRING },
+              modalidade: { type: Type.STRING },
+              criterioJulgamento: { type: Type.STRING },
+              valorEstimado: { type: Type.NUMBER },
+              dataAberturaProposta: { type: Type.STRING },
+              dataSessao: { type: Type.STRING },
+              prazoImpugnacao: { type: Type.STRING },
+              localEntrega: { type: Type.STRING },
+              prazoEntrega: { type: Type.STRING },
+              condicoesPagamento: { type: Type.STRING },
+              vigenciaContrato: { type: Type.STRING },
+              penalidades: { type: Type.STRING },
+              garantiasAmostrasMarcas: { type: Type.STRING },
+              exclusividadeMeEpp: { type: Type.STRING },
+              resumoExecutivo: { type: Type.STRING },
+              veredito: {
+                type: Type.STRING,
+                enum: ["SIM", "AVALIAR COM CAUTELA", "NÃO RECOMENDADO"],
+              },
+              justificativaVeredito: { type: Type.STRING },
+              riscos: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              dadosAusentes: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              citacoesFonte: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    campo: { type: Type.STRING },
+                    trecho: { type: Type.STRING },
+                    paginaOuClausula: { type: Type.STRING },
+                  },
+                  required: ["campo", "trecho"],
+                },
+              },
+              itens: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    numero: { type: Type.NUMBER },
+                    descricao: { type: Type.STRING },
+                    unidade: { type: Type.STRING },
+                    qtd: { type: Type.NUMBER },
+                    valorUnitarioEstimado: { type: Type.NUMBER },
+                    valorTotalEstimado: { type: Type.NUMBER },
+                    marcaReferencia: { type: Type.STRING },
+                  },
+                  required: ["numero", "descricao", "unidade", "qtd", "valorUnitarioEstimado"],
+                },
+              },
+              exigencias: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    categoria: {
+                      type: Type.STRING,
+                      enum: [
+                        "Habilitação Jurídica",
+                        "Fiscal, Social e Trabalhista",
+                        "Qualificação Técnica",
+                        "Qualificação Econômico-Financeira",
+                      ],
+                    },
+                    titulo: { type: Type.STRING },
+                    descricao: { type: Type.STRING },
+                    obrigatorio: { type: Type.BOOLEAN },
+                    clausulaOuPagina: { type: Type.STRING },
+                    documentoSugeridoId: { type: Type.STRING },
+                  },
+                  required: ["categoria", "titulo", "descricao", "obrigatorio"],
+                },
+              },
+            },
+            required: [
+              "orgao",
+              "objeto",
+              "modalidade",
+              "criterioJulgamento",
+              "valorEstimado",
+              "resumoExecutivo",
+              "veredito",
+              "justificativaVeredito",
+              "riscos",
+              "dadosAusentes",
+              "citacoesFonte",
+              "itens",
+              "exigencias",
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      res.json({ ...parsed, actionMode: safeMode, analysis: parsed });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Erro ao processar análise da oferta.";
+      res.status(500).json({ error: msg });
+    }
   });
 
-  // Live Receita Federal CNPJ lookup via allowlisted public endpoints (SSRF-safe)
+  // Explain NF-e SEFAZ rejection code/message in plain Portuguese (Financeiro / Admin)
+  app.post(
+    "/api/nfe/explain-rejection",
+    requireAuth,
+    requireFinanceiroOrAdmin,
+    async (req: AuthenticatedRequest, res) => {
+    const { codigoRejeicao, mensagemRejeicao, cfop, ncm, regimeTributario, ufDestinatario } =
+      req.body ?? {};
+    const msgText = String(mensagemRejeicao || "").trim();
+    const codeText = String(codigoRejeicao || "").trim();
+    if (!msgText && !codeText) {
+      res.status(400).json({ error: "Informe o código ou a mensagem de rejeição da SEFAZ." });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: "Chave GEMINI_API_KEY não configurada no servidor.",
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: `Você é um contador e especialista fiscal brasileiro em NF-e (modelo 55).
+Explique em português claro e direto a rejeição da SEFAZ abaixo e liste os passos objetivos para corrigir os campos antes de retransmitir.
+
+- Código Rejeição: ${codeText || "Não informado"}
+- Mensagem SEFAZ: ${msgText || "Não informada"}
+- CFOP informado: ${String(cfop || "Não informado")}
+- NCM informado: ${String(ncm || "Não informado")}
+- Regime Tributário do Emitente: ${String(regimeTributario || "Simples Nacional")}
+- UF Destinatário: ${String(ufDestinatario || "Não informada")}`,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              causaProvavel: { type: Type.STRING },
+              camposVerificar: { type: Type.ARRAY, items: { type: Type.STRING } },
+              passosCorrecao: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ["causaProvavel", "camposVerificar", "passosCorrecao"],
+          },
+        },
+      });
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      res.json(parsed);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Erro ao explicar rejeição NF-e.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // NEXLIC Inteligência — Interactive RBAC-enforced operational & executive assistant
+  app.post("/api/ai/assistant", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const role = req.authUser!.role; // Always resolved from Supabase perfis_usuarios, never req.body
+    const { prompt, reportMode, messages, context } = req.body ?? {};
+    const promptText = String(prompt || "").trim().slice(0, 3000);
+
+    if (!promptText) {
+      res.status(400).json({ error: "Informe uma pergunta ou solicitação para o assistente." });
+      return;
+    }
+
+    const RESTRICTED_FINANCE_RE =
+      /(lucro|margem|fluxo de caixa|dre|nf-?e|nota fiscal|conta banc[aá]ria|saldo banc|contas a pagar|contas a receber|faturamento|receb[ií]ve|despesa|tributo|imposto)/i;
+    const isTecnico = role === "tecnico";
+    if (isTecnico && RESTRICTED_FINANCE_RE.test(promptText)) {
+      res.json({
+        answer:
+          "Seu perfil atual (Técnico) não tem autorização para acessar dados financeiros, bancários, fiscais (NF-e), margens ou lucros. Solicite essa consulta a um usuário Financeiro ou Administrador.\n\nPosso ajudar com análise de licitações, prazos de disputa, estoque, fornecedores ou certidões de habilitação.",
+        reportTitle: reportMode ? "Acesso Restrito ao Perfil Financeiro/Admin" : undefined,
+        highlights: [
+          { label: "Perfil Autenticado", value: "TÉCNICO", severity: "atencao" },
+          {
+            label: "Módulos Autorizados",
+            value: "Licitações, Editais, Estoque e Certidões",
+            severity: "ok",
+          },
+        ],
+        missingData: [
+          "Dados financeiros, bancários e de NF-e omitidos pelo controle de acesso RBAC no servidor.",
+        ],
+        recommendedNavigations: [
+          { label: "Abrir Licitações", tab: "analisador" },
+          { label: "Abrir Cofre de Documentos", tab: "documentos" },
+        ],
+      });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: "Chave GEMINI_API_KEY não configurada no servidor.",
+      });
+      return;
+    }
+
+    const SECRET_KEY_RE =
+      /(password|senha|token|secret|apikey|api_key|pfx|chaveprivada|privatekey|authorization|cookie|certificadobase64)/i;
+    const TECNICO_STRIP_KEY_RE =
+      /^(financeiro|financial|financialrecords|financeirolancamentos|issuednfes|nfes|nfesresumo|bankaccounts|contasbancarias|auditoriaresumo|auditlogs|customedio|custounitario|custos|lucro|lucroestimado|margem|margemalvo|imposto|impostoperc|defaultimpostoperc|defaultmargemperc|alertamargemminimaperc)$/i;
+
+    const sanitizeAssistantContext = (val: unknown, depth = 0): unknown => {
+      if (depth > 6 || val === null || val === undefined) return undefined;
+      if (Array.isArray(val)) {
+        return val
+          .slice(0, 60)
+          .map((item) => sanitizeAssistantContext(item, depth + 1))
+          .filter((item) => item !== undefined);
+      }
+      if (typeof val === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if (SECRET_KEY_RE.test(k)) continue;
+          if (isTecnico && TECNICO_STRIP_KEY_RE.test(k)) continue;
+          if (role !== "admin" && /^(auditoriaresumo|auditlogs)$/i.test(k)) continue;
+          const cleaned = sanitizeAssistantContext(v, depth + 1);
+          if (cleaned !== undefined) out[k] = cleaned;
+        }
+        return out;
+      }
+      if (typeof val === "string") return val.slice(0, 800);
+      if (typeof val === "number" || typeof val === "boolean") return val;
+      return undefined;
+    };
+
+    const sanitizedContext = sanitizeAssistantContext(context) || {};
+    const recentHistory = Array.isArray(messages)
+      ? messages
+          .slice(-6)
+          .map((m) => {
+            const rec = (m as Record<string, unknown>) || {};
+            const speaker = rec.role === "user" ? "Usuário" : "Assistente";
+            const txt = String(rec.text || "").slice(0, 600);
+            return txt ? `${speaker}: ${txt}` : "";
+          })
+          .filter(Boolean)
+          .join("\n")
+      : "";
+
+    const ALLOWED_TABS = new Set([
+      "dashboard",
+      "radar",
+      "analisador",
+      "analisador-oferta",
+      "sala-lances",
+      "fornecedores",
+      "estoque",
+      "documentos",
+      "atas",
+      "compras-nfs",
+      "faturamento-nfe",
+      "painel-financeiro",
+      "perfil-usuarios",
+      "auditoria",
+      "inteligencia",
+    ]);
+    const FINANCE_ONLY_TABS = new Set(["painel-financeiro", "faturamento-nfe"]);
+    const ADMIN_ONLY_TABS = new Set(["perfil-usuarios", "auditoria"]);
+
+    try {
+      const roleRules =
+        role === "tecnico"
+          ? "PERFIL DO USUÁRIO: TÉCNICO. Você ESTÁ PROIBIDO de informar valores de lucro, margem, contas a pagar, contas a receber, saldos bancários, NF-es ou logs de auditoria. Foque apenas em licitações, prazos, itens, estoque, fornecedores, ARPs e certidões."
+          : role === "financeiro"
+            ? "PERFIL DO USUÁRIO: FINANCEIRO. Pode analisar dados financeiros, margens, fluxo de caixa, contas a pagar/receber, NF-es, além de licitações, estoque e certidões. Não tem acesso a logs administrativos de usuário."
+            : "PERFIL DO USUÁRIO: ADMIN (Acesso Integral). Pode analisar todos os módulos autorizados (licitações, finanças, NF-e, estoque, certidões e auditoria).";
+
+      const systemPrompt = `Você é o NEXLIC Inteligência, consultor executivo e operacional especializado em licitações públicas brasileiras (Lei 14.133/2021) integrado ao sistema interno da empresa.
+${roleRules}
+
+REGRAS OBRIGATÓRIAS:
+1. USE EXCLUSIVAMENTE os dados reais fornecidos no JSON de contexto abaixo. NUNCA invente números de pregões, valores em reais, CNPJs, datas, quantidades de estoque ou saldos.
+2. Quando um dado solicitado não existir ou estiver vazio no contexto, informe explicitamente no texto e liste em "missingData".
+3. Cite números reais de pregões, órgãos, SKUs ou certidões sempre que responder.
+4. Responda em português brasileiro objetivo, executivo e bem estruturado${reportMode ? " no formato de RELATÓRIO EXECUTIVO completo com seções claras" : ""}.
+5. Só preencha "proposedAction" se o usuário pedir explicitamente para preparar/executar uma ação no sistema (ex: aprovar cotação, enviar para aprovação financeira, atualizar resultado de pregão, reservar estoque ou abrir módulo). Quando preencher, defina requiresConfirmation=true e descreva o impacto para que o usuário confirme antes de qualquer alteração. Nunca proponha "approve_tender" para perfil técnico.
+
+${recentHistory ? `HISTÓRICO RECENTE DA CONVERSA:\n${recentHistory}\n\n` : ""}CONTEXTO REAL AUTORIZADO DO SISTEMA (${role.toUpperCase()}):
+${JSON.stringify(sanitizedContext).slice(0, 28000)}
+
+SOLICITAÇÃO DO USUÁRIO:
+${promptText}`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: systemPrompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: { type: Type.STRING },
+              reportTitle: { type: Type.STRING },
+              highlights: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    value: { type: Type.STRING },
+                    severity: { type: Type.STRING, enum: ["ok", "atencao", "critico"] },
+                  },
+                  required: ["label", "value", "severity"],
+                },
+              },
+              missingData: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              recommendedNavigations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    tab: { type: Type.STRING },
+                    tenderId: { type: Type.STRING },
+                  },
+                  required: ["label", "tab"],
+                },
+              },
+              proposedAction: {
+                type: Type.OBJECT,
+                properties: {
+                  type: {
+                    type: Type.STRING,
+                    enum: [
+                      "navigate",
+                      "approve_tender",
+                      "request_approval",
+                      "update_tender_result",
+                      "reserve_stock",
+                    ],
+                  },
+                  label: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  tenderId: { type: Type.STRING },
+                  numeroPregao: { type: Type.STRING },
+                  resultado: { type: Type.STRING },
+                  inventoryItemId: { type: Type.STRING },
+                  reserveQty: { type: Type.NUMBER },
+                  targetTab: { type: Type.STRING },
+                  requiresConfirmation: { type: Type.BOOLEAN },
+                },
+                required: ["type", "label", "description", "requiresConfirmation"],
+              },
+            },
+            required: ["answer", "highlights", "missingData", "recommendedNavigations"],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+      const safeNavigations = (
+        Array.isArray(parsed.recommendedNavigations) ? parsed.recommendedNavigations : []
+      )
+        .filter((nav): nav is Record<string, unknown> => Boolean(nav && typeof nav === "object"))
+        .map((nav) => ({
+          label: String(nav.label || "Abrir módulo"),
+          tab: String(nav.tab || "dashboard"),
+          tenderId: nav.tenderId ? String(nav.tenderId) : undefined,
+        }))
+        .filter((nav) => {
+          if (!ALLOWED_TABS.has(nav.tab)) return false;
+          if (isTecnico && FINANCE_ONLY_TABS.has(nav.tab)) return false;
+          if (role !== "admin" && ADMIN_ONLY_TABS.has(nav.tab)) return false;
+          return true;
+        })
+        .slice(0, 5);
+
+      let safeAction: Record<string, unknown> | undefined;
+      if (parsed.proposedAction && typeof parsed.proposedAction === "object") {
+        const rawAct = parsed.proposedAction as Record<string, unknown>;
+        const actType = String(rawAct.type || "");
+        const allowedActionTypes = new Set([
+          "navigate",
+          "approve_tender",
+          "request_approval",
+          "update_tender_result",
+          "reserve_stock",
+        ]);
+        const blockedForTecnico = isTecnico && actType === "approve_tender";
+        if (allowedActionTypes.has(actType) && !blockedForTecnico) {
+          const tTab = rawAct.targetTab ? String(rawAct.targetTab) : undefined;
+          const validTargetTab =
+            tTab &&
+            ALLOWED_TABS.has(tTab) &&
+            !(isTecnico && FINANCE_ONLY_TABS.has(tTab)) &&
+            !(role !== "admin" && ADMIN_ONLY_TABS.has(tTab))
+              ? tTab
+              : undefined;
+          safeAction = {
+            type: actType,
+            label: String(rawAct.label || "Confirmar operação sugerida"),
+            description: String(rawAct.description || ""),
+            tenderId: rawAct.tenderId ? String(rawAct.tenderId) : undefined,
+            numeroPregao: rawAct.numeroPregao ? String(rawAct.numeroPregao) : undefined,
+            resultado: rawAct.resultado ? String(rawAct.resultado) : undefined,
+            inventoryItemId: rawAct.inventoryItemId ? String(rawAct.inventoryItemId) : undefined,
+            reserveQty:
+              rawAct.reserveQty !== undefined && Number.isFinite(Number(rawAct.reserveQty))
+                ? Number(rawAct.reserveQty)
+                : undefined,
+            targetTab: validTargetTab,
+            requiresConfirmation: true,
+          };
+        }
+      }
+
+      res.json({
+        answer: String(parsed.answer || "Não foi possível gerar resposta analítica."),
+        reportTitle: parsed.reportTitle ? String(parsed.reportTitle) : undefined,
+        highlights: (Array.isArray(parsed.highlights) ? parsed.highlights : []).slice(0, 6),
+        missingData: (Array.isArray(parsed.missingData) ? parsed.missingData : []).slice(0, 8),
+        recommendedNavigations: safeNavigations,
+        proposedAction: safeAction,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Erro ao processar consulta no assistente.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Live Receita Federal CNPJ lookup via allowlisted public endpoints (SSRF-safe, numeric or alphanumeric 14 chars)
   app.get("/api/receita/cnpj/:cnpj", requireAuth, async (req: AuthenticatedRequest, res) => {
-    const cnpj = String(req.params.cnpj || "").replace(/\D/g, "");
-    if (!/^\d{14}$/.test(cnpj)) {
-      res.status(400).json({ error: "Informe um CNPJ válido com 14 dígitos numéricos." });
+    const cnpj = String(req.params.cnpj || "")
+      .replace(/[^0-9A-Za-z]/g, "")
+      .toUpperCase();
+    if (!/^[0-9A-Z]{14}$/.test(cnpj)) {
+      res.status(400).json({ error: "Informe um CNPJ válido com 14 caracteres." });
       return;
     }
+
+    const formatCnpj = (v: string) =>
+      v.replace(/^([0-9A-Z]{2})([0-9A-Z]{3})([0-9A-Z]{3})([0-9A-Z]{4})([0-9A-Z]{2})$/, "$1.$2.$3/$4-$5");
+
+    const nowDate = new Date();
+    const consultadoEm = nowDate.toISOString();
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    const timestampLabel = `${pad2(nowDate.getDate())}/${pad2(nowDate.getMonth() + 1)} ${pad2(
+      nowDate.getHours()
+    )}:${pad2(nowDate.getMinutes())}`;
+
+    const mapSocios = (rawQsa: unknown): Array<{ nome: string; qualificacao?: string }> => {
+      if (!Array.isArray(rawQsa)) return [];
+      return rawQsa
+        .map((item): { nome: string; qualificacao?: string } | null => {
+          const rec = (item as Record<string, unknown>) || {};
+          const nome = String(rec.nome_socio || rec.nome || "").trim();
+          const qual = String(rec.qualificacao_socio || rec.qual || "").trim();
+          return nome ? { nome, qualificacao: qual || undefined } : null;
+        })
+        .filter((x): x is { nome: string; qualificacao?: string } => x !== null);
+    };
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), 9000);
 
     try {
       const brasilApiRes = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, {
         headers: { Accept: "application/json", "User-Agent": "NEXLIC-SaaS/1.0" },
         signal: controller.signal,
-      });
+      }).catch(() => null);
 
-      if (brasilApiRes.ok) {
+      if (brasilApiRes && brasilApiRes.ok) {
         const d = (await brasilApiRes.json()) as Record<string, unknown>;
         clearTimeout(timeout);
         res.json({
-          cnpj: cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5"),
+          cnpj: formatCnpj(cnpj),
           razaoSocial: String(d.razao_social || ""),
           nomeFantasia: String(d.nome_fantasia || d.razao_social || ""),
           situacaoCadastral: String(d.descricao_situacao_cadastral || "DESCONHECIDA"),
@@ -1586,7 +2127,43 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
           cep: String(d.cep || ""),
           telefone: String(d.ddd_telefone_1 || ""),
           email: String(d.email || ""),
-          fonte: "Receita Federal (via BrasilAPI)",
+          socios: mapSocios(d.qsa),
+          consultadoEm,
+          fonte: `Receita Federal (via BrasilAPI) — consultado em ${timestampLabel}`,
+        });
+        return;
+      }
+
+      const minhaReceitaRes = await fetch(`https://minhareceita.org/${cnpj}`, {
+        headers: { Accept: "application/json", "User-Agent": "NEXLIC-SaaS/1.0" },
+        signal: controller.signal,
+      }).catch(() => null);
+
+      if (minhaReceitaRes && minhaReceitaRes.ok) {
+        const d = (await minhaReceitaRes.json()) as Record<string, unknown>;
+        clearTimeout(timeout);
+        res.json({
+          cnpj: formatCnpj(cnpj),
+          razaoSocial: String(d.razao_social || ""),
+          nomeFantasia: String(d.nome_fantasia || d.razao_social || ""),
+          situacaoCadastral: String(d.descricao_situacao_cadastral || "DESCONHECIDA"),
+          dataAbertura: String(d.data_inicio_atividade || ""),
+          cnaePrincipal: `${String(d.cnae_fiscal || "")} - ${String(d.cnae_fiscal_descricao || "")}`.trim(),
+          naturezaJuridica: String(d.natureza_juridica || ""),
+          porte: String(d.porte || ""),
+          simplesNacional: typeof d.opcao_pelo_simples === "boolean" ? d.opcao_pelo_simples : null,
+          mei: typeof d.opcao_pelo_mei === "boolean" ? d.opcao_pelo_mei : null,
+          logradouro: String(d.logradouro || ""),
+          numero: String(d.numero || ""),
+          bairro: String(d.bairro || ""),
+          municipio: String(d.municipio || ""),
+          uf: String(d.uf || ""),
+          cep: String(d.cep || ""),
+          telefone: String(d.ddd_telefone_1 || ""),
+          email: String(d.email || ""),
+          socios: mapSocios(d.qsa),
+          consultadoEm,
+          fonte: `Receita Federal (via MinhaReceita) — consultado em ${timestampLabel}`,
         });
         return;
       }
@@ -1594,10 +2171,10 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
       const receitaWsRes = await fetch(`https://receitaws.com.br/v1/cnpj/${cnpj}`, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
-      });
+      }).catch(() => null);
       clearTimeout(timeout);
 
-      if (!receitaWsRes.ok) {
+      if (!receitaWsRes || !receitaWsRes.ok) {
         res.status(404).json({ error: "CNPJ não encontrado na base pública da Receita Federal." });
         return;
       }
@@ -1615,7 +2192,7 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
       const simei = rw.simei as Record<string, unknown> | undefined;
 
       res.json({
-        cnpj: String(rw.cnpj || cnpj),
+        cnpj: String(rw.cnpj || formatCnpj(cnpj)),
         razaoSocial: String(rw.nome || ""),
         nomeFantasia: String(rw.fantasia || rw.nome || ""),
         situacaoCadastral: String(rw.situacao || "ATIVA"),
@@ -1633,13 +2210,19 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
         cep: String(rw.cep || ""),
         telefone: String(rw.telefone || ""),
         email: String(rw.email || ""),
-        fonte: "Receita Federal (via ReceitaWS)",
+        socios: mapSocios(rw.qsa),
+        consultadoEm,
+        fonte: `Receita Federal (via ReceitaWS) — consultado em ${timestampLabel}`,
       });
     } catch (error) {
       clearTimeout(timeout);
       const msg = error instanceof Error ? error.message : "Falha na consulta à Receita Federal.";
       res.status(502).json({ error: msg });
     }
+  });
+
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "Endpoint da API não encontrado." });
   });
 
   if (process.env.NODE_ENV !== "production") {

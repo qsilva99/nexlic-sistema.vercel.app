@@ -3,22 +3,31 @@ import {
   AlertTriangle,
   ArrowDownCircle,
   BookmarkCheck,
+  Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   FileArchive,
+  FileCheck,
   Gavel,
+  History,
   Link2,
+  Loader2,
   Lock,
   Plus,
   Printer,
   Scale,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Truck,
+  Upload,
   UserCheck,
   Warehouse,
 } from "lucide-react";
@@ -26,8 +35,11 @@ import {
   calcularPrecificacaoItem,
   computeEmpenhoDeadlineInfo,
   computeWarrantyEndDate,
+  ensureMandatoryComplianceDocs,
   formatCurrency,
   formatShortDate,
+  getComplianceDocSemaphore,
+  getDefaultLei14133Requirements,
   getPortalFeeConfig,
   getUserBadgeTone,
   getUserInitials,
@@ -36,13 +48,20 @@ import {
   slugifyGoogle,
   slugifyML,
 } from "../data/seed";
+import {
+  buildBidScenarios,
+  compareSupplierQuotes,
+  simulateBidPrice,
+} from "../lib/pricingEngine";
 import type {
   ActiveRole,
   AnalysisSubTab,
   CompanyProfile,
+  ComplianceDoc,
   GlobalParams,
   InventoryItem,
   PortalFee,
+  PricingHistoryEntry,
   RbacUser,
   Supplier,
   SupplierQuoteOption,
@@ -50,6 +69,8 @@ import type {
   Tender,
   TenderEmpenho,
   TenderItem,
+  TenderRequirement,
+  TenderRequirementCategory,
   WarrantyUnit,
 } from "../types";
 import type { LegalDocType } from "./Modals";
@@ -101,7 +122,7 @@ interface WorkspaceViewProps {
     tenderId: string,
     itemId: string,
     field: keyof TenderItem,
-    value: number | string | SupplierQuoteOption[]
+    value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[]
   ) => void;
   onUpdateEmpenho: (tenderId: string, patch: Partial<TenderEmpenho>) => void;
   onReserveStockForTender: (inventoryItemId: string, tenderId: string, qtd: number) => void;
@@ -116,6 +137,15 @@ interface WorkspaceViewProps {
     user: { id: string; nome: string; cargo: string }
   ) => void;
   onAssumeTender?: (tenderId: string) => void;
+  complianceDocs?: ComplianceDoc[];
+  onExtractEditalRequirements?: (
+    tender: Tender,
+    editalText?: string,
+    pdfBase64?: string
+  ) => Promise<void>;
+  onUpdateTenderRequirements?: (tenderId: string, requirements: TenderRequirement[]) => void;
+  onAttachComplianceDocFromTender?: (docId: string | null, file: File) => Promise<void>;
+  onGoToComplianceDocs?: () => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -156,6 +186,11 @@ export function WorkspaceView({
   currentUserName = "",
   onAssignResponsible,
   onAssumeTender,
+  complianceDocs = [],
+  onExtractEditalRequirements,
+  onUpdateTenderRequirements,
+  onAttachComplianceDocFromTender,
+  onGoToComplianceDocs,
   onNotifyToast,
 }: WorkspaceViewProps) {
   const activePortalFee = getPortalFeeConfig(selectedTender?.portal, portalFees);
@@ -169,6 +204,17 @@ export function WorkspaceView({
   const [pieceText, setPieceText] = useState("");
   const [pendingDeleteTender, setPendingDeleteTender] = useState<Tender | null>(null);
   const [ownerFilter, setOwnerFilter] = useState<string>("TODAS");
+  const [extractingReqs, setExtractingReqs] = useState(false);
+  const [reqSourceText, setReqSourceText] = useState("");
+  const [uploadingReqDocId, setUploadingReqDocId] = useState<string | null>(null);
+  const [newReqCategory, setNewReqCategory] = useState<TenderRequirementCategory>(
+    "Qualificação Técnica"
+  );
+  const [newReqTitle, setNewReqTitle] = useState("");
+  const [newReqDesc, setNewReqDesc] = useState("");
+  const [expandedPricingItemId, setExpandedPricingItemId] = useState<string | null>(null);
+  const [simBidValues, setSimBidValues] = useState<Record<string, number>>({});
+  const [historyNoteInput, setHistoryNoteInput] = useState<Record<string, string>>({});
 
   const activeTeamMembers = teamUsers.filter((u) => u.ativo !== false);
   const filteredTenders = tenders.filter((t) => {
@@ -180,6 +226,9 @@ export function WorkspaceView({
           (t.responsavel_nome || "").trim().toLowerCase() ===
             currentUserName.trim().toLowerCase())
       );
+    }
+    if (ownerFilter === "SEM_RESPONSAVEL") {
+      return !t.responsavel_id && !(t.responsavel_nome || "").trim();
     }
     return t.responsavel_id === ownerFilter || t.responsavel_nome === ownerFilter;
   });
@@ -357,6 +406,23 @@ export function WorkspaceView({
                     (currentUserName &&
                       (t.responsavel_nome || "").trim().toLowerCase() ===
                         currentUserName.trim().toLowerCase())
+                ).length
+              }
+              )
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnerFilter("SEM_RESPONSAVEL")}
+              className={`px-3 py-1 rounded-lg font-bold border cursor-pointer ${
+                ownerFilter === "SEM_RESPONSAVEL"
+                  ? "bg-amber-500 text-white border-amber-500"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              Sem responsável (
+              {
+                tenders.filter(
+                  (t) => !t.responsavel_id && !(t.responsavel_nome || "").trim()
                 ).length
               }
               )
@@ -686,6 +752,7 @@ export function WorkspaceView({
             <div className="flex flex-wrap gap-2 pt-1">
               {[
                 { id: "cotacao" as AnalysisSubTab, label: `Tabela de Cotação (${selectedTender.itens.length})` },
+                { id: "exigencias" as AnalysisSubTab, label: `Exigências do Edital (${(selectedTender.exigenciasEdital || []).length})` },
                 { id: "empenho" as AnalysisSubTab, label: "Entregas & Empenhos" },
                 { id: "riscos" as AnalysisSubTab, label: "Riscos & Habilitação" },
                 { id: "pecas-recursos" as AnalysisSubTab, label: "Peças & Recursos" },
@@ -707,8 +774,604 @@ export function WorkspaceView({
           </div>
 
           {/* SUB-ABA: TABELA DE COTAÇÃO (RESPONSIVA DESKTOP + MOBILE) */}
-          {analysisSubTab === "cotacao" && (
+          {analysisSubTab === "cotacao" &&
+            (() => {
+              const pricingOpts = {
+                alertaMargemMinimaPerc: globalParams.alertaMargemMinimaPerc,
+              };
+              const itemCalcs = selectedTender.itens.map((it) => ({
+                item: it,
+                calc: calcularPrecificacaoItem(
+                  it,
+                  globalParams.defaultImposto,
+                  globalParams.defaultMargem,
+                  activeRole,
+                  activePortalFee,
+                  selectedTender.itens.length,
+                  pricingOpts
+                ),
+              }));
+              const totalRefEdital = itemCalcs.reduce(
+                (s, x) => s + (Number(x.item.valorRef) || 0) * (Number(x.item.qtd) || 1),
+                0
+              );
+              const totalMinLance = itemCalcs.reduce((s, x) => s + x.calc.precoMinimoTotal, 0);
+              const totalLucroEst = itemCalcs.reduce((s, x) => s + x.calc.lucroTotal, 0);
+              const countVerde = itemCalcs.filter(
+                (x) => x.calc.viabilitySemaphore === "verde"
+              ).length;
+              const countAmarelo = itemCalcs.filter(
+                (x) => x.calc.viabilitySemaphore === "amarelo"
+              ).length;
+              const countVermelho = itemCalcs.filter(
+                (x) => x.calc.viabilitySemaphore === "vermelho"
+              ).length;
+              const empresaCustoFixoPerc = Number(globalParams.custoFixoPerc) || 0;
+
+              const renderSemaphoreBadge = (calc: ReturnType<typeof calcularPrecificacaoItem>) => {
+                const status = calc.viabilitySemaphore || "verde";
+                if (status === "vermelho") {
+                  return (
+                    <span
+                      title={calc.viabilityReason}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-bold whitespace-nowrap"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
+                      Inviável / Acima
+                    </span>
+                  );
+                }
+                if (status === "amarelo") {
+                  return (
+                    <span
+                      title={calc.viabilityReason}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold whitespace-nowrap"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                      Atenção
+                    </span>
+                  );
+                }
+                return (
+                  <span
+                    title={calc.viabilityReason}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold whitespace-nowrap"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                    Viável
+                  </span>
+                );
+              };
+
+              const handleSavePricingSnapshot = (
+                item: TenderItem,
+                calc: ReturnType<typeof calcularPrecificacaoItem>
+              ) => {
+                const entry: PricingHistoryEntry = {
+                  id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  timestamp: new Date().toISOString(),
+                  usuario: currentUserName || activeRole,
+                  custoBaseUnitario: Number(calc.custoBaseUnitario.toFixed(2)),
+                  impostoPerc: calc.impostoPerc,
+                  margemPerc: calc.margemPerc,
+                  despesaOperacionalPerc: calc.despesaOperacionalPerc || 0,
+                  precoMinimoUnitario: Number(calc.precoMinimoUnitario.toFixed(2)),
+                  motivo: (historyNoteInput[item.id] || "").trim() || "Revisão de precificação",
+                };
+                const nextHist = [entry, ...(item.historicoPrecificacao || [])].slice(0, 30);
+                onUpdateItem(selectedTender.id, item.id, "historicoPrecificacao", nextHist);
+                setHistoryNoteInput((prev) => ({ ...prev, [item.id]: "" }));
+                onNotifyToast(`Snapshot de precificação salvo no Item #${item.numero}!`);
+              };
+
+              const renderExpandedPricingTools = (
+                item: TenderItem,
+                calc: ReturnType<typeof calcularPrecificacaoItem>,
+                isLocked: boolean
+              ) => {
+                if (expandedPricingItemId !== item.id) return null;
+                const currentSimBid =
+                  simBidValues[item.id] ??
+                  Number(
+                    (
+                      (Number(item.meuLanceAtual) > 0
+                        ? Number(item.meuLanceAtual)
+                        : calc.precoMinimoUnitario) || 0
+                    ).toFixed(2)
+                  );
+                const sim = simulateBidPrice(
+                  item,
+                  currentSimBid,
+                  globalParams.defaultImposto,
+                  globalParams.defaultMargem,
+                  activeRole,
+                  activePortalFee,
+                  selectedTender.itens.length,
+                  pricingOpts
+                );
+                const scenarios = buildBidScenarios(
+                  item,
+                  globalParams.defaultImposto,
+                  globalParams.defaultMargem,
+                  activeRole,
+                  activePortalFee,
+                  selectedTender.itens.length,
+                  pricingOpts
+                );
+                const quoteComparison = compareSupplierQuotes(
+                  item,
+                  suppliers,
+                  globalParams.defaultImposto,
+                  globalParams.defaultMargem,
+                  activeRole,
+                  activePortalFee,
+                  selectedTender.itens.length
+                );
+
+                return (
+                  <div className="mt-3 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4 text-xs">
+                    {/* 1. CUSTOS DETALHADOS & BREAK-EVEN */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <Calculator className="w-3.5 h-3.5 text-[#0077FF]" />
+                          Composição Detalhada de Custos (Item #{item.numero})
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                          Ponto de Equilíbrio (Zero a Zero):{" "}
+                          <strong className="text-slate-900">
+                            {formatCurrency(calc.breakEvenUnitario ?? calc.custoBaseUnitario)}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Seguro Unitário (R$)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={isLocked}
+                            value={item.seguroUnitario ?? 0}
+                            onChange={(e) =>
+                              onUpdateItem(
+                                selectedTender.id,
+                                item.id,
+                                "seguroUnitario",
+                                Math.max(0, Number(e.target.value) || 0)
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Embalagem / Entrega Adic. (R$)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={isLocked}
+                            value={item.custoEntregaAdicional ?? 0}
+                            onChange={(e) =>
+                              onUpdateItem(
+                                selectedTender.id,
+                                item.id,
+                                "custoEntregaAdicional",
+                                Math.max(0, Number(e.target.value) || 0)
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums"
+                          />
+                        </div>
+                        {activeRole !== "tecnico" && (
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                              Despesa Operacional / Fixa (%)
+                            </label>
+                            <div className="flex gap-1.5">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max="35"
+                                value={item.despesaOperacionalPerc ?? 0}
+                                onChange={(e) =>
+                                  onUpdateItem(
+                                    selectedTender.id,
+                                    item.id,
+                                    "despesaOperacionalPerc",
+                                    Math.max(0, Number(e.target.value) || 0)
+                                  )
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold tabular-nums"
+                              />
+                              {empresaCustoFixoPerc > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateItem(
+                                      selectedTender.id,
+                                      item.id,
+                                      "despesaOperacionalPerc",
+                                      empresaCustoFixoPerc
+                                    )
+                                  }
+                                  className="px-2 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                                  title={`Aplicar taxa fixa padrão da empresa (${empresaCustoFixoPerc}%)`}
+                                >
+                                  Usar {empresaCustoFixoPerc}%
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-[11px] flex flex-wrap gap-x-4 gap-y-1 tabular-nums text-slate-700">
+                        <span>
+                          Custo Base: <strong>{formatCurrency(calc.custoBaseUnitario)}</strong>
+                        </span>
+                        {activeRole !== "tecnico" && (
+                          <>
+                            <span>
+                              Impostos ({calc.impostoPerc}%):{" "}
+                              <strong>{formatCurrency(calc.impostoValorUnitario || 0)}</strong>
+                            </span>
+                            <span>
+                              Taxa Portal ({calc.portalPerc}%):{" "}
+                              <strong>{formatCurrency(calc.portalValorUnitario || 0)}</strong>
+                            </span>
+                            {(calc.despesaOperacionalPerc || 0) > 0 && (
+                              <span>
+                                Desp. Operac. ({calc.despesaOperacionalPerc}%):{" "}
+                                <strong>
+                                  {formatCurrency(calc.despesaOperacionalValorUnitario || 0)}
+                                </strong>
+                              </span>
+                            )}
+                          </>
+                        )}
+                        <span className="text-slate-600">· {calc.viabilityReason}</span>
+                      </div>
+                    </div>
+
+                    {/* 2. SIMULADOR DE CENÁRIOS E LANCE (ADMIN / FINANCEIRO) */}
+                    {activeRole !== "tecnico" && (
+                      <div className="p-3.5 rounded-xl bg-white border border-blue-200 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <SlidersHorizontal className="w-3.5 h-3.5 text-[#0077FF]" />
+                            Simulador de Cenários & Rentabilidade de Lance
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {scenarios.map((sc) => (
+                              <button
+                                key={sc.id}
+                                type="button"
+                                onClick={() =>
+                                  setSimBidValues((prev) => ({
+                                    ...prev,
+                                    [item.id]: sc.precoUnitario,
+                                  }))
+                                }
+                                title={sc.descricao}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold tabular-nums cursor-pointer whitespace-nowrap shrink-0 transition ${
+                                  Math.abs(currentSimBid - sc.precoUnitario) < 0.01
+                                    ? "bg-[#041128] text-white border-[#041128]"
+                                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-blue-50"
+                                }`}
+                              >
+                                {sc.label}: {formatCurrency(sc.precoUnitario)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                          <div className="md:col-span-5 space-y-1.5">
+                            <label className="block text-[11px] font-bold text-slate-600">
+                              Simular Preço de Lance Unitário (R$)
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={currentSimBid}
+                                onChange={(e) =>
+                                  setSimBidValues((prev) => ({
+                                    ...prev,
+                                    [item.id]: Math.max(0, Number(e.target.value) || 0),
+                                  }))
+                                }
+                                className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold tabular-nums bg-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateItem(
+                                    selectedTender.id,
+                                    item.id,
+                                    "meuLanceAtual",
+                                    currentSimBid
+                                  );
+                                  onNotifyToast(
+                                    `Lance simulado (${formatCurrency(currentSimBid)}) salvo como lance-alvo do Item #${item.numero}!`
+                                  );
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Fixar como Lance-Alvo
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums">
+                            <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                              <span className="block text-[10px] font-bold text-slate-500">
+                                Margem Efetiva
+                              </span>
+                              <strong
+                                className={`text-sm font-extrabold ${
+                                  sim.viabilitySemaphore === "vermelho"
+                                    ? "text-rose-700"
+                                    : sim.viabilitySemaphore === "amarelo"
+                                      ? "text-amber-700"
+                                      : "text-emerald-700"
+                                }`}
+                              >
+                                {sim.margemEfetivaPerc.toFixed(1)}%
+                              </strong>
+                            </div>
+                            <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                              <span className="block text-[10px] font-bold text-slate-500">
+                                Lucro Total ({item.qtd}x)
+                              </span>
+                              <strong
+                                className={`text-sm font-extrabold ${
+                                  sim.lucroTotal > 0 ? "text-emerald-700" : "text-rose-700"
+                                }`}
+                              >
+                                {formatCurrency(sim.lucroTotal)}
+                              </strong>
+                            </div>
+                            <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                              <span className="block text-[10px] font-bold text-slate-500">
+                                Desconto s/ Edital
+                              </span>
+                              <strong className="text-sm font-extrabold text-slate-800">
+                                {sim.descontoSobreEditalPerc !== null
+                                  ? `${sim.descontoSobreEditalPerc.toFixed(1)}%`
+                                  : "N/D"}
+                              </strong>
+                            </div>
+                            <div
+                              className={`p-2 rounded-lg border ${
+                                sim.viabilitySemaphore === "vermelho"
+                                  ? "bg-rose-50 border-rose-200 text-rose-800"
+                                  : sim.viabilitySemaphore === "amarelo"
+                                    ? "bg-amber-50 border-amber-200 text-amber-900"
+                                    : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              }`}
+                            >
+                              <span className="block text-[10px] font-bold uppercase">
+                                Viabilidade
+                              </span>
+                              <strong className="text-xs font-extrabold uppercase">
+                                {sim.viabilitySemaphore}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-600">{sim.viabilityReason}</p>
+                      </div>
+                    )}
+
+                    {/* 3. COMPARADOR DE FORNECEDORES (COTAÇÕES + CATÁLOGO) */}
+                    {quoteComparison.length > 0 && (
+                      <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                        <span className="font-bold text-slate-900 block">
+                          Comparativo Automático de Fornecedores (Cotações + Catálogo)
+                        </span>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-[11px] min-w-[540px]">
+                            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="p-2 font-bold">Fornecedor</th>
+                                <th className="p-2 font-bold text-right">Custo + Frete</th>
+                                <th className="p-2 font-bold text-right">Preço Mín. Resultante</th>
+                                <th className="p-2 font-bold text-right">Economia</th>
+                                <th className="p-2 font-bold text-right">Ação</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 tabular-nums">
+                              {quoteComparison.map((row) => (
+                                <tr key={row.id} className={row.isMelhorCusto ? "bg-emerald-50/50" : ""}>
+                                  <td className="p-2">
+                                    <span className="font-bold text-slate-900">{row.fornecedor}</span>
+                                    <span className="ml-1.5 text-[10px] text-slate-500">
+                                      ({row.origem === "cotacao-item" ? "Cotado" : "Catálogo"} ·{" "}
+                                      {row.prazoEntrega})
+                                    </span>
+                                    {row.isMelhorCusto && (
+                                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold">
+                                        Melhor
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-2 text-right font-bold text-slate-900">
+                                    {formatCurrency(row.custoLandedUnitario)}
+                                  </td>
+                                  <td className="p-2 text-right font-bold text-[#005FCC]">
+                                    {formatCurrency(row.precoMinimoResultante)}
+                                  </td>
+                                  <td
+                                    className={`p-2 text-right font-bold ${
+                                      row.economiaVsCustoAtual > 0
+                                        ? "text-emerald-700"
+                                        : row.economiaVsCustoAtual < 0
+                                          ? "text-rose-700"
+                                          : "text-slate-400"
+                                    }`}
+                                  >
+                                    {row.economiaVsCustoAtual > 0
+                                      ? `-${formatCurrency(row.economiaVsCustoAtual)}`
+                                      : row.economiaVsCustoAtual < 0
+                                        ? `+${formatCurrency(Math.abs(row.economiaVsCustoAtual))}`
+                                        : "Atual"}
+                                  </td>
+                                  <td className="p-2 text-right">
+                                    {!isLocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onUpdateItem(
+                                            selectedTender.id,
+                                            item.id,
+                                            "custoFornecedor",
+                                            row.precoUnitario
+                                          );
+                                          onUpdateItem(
+                                            selectedTender.id,
+                                            item.id,
+                                            "frete",
+                                            row.frete
+                                          );
+                                          onNotifyToast(
+                                            `Custo de ${row.fornecedor} aplicado (${formatCurrency(
+                                              row.custoLandedUnitario
+                                            )} landed)!`
+                                          );
+                                        }}
+                                        className="px-2 py-1 rounded bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"
+                                      >
+                                        Aplicar
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 4. HISTÓRICO DE ALTERAÇÕES DE PRECIFICAÇÃO */}
+                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-slate-600" />
+                          Histórico de Precificação do Item (
+                          {(item.historicoPrecificacao || []).length})
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={historyNoteInput[item.id] || ""}
+                            onChange={(e) =>
+                              setHistoryNoteInput((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Motivo / observação (opcional)"
+                            className="px-2.5 py-1 rounded-lg border border-slate-300 text-[11px] bg-white w-48"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSavePricingSnapshot(item, calc)}
+                            className="px-2.5 py-1 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Registrar Snapshot
+                          </button>
+                        </div>
+                      </div>
+
+                      {(item.historicoPrecificacao || []).length > 0 ? (
+                        <div className="space-y-1 max-h-36 overflow-y-auto tabular-nums text-[11px]">
+                          {(item.historicoPrecificacao || []).map((hist) => (
+                            <div
+                              key={hist.id}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <span>
+                                <strong>{hist.usuario}</strong> · {hist.motivo || "Alteração"} ·{" "}
+                                <span className="text-slate-500">
+                                  {new Date(hist.timestamp).toLocaleString("pt-BR")}
+                                </span>
+                              </span>
+                              <span>
+                                Base: <strong>{formatCurrency(hist.custoBaseUnitario)}</strong> ·
+                                Margem: <strong>{hist.margemPerc}%</strong> · Mín:{" "}
+                                <strong className="text-[#005FCC]">
+                                  {formatCurrency(hist.precoMinimoUnitario)}
+                                </strong>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Nenhum snapshot registrado ainda para este item.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              return (
             <div className="p-4 sm:p-6 space-y-5">
+              {/* RESUMO EXECUTIVO DE PRECIFICAÇÃO & SEMÁFORO DA LICITAÇÃO */}
+              <div className="p-4 rounded-xl bg-white border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                  <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase">
+                      Ref. Total Edital
+                    </span>
+                    <strong className="text-sm font-extrabold text-slate-900">
+                      {formatCurrency(totalRefEdital)}
+                    </strong>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-blue-50/70 border border-blue-200">
+                    <span className="block text-[10px] font-bold text-[#005FCC] uppercase">
+                      Preço Mín. Global
+                    </span>
+                    <strong className="text-sm font-extrabold text-[#041128]">
+                      {formatCurrency(totalMinLance)}
+                    </strong>
+                  </div>
+                  {activeRole !== "tecnico" && (
+                    <div className="px-3 py-2 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                      <span className="block text-[10px] font-bold text-emerald-800 uppercase">
+                        Lucro Estimado Total
+                      </span>
+                      <strong className="text-sm font-extrabold text-emerald-700">
+                        {formatCurrency(totalLucroEst)}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">
+                    Verde: {countVerde}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 tabular-nums">
+                    Atenção: {countAmarelo}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 tabular-nums">
+                    Inviável: {countVermelho}
+                  </span>
+                </div>
+              </div>
+
               {activeRole !== "tecnico" && (
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="text-xs text-slate-700">
@@ -743,7 +1406,7 @@ export function WorkspaceView({
                     <button
                       type="button"
                       onClick={onApplyBatchMarginAndTax}
-                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer"
+                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Aplicar a Todos os Itens
                     </button>
@@ -760,7 +1423,8 @@ export function WorkspaceView({
                     globalParams.defaultMargem,
                     activeRole,
                     activePortalFee,
-                    selectedTender.itens.length
+                    selectedTender.itens.length,
+                    pricingOpts
                   );
                   const lastPurchase = findLastPurchasePrice(item.descricao);
                   const stockMatch = findStockMatch(item.descricao);
@@ -1003,9 +1667,12 @@ export function WorkspaceView({
 
                       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 tabular-nums">
                         <div className="p-2.5 rounded-lg bg-blue-50/80 border border-blue-100">
-                          <span className="block text-[10px] font-bold uppercase text-[#0062D6]">
-                            Preço Mín. Lance
-                          </span>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="block text-[10px] font-bold uppercase text-[#0062D6]">
+                              Preço Mín. Lance
+                            </span>
+                            {renderSemaphoreBadge(calc)}
+                          </div>
                           <span
                             className={`text-sm font-extrabold ${
                               calc.acimaDoEdital ? "text-rose-600" : "text-[#041128]"
@@ -1031,6 +1698,26 @@ export function WorkspaceView({
                           </div>
                         )}
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedPricingItemId((prev) => (prev === item.id ? null : item.id))
+                        }
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[#0077FF]" />
+                        {expandedPricingItemId === item.id
+                          ? "Ocultar Custos, Simulador & Histórico"
+                          : "Custos, Simulador & Histórico"}
+                        {expandedPricingItemId === item.id ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      {renderExpandedPricingTools(item, calc, isLocked)}
                     </div>
                   );
                 })}
@@ -1073,7 +1760,8 @@ export function WorkspaceView({
                         globalParams.defaultMargem,
                         activeRole,
                         activePortalFee,
-                        selectedTender.itens.length
+                        selectedTender.itens.length,
+                        pricingOpts
                       );
                       const lastPurchase = findLastPurchasePrice(item.descricao);
                       const stockMatch = findStockMatch(item.descricao);
@@ -1275,6 +1963,25 @@ export function WorkspaceView({
                                 );
                               }}
                             />
+
+                            <div className="pt-1 flex flex-wrap items-center gap-2">
+                              {renderSemaphoreBadge(calc)}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedPricingItemId((prev) =>
+                                    prev === item.id ? null : item.id
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                <SlidersHorizontal className="w-3 h-3 text-[#0077FF]" />
+                                {expandedPricingItemId === item.id
+                                  ? "Ocultar Simulador & Custos"
+                                  : "Custos, Simulador & Histórico"}
+                              </button>
+                            </div>
+                            {renderExpandedPricingTools(item, calc, isLocked)}
                           </td>
                           <td className="p-3.5 text-center font-semibold tabular-nums">
                             {item.qtd} <span className="text-slate-400">{item.unidade}</span>
@@ -1394,7 +2101,8 @@ export function WorkspaceView({
                 </table>
               </div>
             </div>
-          )}
+              );
+            })()}
 
           {/* SUB-ABA: ENTREGAS & EMPENHOS (LOGÍSTICA EM 5 ETAPAS + PRAZO + RASTREIO) */}
           {analysisSubTab === "empenho" &&
@@ -1771,6 +2479,382 @@ export function WorkspaceView({
                       com a proposta antes de faturar.
                     </p>
                   </div>
+                </div>
+              );
+            })()}
+
+          {/* SUB-ABA: EXIGÊNCIAS DO EDITAL (CHECKLIST & COFRE) */}
+          {analysisSubTab === "exigencias" &&
+            (() => {
+              const vaultDocs = ensureMandatoryComplianceDocs(complianceDocs);
+              const reqs: TenderRequirement[] =
+                selectedTender.exigenciasEdital && selectedTender.exigenciasEdital.length > 0
+                  ? selectedTender.exigenciasEdital
+                  : getDefaultLei14133Requirements();
+              const sessionDateStr = (selectedTender.dataSessao || "").slice(0, 10);
+              const sessionTimeMs = sessionDateStr
+                ? new Date(`${sessionDateStr}T23:59:59`).getTime()
+                : Date.now();
+
+              const normalizeStr = (s: string) =>
+                s
+                  .toLowerCase()
+                  .normalize("NFD")
+                  .replace(/[\u0300-\u036f]/g, "");
+
+              const matchVaultDoc = (req: TenderRequirement): ComplianceDoc | undefined => {
+                if (req.documentoSugeridoId) {
+                  const direct = vaultDocs.find((d) => d.id === req.documentoSugeridoId);
+                  if (direct) return direct;
+                }
+                const target = normalizeStr(`${req.titulo} ${req.descricao}`);
+                if (target.includes("fgts") || target.includes("crf")) {
+                  return vaultDocs.find((d) => d.id === "fixed-doc-fgts");
+                }
+                if (target.includes("trabalhista") || target.includes("cndt")) {
+                  return vaultDocs.find((d) => d.id === "fixed-doc-cndt");
+                }
+                if (
+                  target.includes("federal") ||
+                  target.includes("pgfn") ||
+                  target.includes("receita") ||
+                  target.includes("inss")
+                ) {
+                  return vaultDocs.find((d) => d.id === "fixed-doc-federal");
+                }
+                if (target.includes("estadual") || target.includes("icms") || target.includes("sefaz")) {
+                  return vaultDocs.find((d) => d.id === "fixed-doc-estadual-ba");
+                }
+                if (target.includes("municipal") || target.includes("iss") || target.includes("mobiliaria")) {
+                  return vaultDocs.find((d) => d.id === "fixed-doc-municipal");
+                }
+                if (
+                  target.includes("contrato social") ||
+                  target.includes("cartao cnpj") ||
+                  target.includes("ato constitutivo") ||
+                  req.categoria === "Habilitação Jurídica"
+                ) {
+                  return vaultDocs.find((d) => d.id === "fixed-doc-contrato-cnpj");
+                }
+                const words = target
+                  .replace(/[^a-z0-9\s]/g, " ")
+                  .split(/\s+/)
+                  .filter((w) => w.length > 3);
+                return vaultDocs.find((d) => {
+                  const dn = normalizeStr(`${d.nome} ${d.orgaoEmissor}`);
+                  const hits = words.filter((w) => dn.includes(w));
+                  return hits.length >= 2;
+                });
+              };
+
+              const evalReq = (req: TenderRequirement) => {
+                const doc = matchVaultDoc(req);
+                const sem = doc ? getComplianceDocSemaphore(doc) : null;
+                if (!doc || !sem?.hasFile) {
+                  return {
+                    status: "missing" as const,
+                    label: "❌ Não temos",
+                    badgeClass: "bg-rose-100 text-rose-800 border-rose-300",
+                    doc,
+                  };
+                }
+                if (doc.validade) {
+                  const valMs = new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime();
+                  if (Number.isFinite(valMs)) {
+                    if (valMs < Date.now() || valMs < sessionTimeMs) {
+                      return {
+                        status: "expiring" as const,
+                        label: "⚠️ Vence antes/na sessão",
+                        badgeClass: "bg-amber-100 text-amber-900 border-amber-300",
+                        doc,
+                      };
+                    }
+                  }
+                }
+                return {
+                  status: "ok" as const,
+                  label: "✅ Atende",
+                  badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-200",
+                  doc,
+                };
+              };
+
+              const evaluations = reqs.map((r) => ({ req: r, evalRes: evalReq(r) }));
+              const aptosCount = evaluations.filter((e) => e.evalRes.status === "ok").length;
+              const criticalRisks = evaluations.filter(
+                (e) => e.req.obrigatorio && e.evalRes.status !== "ok"
+              );
+              const categories: TenderRequirementCategory[] = [
+                "Habilitação Jurídica",
+                "Fiscal, Social e Trabalhista",
+                "Qualificação Técnica",
+                "Qualificação Econômico-Financeira",
+              ];
+
+              return (
+                <div className="p-4 sm:p-6 space-y-5 text-xs">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900 text-sm">
+                          Checklist de Habilitação vs. Cofre da Empresa
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md font-extrabold tabular-nums border ${
+                            aptosCount === reqs.length
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                              : "bg-amber-100 text-amber-900 border-amber-200"
+                          }`}
+                        >
+                          Aptos: {aptosCount} de {reqs.length}
+                        </span>
+                      </div>
+                      <p className="text-slate-600">
+                        Cruzamento automático com validade verificada para a data da sessão (
+                        <strong>{formatShortDate(selectedTender.dataSessao) || "Não definida"}</strong>).
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onExtractEditalRequirements && (
+                        <button
+                          type="button"
+                          disabled={extractingReqs}
+                          onClick={async () => {
+                            setExtractingReqs(true);
+                            try {
+                              await onExtractEditalRequirements(
+                                selectedTender,
+                                reqSourceText.trim() || undefined
+                              );
+                            } finally {
+                              setExtractingReqs(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] disabled:opacity-60 text-white font-bold cursor-pointer"
+                        >
+                          {extractingReqs ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-4 h-4" />
+                          )}
+                          {extractingReqs ? "Extraindo..." : "Extrair Exigências via IA"}
+                        </button>
+                      )}
+                      {onGoToComplianceDocs && (
+                        <button
+                          type="button"
+                          onClick={onGoToComplianceDocs}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                        >
+                          <FileCheck className="w-4 h-4 text-[#0077FF]" /> Abrir Cofre Completo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {criticalRisks.length > 0 && (
+                    <div className="p-4 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 flex items-start gap-2.5">
+                      <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="block text-xs sm:text-sm">
+                          Risco de Inabilitação: {criticalRisks.length} documento(s) obrigatório(s)
+                          pendente(s) ou com validade insuficiente para a sessão!
+                        </strong>
+                        <span className="text-[11px] text-rose-800">
+                          Regularize os itens abaixo antes do envio da proposta/habilitação no portal.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {onExtractEditalRequirements && (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={reqSourceText}
+                        onChange={(e) => setReqSourceText(e.target.value)}
+                        placeholder="(Opcional) Cole aqui a cláusula de habilitação do edital antes de clicar em Extrair via IA..."
+                        className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs"
+                      />
+                    </div>
+                  )}
+
+                  {/* LISTAGEM POR CATEGORIA */}
+                  <div className="space-y-4">
+                    {categories.map((cat) => {
+                      const catItems = evaluations.filter((e) => e.req.categoria === cat);
+                      if (catItems.length === 0) return null;
+                      return (
+                        <div
+                          key={cat}
+                          className="border border-slate-200 rounded-2xl overflow-hidden bg-white"
+                        >
+                          <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                            <span className="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">
+                              {cat}
+                            </span>
+                            <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                              {catItems.filter((x) => x.evalRes.status === "ok").length}/
+                              {catItems.length} ok
+                            </span>
+                          </div>
+                          <div className="divide-y divide-slate-100">
+                            {catItems.map(({ req, evalRes }) => (
+                              <div
+                                key={req.id}
+                                className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                              >
+                                <div className="space-y-0.5 min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-slate-900">{req.titulo}</span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${evalRes.badgeClass}`}
+                                    >
+                                      {evalRes.label}
+                                    </span>
+                                    {req.obrigatorio ? (
+                                      <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">
+                                        Obrigatório
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                        Se exigido
+                                      </span>
+                                    )}
+                                  </div>
+                                  {req.descricao && (
+                                    <p className="text-[11px] text-slate-600">{req.descricao}</p>
+                                  )}
+                                  {evalRes.doc && (
+                                    <p className="text-[11px] text-slate-500 tabular-nums">
+                                      Vínculo Cofre: <strong>{evalRes.doc.nome}</strong> · Validade:{" "}
+                                      <strong>{evalRes.doc.validade || "Permanente"}</strong>
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  {onAttachComplianceDocFromTender && (
+                                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer">
+                                      {uploadingReqDocId === req.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Upload className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>
+                                        {uploadingReqDocId === req.id
+                                          ? "Enviando..."
+                                          : evalRes.status === "ok"
+                                            ? "Atualizar doc"
+                                            : "Enviar documento"}
+                                      </span>
+                                      <input
+                                        type="file"
+                                        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"
+                                        disabled={uploadingReqDocId !== null}
+                                        onChange={async (e) => {
+                                          const f = e.target.files?.[0];
+                                          e.target.value = "";
+                                          if (!f) return;
+                                          setUploadingReqDocId(req.id);
+                                          try {
+                                            await onAttachComplianceDocFromTender(
+                                              evalRes.doc?.id || req.documentoSugeridoId || null,
+                                              f
+                                            );
+                                          } finally {
+                                            setUploadingReqDocId(null);
+                                          }
+                                        }}
+                                        className="hidden"
+                                      />
+                                    </label>
+                                  )}
+                                  {onUpdateTenderRequirements && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateTenderRequirements(
+                                          selectedTender.id,
+                                          reqs.filter((r) => r.id !== req.id)
+                                        )
+                                      }
+                                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      title="Remover exigência"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* ADICIONAR EXIGÊNCIA MANUAL */}
+                  {onUpdateTenderRequirements && (
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                      <span className="font-bold text-slate-800 block">
+                        + Adicionar exigência específica do edital manualmente
+                      </span>
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                        <select
+                          value={newReqCategory}
+                          onChange={(e) =>
+                            setNewReqCategory(e.target.value as TenderRequirementCategory)
+                          }
+                          className="md:col-span-3 px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                        >
+                          {categories.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={newReqTitle}
+                          onChange={(e) => setNewReqTitle(e.target.value)}
+                          placeholder="Ex: Atestado de capacidade >= 50%"
+                          className="md:col-span-4 px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={newReqDesc}
+                          onChange={(e) => setNewReqDesc(e.target.value)}
+                          placeholder="Detalhe / cláusula do edital"
+                          className="md:col-span-3 px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newReqTitle.trim()) return;
+                            const nextReq: TenderRequirement = {
+                              id: `req-${Date.now()}`,
+                              categoria: newReqCategory,
+                              titulo: newReqTitle.trim(),
+                              descricao: newReqDesc.trim(),
+                              obrigatorio: true,
+                            };
+                            onUpdateTenderRequirements(selectedTender.id, [...reqs, nextReq]);
+                            setNewReqTitle("");
+                            setNewReqDesc("");
+                          }}
+                          className="md:col-span-2 px-3 py-2 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer"
+                        >
+                          Adicionar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 bg-amber-50/70 border border-amber-200 rounded-xl px-3.5 py-2">
+                    <strong>Aviso:</strong> Conferência automatizada de apoio conforme Lei 14.133/2021. Sempre confira o texto integral do edital publicado antes de submeter a documentação no portal.
+                  </p>
                 </div>
               );
             })()}

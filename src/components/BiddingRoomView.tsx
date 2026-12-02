@@ -39,10 +39,15 @@ import {
   resolvePortalUrl,
   sanitizeHttpUrl,
 } from "../data/seed";
+import {
+  buildBidScenarios,
+  simulateBidPrice,
+} from "../lib/pricingEngine";
 import type {
   ActiveRole,
   GlobalParams,
   PortalFee,
+  PricingHistoryEntry,
   RbacUser,
   Supplier,
   SupplierQuoteOption,
@@ -75,7 +80,7 @@ interface BiddingRoomViewProps {
     tenderId: string,
     itemId: string,
     field: keyof TenderItem,
-    value: number | string | SupplierQuoteOption[]
+    value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[]
   ) => void;
   onQuickUndercut: (
     tender: Tender,
@@ -155,6 +160,9 @@ export function BiddingRoomView({
           (t.responsavel_nome || "").trim().toLowerCase() ===
             currentUserName.trim().toLowerCase())
       );
+    }
+    if (ownerFilter === "SEM_RESPONSAVEL") {
+      return !t.responsavel_id && !(t.responsavel_nome || "").trim();
     }
     return t.responsavel_id === ownerFilter || t.responsavel_nome === ownerFilter;
   });
@@ -355,6 +363,23 @@ export function BiddingRoomView({
                     (currentUserName &&
                       (t.responsavel_nome || "").trim().toLowerCase() ===
                         currentUserName.trim().toLowerCase())
+                ).length
+              }
+              )
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnerFilter("SEM_RESPONSAVEL")}
+              className={`px-3 py-1 rounded-lg font-bold border cursor-pointer ${
+                ownerFilter === "SEM_RESPONSAVEL"
+                  ? "bg-amber-500 text-white border-amber-500"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              Sem responsável (
+              {
+                tenders.filter(
+                  (t) => !t.responsavel_id && !(t.responsavel_nome || "").trim()
                 ).length
               }
               )
@@ -1100,32 +1125,46 @@ export function BiddingRoomView({
                     <div className="xl:col-span-2 space-y-4">
                       {activeTender.itens.map((item) => {
                         const fee = getPortalFeeConfig(activeTender.portal, portalFees);
+                        const pricingOpts = {
+                          alertaMargemMinimaPerc: globalParams.alertaMargemMinimaPerc,
+                        };
                         const calc = calcularPrecificacaoItem(
                           item,
                           globalParams.defaultImposto,
                           globalParams.defaultMargem,
                           activeRole,
                           fee,
-                          activeTender.itens.length
+                          activeTender.itens.length,
+                          pricingOpts
                         );
 
-                        const custoBase = Number(calc.custoBaseUnitario) || 0;
-                        const deducaoPerc = (calc.impostoPerc + calc.portalPerc) / 100;
                         const meuLance = Number(item.meuLanceAtual) || 0;
-                        const lucroUnitario =
-                          meuLance > 0 ? meuLance * (1 - deducaoPerc) - custoBase : 0;
-                        const lucroTotal = lucroUnitario * (Number(item.qtd) || 1);
-                        const lucroPercVenda =
-                          meuLance > 0 ? (lucroUnitario / meuLance) * 100 : 0;
-
-                        const isGreen = meuLance > 0 && meuLance >= calc.precoMinimoUnitario;
-                        const isYellow =
-                          meuLance > 0 &&
-                          meuLance < calc.precoMinimoUnitario &&
-                          lucroUnitario > 0;
-                        const isRed = meuLance > 0 && lucroUnitario <= 0;
-                        const breakEvenUnit =
-                          1 - deducaoPerc > 0.05 ? custoBase / (1 - deducaoPerc) : custoBase;
+                        const sim = simulateBidPrice(
+                          item,
+                          meuLance,
+                          globalParams.defaultImposto,
+                          globalParams.defaultMargem,
+                          activeRole,
+                          fee,
+                          activeTender.itens.length,
+                          pricingOpts
+                        );
+                        const scenarios = buildBidScenarios(
+                          item,
+                          globalParams.defaultImposto,
+                          globalParams.defaultMargem,
+                          activeRole,
+                          fee,
+                          activeTender.itens.length,
+                          pricingOpts
+                        );
+                        const lucroUnitario = sim.lucroUnitario;
+                        const lucroTotal = sim.lucroTotal;
+                        const lucroPercVenda = sim.margemEfetivaPerc;
+                        const isGreen = meuLance > 0 && sim.viabilitySemaphore === "verde";
+                        const isYellow = meuLance > 0 && sim.viabilitySemaphore === "amarelo";
+                        const isRed = meuLance > 0 && sim.viabilitySemaphore === "vermelho";
+                        const breakEvenUnit = calc.breakEvenUnitario ?? calc.custoBaseUnitario;
 
                         return (
                           <div
@@ -1136,6 +1175,7 @@ export function BiddingRoomView({
                               <div className="space-y-1 max-w-xl">
                                 <span className="inline-block px-2.5 py-0.5 rounded bg-slate-100 text-slate-800 text-xs font-bold tabular-nums">
                                   Item #{item.numero} • {item.qtd} {item.unidade}
+                                  {item.valorRef > 0 && ` • Ref. Edital ${formatCurrency(item.valorRef)}`}
                                 </span>
                                 <p className="text-xs font-semibold text-slate-800 leading-relaxed">
                                   {item.descricao}
@@ -1159,6 +1199,32 @@ export function BiddingRoomView({
                                 </span>
                               </div>
                             </div>
+
+                            {/* CENÁRIOS RÁPIDOS DE ESTRATÉGIA */}
+                            {activeRole !== "tecnico" && (
+                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                <span className="font-bold text-slate-500 uppercase">Cenários:</span>
+                                {scenarios.map((sc) => (
+                                  <button
+                                    key={sc.id}
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateItem(
+                                        activeTender.id,
+                                        item.id,
+                                        "meuLanceAtual",
+                                        sc.precoUnitario
+                                      )
+                                    }
+                                    title={sc.descricao}
+                                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-800 font-bold tabular-nums cursor-pointer transition"
+                                  >
+                                    {sc.label}: {formatCurrency(sc.precoUnitario)} (
+                                    {sc.simulacao.margemEfetivaPerc.toFixed(1)}%)
+                                  </button>
+                                ))}
+                              </div>
+                            )}
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                               {/* MENOR LANCE DO CONCORRENTE + REDUÇÃO RÁPIDA */}
@@ -1244,9 +1310,13 @@ export function BiddingRoomView({
                                   <button
                                     type="button"
                                     onClick={() => onRegisterBidLog(activeTender, item, !isRed)}
-                                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                                    className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer ${
+                                      isRed
+                                        ? "bg-rose-600 hover:bg-rose-700"
+                                        : "bg-emerald-600 hover:bg-emerald-700"
+                                    }`}
                                   >
-                                    Registrar Lance
+                                    {isRed ? "Registrar (Abaixo do Piso)" : "Registrar Lance"}
                                   </button>
                                 </div>
                               </div>
@@ -1261,8 +1331,9 @@ export function BiddingRoomView({
                                     <div className="flex items-center gap-2.5">
                                       <span className="w-3.5 h-3.5 rounded-full bg-emerald-600 ring-4 ring-emerald-200 shrink-0" />
                                       <span className="text-xs font-extrabold">
-                                        SEMÁFORO VERDE — Lance seguro acima ou na margem mínima
-                                        desejada ({calc.margemPerc}%)
+                                        SEMÁFORO VERDE — {sim.viabilityReason}
+                                        {sim.descontoSobreEditalPerc !== null &&
+                                          ` (Desconto ${sim.descontoSobreEditalPerc.toFixed(1)}% s/ edital)`}
                                       </span>
                                     </div>
                                     <span className="text-xs font-extrabold tabular-nums">
@@ -1277,8 +1348,7 @@ export function BiddingRoomView({
                                       <span className="w-3.5 h-3.5 rounded-full bg-amber-500 ring-4 ring-amber-200 shrink-0" />
                                       <span className="text-xs font-extrabold flex items-center gap-1.5">
                                         <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                                        SEMÁFORO AMARELO — Acima do custo + impostos, mas abaixo da
-                                        margem desejada ({calc.margemPerc}%)
+                                        SEMÁFORO AMARELO — {sim.viabilityReason}
                                       </span>
                                     </div>
                                     <span className="text-xs font-extrabold tabular-nums">
@@ -1293,7 +1363,7 @@ export function BiddingRoomView({
                                       <span className="w-3.5 h-3.5 rounded-full bg-white ring-4 ring-rose-400 shrink-0" />
                                       <span className="text-xs font-extrabold flex items-center gap-1.5">
                                         <AlertOctagon className="w-4 h-4 shrink-0" />
-                                        ALERTA DE PREJUÍZO: Abaixo do custo + impostos
+                                        SEMÁFORO VERMELHO — {sim.viabilityReason}
                                       </span>
                                     </div>
                                     <span className="text-xs font-extrabold tabular-nums">
@@ -1303,48 +1373,50 @@ export function BiddingRoomView({
                                 )}
 
                                 {/* CARD DE LUCRO LÍQUIDO ESTIMADO (R$ E %) */}
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs tabular-nums">
-                                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                                    <span className="block text-[10px] font-bold uppercase text-slate-500">
-                                      Lucro Líq. Estimado (Unit.)
-                                    </span>
-                                    <strong
-                                      className={`text-sm font-extrabold ${
-                                        lucroUnitario > 0 ? "text-emerald-700" : "text-rose-700"
-                                      }`}
-                                    >
-                                      {formatCurrency(lucroUnitario)}
-                                    </strong>
+                                {activeRole !== "tecnico" && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs tabular-nums">
+                                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                                      <span className="block text-[10px] font-bold uppercase text-slate-500">
+                                        Lucro Líq. Estimado (Unit.)
+                                      </span>
+                                      <strong
+                                        className={`text-sm font-extrabold ${
+                                          lucroUnitario > 0 ? "text-emerald-700" : "text-rose-700"
+                                        }`}
+                                      >
+                                        {formatCurrency(lucroUnitario)}
+                                      </strong>
+                                    </div>
+                                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                                      <span className="block text-[10px] font-bold uppercase text-slate-500">
+                                        Lucro Líq. Total ({item.qtd} {item.unidade})
+                                      </span>
+                                      <strong
+                                        className={`text-sm font-extrabold ${
+                                          lucroTotal > 0 ? "text-emerald-700" : "text-rose-700"
+                                        }`}
+                                      >
+                                        {formatCurrency(lucroTotal)}
+                                      </strong>
+                                    </div>
+                                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                                      <span className="block text-[10px] font-bold uppercase text-slate-500">
+                                        Margem Líquida Real (%)
+                                      </span>
+                                      <strong
+                                        className={`text-sm font-extrabold ${
+                                          isGreen
+                                            ? "text-emerald-700"
+                                            : isYellow
+                                              ? "text-amber-700"
+                                              : "text-rose-700"
+                                        }`}
+                                      >
+                                        {lucroPercVenda.toFixed(1)}%
+                                      </strong>
+                                    </div>
                                   </div>
-                                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                                    <span className="block text-[10px] font-bold uppercase text-slate-500">
-                                      Lucro Líq. Total ({item.qtd} {item.unidade})
-                                    </span>
-                                    <strong
-                                      className={`text-sm font-extrabold ${
-                                        lucroTotal > 0 ? "text-emerald-700" : "text-rose-700"
-                                      }`}
-                                    >
-                                      {formatCurrency(lucroTotal)}
-                                    </strong>
-                                  </div>
-                                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                                    <span className="block text-[10px] font-bold uppercase text-slate-500">
-                                      Margem Líquida Real (%)
-                                    </span>
-                                    <strong
-                                      className={`text-sm font-extrabold ${
-                                        isGreen
-                                          ? "text-emerald-700"
-                                          : isYellow
-                                            ? "text-amber-700"
-                                            : "text-rose-700"
-                                      }`}
-                                    >
-                                      {lucroPercVenda.toFixed(2)}%
-                                    </strong>
-                                  </div>
-                                </div>
+                                )}
                               </div>
                             )}
                           </div>

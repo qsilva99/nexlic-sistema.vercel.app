@@ -5,21 +5,37 @@ import { AlertTriangle, BellRing, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, 
 import { auth } from "./firebase";
 import { getSupabaseClient, isSupabaseConfigured } from "./lib/supabaseClient";
 import {
+  buildAuditCsv,
+  inferAuditMetadata,
+  sanitizeAuditPayload,
+  saveRichAuditMeta,
+} from "./lib/auditUtils";
+import {
+  deduplicateOpportunities,
+  evaluateOpportunityCompatibility,
+} from "./lib/radarCompatibility";
+import {
   BLOCKED_INACTIVE_USER_MESSAGE,
+  deleteCertidaoInSupabase,
   deleteFinanceiroLancamentoInSupabase,
   deleteFinancialRecordInSupabase,
   deleteInventoryItemInSupabase,
+  deleteOfferAnalysisInSupabase,
   deleteTenderInSupabase,
   deleteWarrantyInSupabase,
   downloadDocumentFromSupabaseStorage,
   fetchAllSupabaseProfiles,
   fetchAllSupabaseWorkspaceData,
   fetchBankConfigsFromSupabase,
+  fetchCertidoesFromSupabase,
   fetchCompanyAndRadarConfigsFromSupabase,
   fetchFinanceiroLancamentosFromSupabase,
+  fetchOfferAnalysesFromSupabase,
+  fetchStoragePreviewObjectUrl,
   fetchUserProfileFromSupabase,
   fetchWarrantiesFromSupabase,
   insertAuditLogInSupabase,
+  recordSupabaseLastAccess,
   seedLocalWorkspaceToSupabase,
   signOutFromSupabase,
   subscribeSupabaseRealtime,
@@ -29,14 +45,17 @@ import {
   uploadDocumentToSupabaseStorage,
   upsertBankAccountsInSupabase,
   upsertBankWebhookInSupabase,
+  upsertCertidaoInSupabase,
   upsertCompanyConfigInSupabase,
   upsertFinanceiroLancamentoInSupabase,
   upsertFinancialRecordInSupabase,
   upsertInventoryItemInSupabase,
+  upsertOfferAnalysisInSupabase,
   upsertRadarKeywordsInSupabase,
   upsertTenderInSupabase,
   upsertWarrantyInSupabase,
 } from "./services/supabaseSync";
+import { localEmissorAdapter, type EmissorNfeStatus } from "./services/emissorAdapter";
 import {
   appendAuditLogInFirestore,
   createArpContractInFirestore,
@@ -76,6 +95,7 @@ import { BiddingRoomView } from "./components/BiddingRoomView";
 import { CompanyView } from "./components/CompanyView";
 import { ComplianceDocsView } from "./components/ComplianceDocsView";
 import { DashboardView } from "./components/DashboardView";
+import type { ExecutiveDrillDownTarget } from "./components/ExecutiveCharts";
 import { FinanceView } from "./components/FinanceView";
 import {
   InventoryView,
@@ -95,10 +115,18 @@ import {
   type ManualTenderDraft,
 } from "./components/Modals";
 import { NfeBillingView } from "./components/NfeBillingView";
+import { OfferAnalyzerView } from "./components/OfferAnalyzerView";
 import { PncpDetailModal } from "./components/PncpDetailModal";
-import { PurchasesView, type SupplierAutoRegisterInfo } from "./components/PurchasesView";
+import {
+  PurchasesView,
+  type EntryInvoicePayload,
+  type ParsedBatchXmlInvoice,
+  type SupplierAutoRegisterInfo,
+} from "./components/PurchasesView";
 import { RadarView } from "./components/RadarView";
-import { Sidebar, TopHeader } from "./components/Sidebar";
+import { Sidebar, TopHeader, type GlobalSearchItem } from "./components/Sidebar";
+import { NexlicIntelligenceView } from "./components/NexlicIntelligenceView";
+import type { AssistantProposedAction } from "./lib/intelligenceContext";
 import {
   SuppliersView,
   type CatalogMaterialSavePayload,
@@ -124,8 +152,10 @@ import {
   INITIAL_USERS,
   buildExactPncpUrl,
   detectarPortalProposta,
+  ensureMandatoryComplianceDocs,
   formatCurrency,
   formatDate,
+  getDefaultLei14133Requirements,
   getPortalFeeConfig,
   playSoftAlertBeep,
   sanitizeHttpUrl,
@@ -135,6 +165,8 @@ import type {
   AnalysisSubTab,
   ArpContract,
   AuditLog,
+  AuditModule,
+  AuditOperation,
   BankAccountPJ,
   BankWebhookConfig,
   CompanyProfile,
@@ -148,10 +180,13 @@ import type {
   InventoryItem,
   InventoryMovement,
   IssuedNfe,
+  OfferAnalysisRecord,
   PncpItemDetail,
   PortalFee,
+  PricingHistoryEntry,
   RadarKeyword,
   RadarOpportunity,
+  RadarWatchlist,
   RbacUser,
   ReceitaCnpjData,
   Supplier,
@@ -161,6 +196,7 @@ import type {
   Tender,
   TenderEmpenho,
   TenderItem,
+  TenderRequirement,
   ToastState,
 } from "./types";
 
@@ -176,15 +212,25 @@ export default function App() {
   const [supabaseProfiles, setSupabaseProfiles] = useState<RbacUser[]>([]);
   const [loadingSupabaseProfiles, setLoadingSupabaseProfiles] = useState(false);
   const [authBlockedError, setAuthBlockedError] = useState<string | null>(null);
+  const [serverMissingSecrets, setServerMissingSecrets] = useState<boolean>(
+    () => !isSupabaseConfigured()
+  );
 
-  // Automatic Admin Session in Local Mode, or Supabase RBAC when authenticated
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authUser, setAuthUser] = useState<RbacUser>(INITIAL_USERS[0]);
-  const [activeRole, setActiveRole] = useState<ActiveRole>("admin");
+  const [authUser, setAuthUser] = useState<RbacUser>({
+    id: "",
+    nome: "Sessão não iniciada",
+    email: "",
+    whatsapp: "",
+    cargo: "",
+    role: "tecnico",
+    isDefaultApprover: false,
+    ativo: false,
+  });
+  const [activeRole, setActiveRole] = useState<ActiveRole>("tecnico");
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [showAuthScreen, setShowAuthScreen] = useState<boolean>(() => isSupabaseConfigured());
+  const [showAuthScreen, setShowAuthScreen] = useState<boolean>(true);
   const [changePasswordModalOpen, setChangePasswordModalOpen] = useState(false);
   const [modalNewPassword, setModalNewPassword] = useState("");
   const [modalConfirmPassword, setModalConfirmPassword] = useState("");
@@ -208,7 +254,9 @@ export default function App() {
   const [company, setCompany] = useState<CompanyProfile>(INITIAL_COMPANY);
   const [users, setUsers] = useState<RbacUser[]>(INITIAL_USERS);
   const [portalFees, setPortalFees] = useState<PortalFee[]>(INITIAL_PORTAL_FEES);
-  const [complianceDocs, setComplianceDocs] = useState<ComplianceDoc[]>(INITIAL_COMPLIANCE_DOCS);
+  const [complianceDocs, setComplianceDocs] = useState<ComplianceDoc[]>(() =>
+    ensureMandatoryComplianceDocs(INITIAL_COMPLIANCE_DOCS)
+  );
   const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
   const [tenders, setTenders] = useState<Tender[]>(INITIAL_TENDERS);
@@ -270,14 +318,43 @@ export default function App() {
           return {
             defaultImposto: Number(parsed.defaultImposto) || 6.0,
             defaultMargem: Number(parsed.defaultMargem) || 18.0,
+            regimeTributario: parsed.regimeTributario ? String(parsed.regimeTributario) : undefined,
+            custoFixoPerc:
+              parsed.custoFixoPerc !== undefined ? Number(parsed.custoFixoPerc) || 0 : undefined,
+            nfeCancelamentoPrazoHoras: Number(parsed.nfeCancelamentoPrazoHoras) || 24,
+            alertaMargemMinimaPerc:
+              parsed.alertaMargemMinimaPerc !== undefined
+                ? Number(parsed.alertaMargemMinimaPerc) || 0
+                : undefined,
           };
         }
       }
     } catch {
       // ignore
     }
-    return { defaultImposto: 6.0, defaultMargem: 18.0 };
+    return { defaultImposto: 6.0, defaultMargem: 18.0, nfeCancelamentoPrazoHoras: 24 };
   });
+  const [offerAnalyses, setOfferAnalyses] = useState<OfferAnalysisRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem("nexlic_offer_analyses");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as OfferAnalysisRecord[];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("nexlic_last_backup_at");
+    } catch {
+      return null;
+    }
+  });
+  const [inactivityModalOpen, setInactivityModalOpen] = useState(false);
+  const [inactivitySecondsLeft, setInactivitySecondsLeft] = useState(120);
 
   // Debounce timers & mutable refs for async cloud mirrors
   const companySaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -286,6 +363,7 @@ export default function App() {
   const portalFeeTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const billingGoalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const profitGoalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const missingTablesToastShownRef = useRef(false);
   const supabaseUserIdRef = useRef<string | undefined>(undefined);
   supabaseUserIdRef.current = supabaseUser?.id;
   const supabaseUserRef = useRef<SupabaseUser | null>(supabaseUser);
@@ -402,33 +480,156 @@ export default function App() {
     [showToast]
   );
 
-  const ensureAdminToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
-    if (authToken && !forceRefresh) return authToken;
-    try {
-      const res = await fetch("/api/auth/auto-admin", { method: "POST" });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { token?: string; user?: RbacUser };
-      if (data.token) {
-        setAuthToken(data.token);
-        if (!supabaseUserIdRef.current && data.user) {
-          setAuthUser(data.user);
-        }
-        return data.token;
+  const latestAuthHeaderRef = useRef<Record<string, string>>({});
+
+  const forceReturnToLogin = useCallback(
+    (reasonMessage?: string) => {
+      latestAuthHeaderRef.current = {};
+      setSupabaseUser(null);
+      setSupabaseRealtimeConnected(false);
+      setSupabaseProfiles([]);
+      setShowAuthScreen(true);
+      if (reasonMessage) {
+        setAuthBlockedError(reasonMessage);
+        showToast(reasonMessage, "error");
       }
-      return null;
-    } catch {
-      return null;
-    }
-  }, [authToken]);
+    },
+    [showToast]
+  );
+
+  const getApiAuthHeaders = useCallback(
+    async (forceRefresh = false): Promise<Record<string, string>> => {
+      const client = getSupabaseClient();
+      if (!client) {
+        setServerMissingSecrets(true);
+        forceReturnToLogin("Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets");
+        return {};
+      }
+      try {
+        const { data } = await client.auth.getSession();
+        let session = data.session;
+
+        const expiresSoon =
+          !session?.access_token ||
+          (typeof session.expires_at === "number" &&
+            session.expires_at * 1000 <= Date.now() + 60_000);
+
+        if (forceRefresh || expiresSoon) {
+          const refreshed = await client.auth.refreshSession();
+          if (!refreshed.error && refreshed.data.session?.access_token) {
+            session = refreshed.data.session;
+          } else if (forceRefresh || !session?.access_token) {
+            session = null;
+          }
+        }
+
+        if (session?.access_token) {
+          const hdrs = { Authorization: `Bearer ${session.access_token}` };
+          latestAuthHeaderRef.current = hdrs;
+          return hdrs;
+        }
+      } catch {
+        // Sem sessão ativa — redireciona para tela de login
+      }
+      forceReturnToLogin("Sua sessão expirou ou não foi iniciada. Faça login novamente no Supabase.");
+      return {};
+    },
+    [forceReturnToLogin]
+  );
+
+  const apiFetch = useCallback(
+    async (input: string, init: RequestInit = {}): Promise<Response> => {
+      const authHeaders = await getApiAuthHeaders(false);
+      if (!authHeaders.Authorization) {
+        throw new Error("Sessão Supabase necessária. Faça login novamente.");
+      }
+
+      const withAuthHeaders = (bearer: string): Headers => {
+        const merged = new Headers(init.headers || {});
+        merged.set("Authorization", bearer);
+        return merged;
+      };
+
+      let response = await fetch(input, {
+        ...init,
+        headers: withAuthHeaders(authHeaders.Authorization),
+      });
+
+      if (response.status === 401) {
+        const refreshed = await getApiAuthHeaders(true);
+        if (refreshed.Authorization) {
+          response = await fetch(input, {
+            ...init,
+            headers: withAuthHeaders(refreshed.Authorization),
+          });
+        }
+        if (response.status === 401) {
+          await signOutFromSupabase().catch(() => {});
+          forceReturnToLogin("Sessão Supabase expirada ou inválida. Faça login novamente.");
+          return response;
+        }
+      }
+
+      if (response.status === 503) {
+        const payload = (await response.clone().json().catch(() => ({}))) as { error?: string };
+        if (
+          payload?.error &&
+          (payload.error.includes("VITE_SUPABASE_URL") ||
+            payload.error.includes("VITE_SUPABASE_ANON_KEY"))
+        ) {
+          setServerMissingSecrets(true);
+          showToast("Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets", "error");
+        }
+      }
+
+      return response;
+    },
+    [getApiAuthHeaders, forceReturnToLogin, showToast]
+  );
 
   useEffect(() => {
-    void ensureAdminToken();
-  }, [ensureAdminToken]);
+    let active = true;
+    void fetch("/api/health")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { supabaseAuthConfigured?: boolean; message?: string } | null) => {
+        if (!active || !data) return;
+        if (data.supabaseAuthConfigured === false) {
+          setServerMissingSecrets(true);
+          const msg =
+            data.message || "Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets";
+          setAuthBlockedError((prev) => prev || msg);
+          showToast(msg, "error");
+        } else if (isSupabaseConfigured()) {
+          setServerMissingSecrets(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [supabaseConfigRevision, showToast]);
+
+  useEffect(() => {
+    if (!supabaseUser) {
+      latestAuthHeaderRef.current = {};
+      return;
+    }
+    const client = getSupabaseClient();
+    if (!client) return;
+    void client.auth.getSession().then(({ data }) => {
+      if (data.session?.access_token) {
+        latestAuthHeaderRef.current = {
+          Authorization: `Bearer ${data.session.access_token}`,
+        };
+      }
+    });
+  }, [supabaseUser]);
 
   const getPncpAuthHeaders = useCallback(
-    (): Record<string, string> =>
-      authToken ? { Authorization: `Bearer ${authToken}` } : {},
-    [authToken]
+    async (forceRefresh = false): Promise<Record<string, string>> => {
+      return getApiAuthHeaders(forceRefresh);
+    },
+    [getApiAuthHeaders]
   );
 
   // RBAC route guard based on activeRole from perfis_usuarios
@@ -439,8 +640,20 @@ export default function App() {
         activeTab
       )
     ) {
+      logAudit("Segurança RBAC", `Tentativa bloqueada de acesso ao módulo "${activeTab}" pelo perfil Técnico.`, {
+        modulo: "Autenticação",
+        operacao: "SYSTEM",
+        registro_id: activeTab,
+        resultado: "bloqueado",
+      });
       setActiveTab("dashboard");
     } else if (activeRole === "financeiro" && activeTab === "auditoria") {
+      logAudit("Segurança RBAC", `Tentativa bloqueada de acesso à Auditoria pelo perfil Financeiro.`, {
+        modulo: "Autenticação",
+        operacao: "SYSTEM",
+        registro_id: "auditoria",
+        resultado: "bloqueado",
+      });
       setActiveTab("dashboard");
     }
   }, [activeRole, activeTab]);
@@ -469,6 +682,9 @@ export default function App() {
       setSupabaseUser(null);
       setSupabaseRealtimeConnected(false);
       setSupabaseProfiles([]);
+      setShowAuthScreen(true);
+      setServerMissingSecrets(true);
+      setAuthBlockedError("Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets");
       return;
     }
 
@@ -478,11 +694,13 @@ export default function App() {
       const sessionUser = data.session?.user ?? null;
       if (!sessionUser) {
         setSupabaseUser(null);
+        setShowAuthScreen(true);
         return;
       }
       try {
         const profile = await fetchUserProfileFromSupabase(client, sessionUser);
         if (!active) return;
+        void recordSupabaseLastAccess(client, sessionUser.id);
         setAuthBlockedError(null);
         setSupabaseUser(sessionUser);
         setAuthUser(profile);
@@ -493,10 +711,8 @@ export default function App() {
         const msg = err instanceof Error ? err.message : "Erro ao consultar perfis_usuarios.";
         setSupabaseUser(null);
         setSupabaseRealtimeConnected(false);
-        if (msg === BLOCKED_INACTIVE_USER_MESSAGE) {
-          setAuthBlockedError(msg);
-          setShowAuthScreen(true);
-        }
+        setShowAuthScreen(true);
+        setAuthBlockedError(msg);
         showToast(msg, "error");
       }
     });
@@ -508,12 +724,15 @@ export default function App() {
         void fetchUserProfileFromSupabase(client, sessionUser)
           .then((profile) => {
             if (!active) return;
+            if (event === "SIGNED_IN" || event === "USER_UPDATED") {
+              void recordSupabaseLastAccess(client, sessionUser.id);
+            }
             setAuthBlockedError(null);
             setSupabaseUser(sessionUser);
             setAuthUser(profile);
             setActiveRole(profile.role);
+            setShowAuthScreen(false);
             if (event === "PASSWORD_RECOVERY") {
-              setShowAuthScreen(false);
               setModalNewPassword("");
               setModalConfirmPassword("");
               setModalPasswordError(null);
@@ -530,15 +749,16 @@ export default function App() {
               err instanceof Error ? err.message : BLOCKED_INACTIVE_USER_MESSAGE;
             setSupabaseUser(null);
             setSupabaseRealtimeConnected(false);
-            if (msg === BLOCKED_INACTIVE_USER_MESSAGE) {
-              setAuthBlockedError(msg);
-              setShowAuthScreen(true);
-            }
+            setShowAuthScreen(true);
+            setAuthBlockedError(msg);
           });
       } else {
+        latestAuthHeaderRef.current = {};
         setSupabaseUser(null);
         setSupabaseRealtimeConnected(false);
         setSupabaseProfiles([]);
+        setActiveRole("tecnico");
+        setShowAuthScreen(true);
       }
     });
 
@@ -571,6 +791,13 @@ export default function App() {
         setInventory(cloud.inventory);
         setFinancialRecords(cloud.financialRecords);
         setAuditLogs(cloud.auditLogs);
+        if (cloud.missingTables.length > 0 && !missingTablesToastShownRef.current) {
+          missingTablesToastShownRef.current = true;
+          showToast(
+            `Tabelas ausentes no Supabase (${cloud.missingTables.join(", ")}). Operando com fallback local seguro.`,
+            "info"
+          );
+        }
       })
       .catch((err) => {
         if (active) {
@@ -591,6 +818,31 @@ export default function App() {
       .catch(() => {
         // Table financeiro_lancamentos may not exist yet before SQL migration
       });
+
+    void fetchOfferAnalysesFromSupabase(client)
+      .then((rows) => {
+        if (!active || rows.length === 0) return;
+        setOfferAnalyses(rows);
+        try {
+          localStorage.setItem("nexlic_offer_analyses", JSON.stringify(rows));
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+
+    void fetchCertidoesFromSupabase(client)
+      .then((rows) => {
+        if (!active || rows === null) return;
+        setComplianceDocs((prev) => {
+          const byId = new Map(prev.map((d) => [d.id, d]));
+          for (const r of rows) {
+            byId.set(r.id, r);
+          }
+          return ensureMandatoryComplianceDocs(Array.from(byId.values()));
+        });
+      })
+      .catch(() => {});
 
     void fetchBankConfigsFromSupabase(client)
       .then(({ accounts, webhook }) => {
@@ -621,7 +873,7 @@ export default function App() {
           setCompany(cloudCompany);
         }
         if (cloudParams) {
-          setGlobalParams(cloudParams);
+          setGlobalParams((prev) => ({ ...prev, ...cloudParams }));
           setBatchMarginInput(cloudParams.defaultMargem);
           setBatchTaxInput(cloudParams.defaultImposto);
         }
@@ -766,6 +1018,48 @@ export default function App() {
           });
         }
       },
+      onCertidaoChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          setComplianceDocs((prev) =>
+            ensureMandatoryComplianceDocs(prev.filter((d) => d.id !== deletedId))
+          );
+          return;
+        }
+        if (row) {
+          setComplianceDocs((prev) => {
+            const exists = prev.some((d) => d.id === row.id);
+            const next = exists ? prev.map((d) => (d.id === row.id ? row : d)) : [row, ...prev];
+            return ensureMandatoryComplianceDocs(next);
+          });
+        }
+      },
+      onOfferAnalysisChange: (eventType, row, deletedId) => {
+        if (eventType === "DELETE" && deletedId) {
+          const cleanId = deletedId.replace(/^offer-analysis-/, "");
+          setOfferAnalyses((prev) => {
+            const next = prev.filter((a) => a.id !== cleanId && a.id !== deletedId);
+            try {
+              localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+          return;
+        }
+        if (row) {
+          setOfferAnalyses((prev) => {
+            const exists = prev.some((a) => a.id === row.id);
+            const next = exists ? prev.map((a) => (a.id === row.id ? row : a)) : [row, ...prev];
+            try {
+              localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        }
+      },
       onAuditChange: (eventType, row, deletedId) => {
         if (eventType === "DELETE" && deletedId) {
           setAuditLogs((prev) => prev.filter((l) => l.id !== deletedId));
@@ -859,7 +1153,7 @@ export default function App() {
       },
       onTenders: (rows) => setTenders(rows),
       onSuppliers: (rows) => setSuppliers(rows),
-      onComplianceDocs: (rows) => setComplianceDocs(rows),
+      onComplianceDocs: (rows) => setComplianceDocs(ensureMandatoryComplianceDocs(rows)),
       onFinancialRecords: (rows) => setFinancialRecords(rows),
       onIssuedNfes: (rows) => setIssuedNfes(rows),
       onPortalFees: (rows) => {
@@ -878,21 +1172,68 @@ export default function App() {
     throw fatalFirestoreError;
   }
 
-  const handleSupabaseSignOut = async () => {
-    if (supabaseUser) {
+  const handleSupabaseSignOut = useCallback(async (reasonMessage?: string) => {
+    setInactivityModalOpen(false);
+    latestAuthHeaderRef.current = {};
+    if (supabaseUserRef.current) {
+      const logoutEntry: AuditLog = {
+        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        user: authUser?.nome || supabaseUserRef.current.email || "Usuário",
+        role: activeRole,
+        process: "Autenticação Supabase",
+        action: reasonMessage
+          ? `Sessão encerrada (${reasonMessage}).`
+          : "Encerrou a sessão manualmente com segurança.",
+        modulo: "Autenticação",
+        operacao: "LOGOUT",
+        registro_id: supabaseUserRef.current.id,
+        origem: "web",
+        resultado: "sucesso",
+      };
+      saveRichAuditMeta(logoutEntry);
+      setAuditLogs((prev) => [logoutEntry, ...prev]);
+      if (supabaseUserIdRef.current) {
+        void insertAuditLogInSupabase(logoutEntry, supabaseUserIdRef.current).catch(() => {});
+      }
       await signOutFromSupabase().catch(() => {});
       setSupabaseUser(null);
       setSupabaseRealtimeConnected(false);
-      setAuthUser(INITIAL_USERS[0]);
-      setActiveRole("admin");
+      setSupabaseProfiles([]);
+      setAuthUser({
+        id: "",
+        nome: "Sessão não iniciada",
+        email: "",
+        whatsapp: "",
+        cargo: "",
+        role: "tecnico",
+        isDefaultApprover: false,
+        ativo: false,
+      });
+      setActiveRole("tecnico");
       setShowAuthScreen(true);
-      showToast("Sessão Supabase encerrada.", "info");
+      showToast(reasonMessage || "Sessão Supabase encerrada.", "info");
     } else {
+      setSupabaseProfiles([]);
+      setActiveRole("tecnico");
       setShowAuthScreen(true);
     }
-  };
+  }, [showToast, authUser?.nome, activeRole]);
 
-  const logAudit = (processName: string, actionDesc: string) => {
+  const logAudit = (
+    processName: string,
+    actionDesc: string,
+    meta?: {
+      modulo?: AuditModule;
+      operacao?: AuditOperation;
+      registro_id?: string;
+      antes?: Record<string, unknown> | null;
+      depois?: Record<string, unknown> | null;
+      origem?: AuditLog["origem"];
+      resultado?: AuditLog["resultado"];
+    }
+  ) => {
+    const inferred = inferAuditMetadata(processName, actionDesc);
     const entry: AuditLog = {
       id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
@@ -900,7 +1241,15 @@ export default function App() {
       role: activeRole,
       process: processName,
       action: actionDesc,
+      modulo: meta?.modulo || inferred.modulo,
+      operacao: meta?.operacao || inferred.operacao,
+      registro_id: meta?.registro_id,
+      antes: meta?.antes !== undefined ? sanitizeAuditPayload(meta.antes) : undefined,
+      depois: meta?.depois !== undefined ? sanitizeAuditPayload(meta.depois) : undefined,
+      origem: meta?.origem || "web",
+      resultado: meta?.resultado || inferred.resultado,
     };
+    saveRichAuditMeta(entry);
     setAuditLogs((prev) => [entry, ...prev]);
     if (workspaceCtx) {
       void appendAuditLogInFirestore(workspaceCtx, entry).catch((e) =>
@@ -922,6 +1271,60 @@ export default function App() {
   const [radarModalidade, setRadarModalidade] = useState("8");
   const [radarNiche, setRadarNiche] = useState("TODOS");
   const [radarKeyword, setRadarKeyword] = useState("");
+  const [radarOrgao, setRadarOrgao] = useState("");
+  const [radarPubStart, setRadarPubStart] = useState("");
+  const [radarPubEnd, setRadarPubEnd] = useState("");
+  const [radarDeadlineFilter, setRadarDeadlineFilter] = useState("TODAS");
+  const [radarApiSource, setRadarApiSource] = useState("API Oficial PNCP (pncp.gov.br)");
+  const [lastConsultedAt, setLastConsultedAt] = useState("");
+  const [radarFavorites, setRadarFavorites] = useState<RadarOpportunity[]>(() => {
+    try {
+      const raw = localStorage.getItem("nexlic_radar_favorites_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as RadarOpportunity[];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [radarWatchlists, setRadarWatchlists] = useState<RadarWatchlist[]>(() => {
+    try {
+      const raw = localStorage.getItem("nexlic_radar_watchlists_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as RadarWatchlist[];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [radarAlertSound, setRadarAlertSound] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem("nexlic_radar_alert_prefs_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sound?: boolean };
+        return Boolean(parsed.sound);
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  });
+  const [radarAlertHighMatchOnly, setRadarAlertHighMatchOnly] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem("nexlic_radar_alert_prefs_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { highMatchOnly?: boolean };
+        return Boolean(parsed.highMatchOnly);
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  });
   const [radarOpportunities, setRadarOpportunities] = useState<RadarOpportunity[]>(
     INITIAL_RADAR_OPPORTUNITIES
   );
@@ -967,12 +1370,102 @@ export default function App() {
   const [onlyNewMatches, setOnlyNewMatches] = useState<boolean>(false);
   const [selectedRadarOpportunity, setSelectedRadarOpportunity] =
     useState<RadarOpportunity | null>(null);
+  const [radarPage, setRadarPage] = useState(1);
+  const [radarTotalPages, setRadarTotalPages] = useState(1);
+  const [radarTotalRecords, setRadarTotalRecords] = useState(0);
+  const radarPageSize = 50;
+  const [batchLoadingProgress, setBatchLoadingProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const radarAbortRef = useRef<AbortController | null>(null);
+  const radarCacheRef = useRef<
+    Map<
+      string,
+      {
+        opportunities: RadarOpportunity[];
+        totalPages: number;
+        totalRecords: number;
+        mode: "live" | "fallback";
+        text: string;
+      }
+    >
+  >(new Map());
 
   // Analisador / Cotação states
   const [selectedTenderId, setSelectedTenderId] = useState<string>("");
   const [analysisSubTab, setAnalysisSubTab] = useState<AnalysisSubTab>("cotacao");
   const [batchMarginInput, setBatchMarginInput] = useState(globalParams.defaultMargem);
   const [batchTaxInput, setBatchTaxInput] = useState(globalParams.defaultImposto);
+
+  // Drill-down filter triggers from Dashboard Executivo
+  const [financeFilterTrigger, setFinanceFilterTrigger] = useState<{
+    key: number;
+    subTab?: "fluxo-caixa" | "banco-conciliacao" | "dre-taxas";
+    lancamentoFilter?: "TODOS" | "PAGAR" | "RECEBER" | "PENDENTE_CONCILIACAO" | "CONCILIADOS";
+    payableFilter?: "TODOS" | "Pago" | "Atrasado" | "Vence Hoje" | "A Vencer";
+    receivableFilter?: "TODOS" | "Recebido" | "Em Atraso" | "Aguardando Órgão";
+    search?: string;
+  } | null>(null);
+  const [inventoryFilterTrigger, setInventoryFilterTrigger] = useState<{
+    key: number;
+    lowStockOnly?: boolean;
+    categoryFilter?: string;
+    searchTerm?: string;
+  } | null>(null);
+  const [docsFilterTrigger, setDocsFilterTrigger] = useState<{
+    key: number;
+    category?: "Todas" | ComplianceDocCategory;
+  } | null>(null);
+  const [atasFilterTrigger, setAtasFilterTrigger] = useState<{
+    key: number;
+    subView?: "arp" | "radar-atas";
+  } | null>(null);
+
+  const handleDashboardDrillDown = useCallback(
+    (target: ExecutiveDrillDownTarget) => {
+      if (
+        activeRole === "tecnico" &&
+        (target.tab === "painel-financeiro" ||
+          target.tab === "faturamento-nfe" ||
+          target.tab === "compras-nfs" ||
+          target.tab === "auditoria" ||
+          target.tab === "perfil-usuarios")
+      ) {
+        return;
+      }
+      if (target.tenderId) {
+        setSelectedTenderId(target.tenderId);
+        setBiddingTenderId(target.tenderId);
+      }
+      if (target.subTab) {
+        setAnalysisSubTab(target.subTab);
+      }
+      const key = Date.now();
+      if (target.tab === "painel-financeiro") {
+        setFinanceFilterTrigger({
+          key,
+          subTab: target.financeSubTab || "fluxo-caixa",
+          lancamentoFilter: target.lancamentoFilter || "TODOS",
+          payableFilter: target.payableFilter || "TODOS",
+          receivableFilter: target.receivableFilter || "TODOS",
+          search: target.search ?? "",
+        });
+      } else if (target.tab === "estoque") {
+        setInventoryFilterTrigger({
+          key,
+          lowStockOnly: Boolean(target.inventoryLowStockOnly),
+          searchTerm: target.search ?? "",
+        });
+      } else if (target.tab === "documentos" && target.docsCategory) {
+        setDocsFilterTrigger({ key, category: target.docsCategory });
+      } else if (target.tab === "atas" && target.atasSubView) {
+        setAtasFilterTrigger({ key, subView: target.atasSubView });
+      }
+      setActiveTab(target.tab);
+    },
+    [activeRole]
+  );
 
   const [showNewTenderModal, setShowNewTenderModal] = useState(false);
   const [newEditalText, setNewEditalText] = useState("");
@@ -982,6 +1475,96 @@ export default function App() {
     name: "",
   });
   const [analyzingEdital, setAnalyzingEdital] = useState(false);
+
+  // Auto-logout por inatividade (30 min = 1800s; aviso em 28 min = 1680s; pausa em operações longas)
+  const isBusyRef = useRef(false);
+  isBusyRef.current = radarLoading || analyzingEdital || Boolean(batchLoadingProgress);
+  const signOutRef = useRef(handleSupabaseSignOut);
+  signOutRef.current = handleSupabaseSignOut;
+
+  const resetInactivityClock = useCallback(() => {
+    try {
+      localStorage.setItem("nexlic_last_activity", String(Date.now()));
+    } catch {
+      // ignore
+    }
+    setInactivityModalOpen(false);
+    setInactivitySecondsLeft(120);
+  }, []);
+
+  useEffect(() => {
+    if (!supabaseUser) {
+      setInactivityModalOpen(false);
+      return;
+    }
+
+    const INACTIVITY_WARN_MS = 28 * 60 * 1000;
+    const INACTIVITY_LIMIT_MS = 30 * 60 * 1000;
+    let lastPing = Date.now();
+    try {
+      localStorage.setItem("nexlic_last_activity", String(lastPing));
+    } catch {
+      // ignore
+    }
+
+    const handleUserActivity = () => {
+      const now = Date.now();
+      if (now - lastPing < 4000) return;
+      lastPing = now;
+      try {
+        localStorage.setItem("nexlic_last_activity", String(now));
+      } catch {
+        // ignore
+      }
+      setInactivityModalOpen(false);
+    };
+
+    const handleStorageSync = (ev: StorageEvent) => {
+      if (ev.key === "nexlic_last_activity" && ev.newValue) {
+        setInactivityModalOpen(false);
+      }
+    };
+
+    const events = ["mousemove", "mousedown", "keydown", "touchstart", "scroll"] as const;
+    events.forEach((evt) => window.addEventListener(evt, handleUserActivity, { passive: true }));
+    window.addEventListener("storage", handleStorageSync);
+
+    const interval = setInterval(() => {
+      if (isBusyRef.current) {
+        const nowStr = String(Date.now());
+        try {
+          localStorage.setItem("nexlic_last_activity", nowStr);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      let lastAct = lastPing;
+      try {
+        const stored = Number(localStorage.getItem("nexlic_last_activity"));
+        if (Number.isFinite(stored) && stored > 0) lastAct = stored;
+      } catch {
+        // ignore
+      }
+      const elapsed = Date.now() - lastAct;
+      if (elapsed >= INACTIVITY_LIMIT_MS) {
+        setInactivityModalOpen(false);
+        void signOutRef.current("Sessão encerrada por inatividade.");
+      } else if (elapsed >= INACTIVITY_WARN_MS) {
+        const secs = Math.max(0, Math.ceil((INACTIVITY_LIMIT_MS - elapsed) / 1000));
+        setInactivitySecondsLeft(secs);
+        setInactivityModalOpen(true);
+      } else {
+        setInactivityModalOpen(false);
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+      events.forEach((evt) => window.removeEventListener(evt, handleUserActivity));
+      window.removeEventListener("storage", handleStorageSync);
+    };
+  }, [supabaseUser]);
 
   const [auditorModal, setAuditorModal] = useState<{
     open: boolean;
@@ -1065,6 +1648,86 @@ export default function App() {
     }).length;
   }, [arpContracts]);
 
+  const globalSearchItems = useMemo<GlobalSearchItem[]>(() => {
+    const items: GlobalSearchItem[] = [];
+    for (const t of tenders) {
+      items.push({
+        id: t.id,
+        title: `${t.numeroPregao} — ${t.orgao}`,
+        subtitle: t.objeto || t.status,
+        category: "Licitação",
+        tab: t.status === "Aprovado para Disputa" ? "sala-lances" : "analisador",
+        tenderId: t.id,
+      });
+    }
+    for (const s of suppliers) {
+      items.push({
+        id: s.id,
+        title: s.nomeFantasia || s.razaoSocial,
+        subtitle: `${s.cnpj || "Sem CNPJ"} • ${s.categoria}`,
+        category: "Fornecedor",
+        tab: "fornecedores",
+      });
+    }
+    for (const it of inventory) {
+      items.push({
+        id: it.id,
+        title: `${it.sku} — ${it.nome}`,
+        subtitle: `${it.quantidadeAtual} ${it.unidade} • ${it.categoria}`,
+        category: "Estoque",
+        tab: "estoque",
+      });
+    }
+    for (const doc of complianceDocs) {
+      items.push({
+        id: doc.id,
+        title: doc.nome,
+        subtitle: `${doc.orgaoEmissor} • Validade: ${doc.validade || "Indeterminada"}`,
+        category: "Documento",
+        tab: "documentos",
+      });
+    }
+    for (const arp of arpContracts) {
+      items.push({
+        id: arp.id,
+        title: `${arp.numeroAta} — ${arp.orgao}`,
+        subtitle: `${arp.objeto} • ${arp.status}`,
+        category: "Ata / Contrato",
+        tab: "atas",
+      });
+    }
+    if (activeRole === "admin" || activeRole === "financeiro") {
+      for (const rec of financialRecords) {
+        items.push({
+          id: rec.id,
+          title: `NF ${rec.numeroNfVenda || rec.numeroNfCompra || "-"} — ${rec.orgao}`,
+          subtitle: `${rec.numeroPregao} • ${formatCurrency(rec.valorVenda || rec.valorCompra)}`,
+          category: "Nota Fiscal",
+          tab: "painel-financeiro",
+        });
+      }
+      for (const lanc of financeiroLancamentos) {
+        items.push({
+          id: lanc.id,
+          title: lanc.descricao,
+          subtitle: `${lanc.contraparte} • ${formatCurrency(lanc.valor)} (${lanc.status})`,
+          category: lanc.tipo === "pagar" ? "A Pagar" : "A Receber",
+          tab: "painel-financeiro",
+        });
+      }
+    }
+    return items;
+  }, [
+    tenders,
+    suppliers,
+    inventory,
+    complianceDocs,
+    arpContracts,
+    financialRecords,
+    financeiroLancamentos,
+    activeRole,
+  ]);
+
   const currentActorName = authUser?.nome || firebaseUser?.displayName || "Administrador";
 
   // Goals, Tender Outcomes, Accounts Receivable & ARP Contracts Handlers
@@ -1119,7 +1782,14 @@ export default function App() {
       target.numeroPregao,
       `Atualizou resultado da licitação para "${resultado}"${
         nextValor > 0 ? ` (${formatCurrency(nextValor)})` : ""
-      }.`
+      }.`,
+      {
+        modulo: "Licitações",
+        operacao: "STATUS",
+        registro_id: target.id,
+        antes: { resultado: target.resultado, valorFinalVencedor: target.valorFinalVencedor },
+        depois: { resultado, valorFinalVencedor: nextValor },
+      }
     );
     showToast(`Resultado atualizado para "${resultado}"!`);
   };
@@ -1140,7 +1810,18 @@ export default function App() {
         showToast(e instanceof Error ? e.message : "Erro ao excluir licitação no Supabase.", "error")
       );
     }
-    logAudit(target.numeroPregao, `Excluiu o processo licitatório ${target.numeroPregao}.`);
+    logAudit(target.numeroPregao, `Excluiu o processo licitatório ${target.numeroPregao}.`, {
+      modulo: "Licitações",
+      operacao: "DELETE",
+      registro_id: target.id,
+      antes: {
+        numeroPregao: target.numeroPregao,
+        orgao: target.orgao,
+        status: target.status,
+        valorEstimado: target.valorEstimado,
+      },
+      depois: null,
+    });
     showToast(`Licitação "${target.numeroPregao}" removida.`, "info");
   };
 
@@ -1458,8 +2139,106 @@ export default function App() {
     showToast("Palavra-chave removida.", "info");
   };
 
+  const handleToggleFavoriteRadar = (op: RadarOpportunity) => {
+    const key = String(op.numeroControlePNCP || op.id).trim().toUpperCase();
+    setRadarFavorites((prev) => {
+      const exists = prev.some(
+        (item) => String(item.numeroControlePNCP || item.id).trim().toUpperCase() === key
+      );
+      const next = exists
+        ? prev.filter(
+            (item) => String(item.numeroControlePNCP || item.id).trim().toUpperCase() !== key
+          )
+        : deduplicateOpportunities([op, ...prev]);
+      try {
+        localStorage.setItem("nexlic_radar_favorites_v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      showToast(
+        exists ? "Oportunidade removida dos Favoritos." : "Oportunidade salva nos Favoritos!",
+        exists ? "info" : "success"
+      );
+      return next;
+    });
+  };
+
+  const handleSaveRadarWatchlist = (nome: string) => {
+    const clean = nome.trim();
+    if (!clean) return;
+    const wl: RadarWatchlist = {
+      id: `wl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      nome: clean,
+      uf: radarUf,
+      modalidade: radarModalidade,
+      portal: radarPortalFilter,
+      niche: radarNiche,
+      keyword: radarKeyword,
+      orgao: radarOrgao,
+      minVal: radarMinVal,
+      maxVal: radarMaxVal,
+      pubStart: radarPubStart || undefined,
+      pubEnd: radarPubEnd || undefined,
+      deadlineFilter: radarDeadlineFilter,
+      criadoEm: new Date().toISOString(),
+    };
+    setRadarWatchlists((prev) => {
+      const next = [wl, ...prev];
+      try {
+        localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToast(`Watchlist "${clean}" salva!`);
+  };
+
+  const handleDeleteRadarWatchlist = (id: string) => {
+    setRadarWatchlists((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      try {
+        localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    showToast("Watchlist removida.", "info");
+  };
+
+  const persistAlertPrefs = (sound: boolean, highMatchOnly: boolean) => {
+    try {
+      localStorage.setItem(
+        "nexlic_radar_alert_prefs_v1",
+        JSON.stringify({ sound, highMatchOnly })
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleRadarAlertSound = (val: boolean) => {
+    setRadarAlertSound(val);
+    persistAlertPrefs(val, radarAlertHighMatchOnly);
+    if (val) {
+      try {
+        playSoftAlertBeep();
+      } catch {
+        // ignore audio policy block
+      }
+    }
+  };
+
+  const handleToggleRadarAlertHighMatchOnly = (val: boolean) => {
+    setRadarAlertHighMatchOnly(val);
+    persistAlertPrefs(radarAlertSound, val);
+  };
+
   const handleUpdateGlobalParams = (patch: Partial<GlobalParams>) => {
     const next: GlobalParams = {
+      ...globalParams,
+      ...patch,
       defaultImposto:
         patch.defaultImposto !== undefined
           ? Math.max(0, Number(patch.defaultImposto) || 0)
@@ -1468,6 +2247,10 @@ export default function App() {
         patch.defaultMargem !== undefined
           ? Math.max(0, Number(patch.defaultMargem) || 0)
           : globalParams.defaultMargem,
+      nfeCancelamentoPrazoHoras:
+        patch.nfeCancelamentoPrazoHoras !== undefined
+          ? Math.max(1, Number(patch.nfeCancelamentoPrazoHoras) || 24)
+          : globalParams.nfeCancelamentoPrazoHoras ?? 24,
     };
     setGlobalParams(next);
     setBatchTaxInput(next.defaultImposto);
@@ -1758,7 +2541,20 @@ export default function App() {
         showToast(e instanceof Error ? e.message : "Erro ao excluir item no Supabase.", "error")
       );
     }
-    logAudit("Estoque", `Excluiu o material ${target?.nome || itemId} do estoque.`);
+    logAudit("Estoque", `Excluiu o material ${target?.nome || itemId} do estoque.`, {
+      modulo: "Estoque",
+      operacao: "DELETE",
+      registro_id: itemId,
+      antes: target
+        ? {
+            sku: target.sku,
+            nome: target.nome,
+            quantidadeAtual: target.quantidadeAtual,
+            custoMedioUnitario: target.custoMedioUnitario,
+          }
+        : null,
+      depois: null,
+    });
     showToast("Item removido do estoque.", "info");
   };
 
@@ -2118,8 +2914,15 @@ export default function App() {
     modalidade?: string;
     niche?: string;
     keyword?: string;
+    orgao?: string;
+    pubStart?: string;
+    pubEnd?: string;
     municipio?: { nome: string; ibge: string } | null;
     silent?: boolean;
+    page?: number;
+    appendMode?: boolean;
+    useCache?: boolean;
+    signal?: AbortSignal;
   }) => {
     const minStr = (overrides?.minVal ?? radarMinVal).trim();
     const maxStr = (overrides?.maxVal ?? radarMaxVal).trim();
@@ -2128,8 +2931,33 @@ export default function App() {
     const modVal = overrides?.modalidade ?? radarModalidade;
     const nicheVal = overrides?.niche ?? radarNiche;
     const kwVal = (overrides?.keyword ?? radarKeyword).trim().toLowerCase();
+    const orgaoVal = (overrides?.orgao ?? radarOrgao).trim().toLowerCase();
+    const pubStartVal = (overrides?.pubStart ?? radarPubStart).trim();
+    const pubEndVal = (overrides?.pubEnd ?? radarPubEnd).trim();
     const munVal =
       overrides && "municipio" in overrides ? overrides.municipio ?? null : radarMunicipio;
+    const targetPage = Math.max(1, Number(overrides?.page ?? 1));
+    const appendMode = Boolean(overrides?.appendMode);
+
+    const filterSig = `${minStr}|${maxStr}|${ufVal}|${munVal?.ibge || ""}|${portalVal}|${modVal}|${nicheVal}|${kwVal}|${orgaoVal}|${pubStartVal}|${pubEndVal}`;
+    const cacheKey = `${filterSig}#p${targetPage}`;
+
+    if (overrides?.useCache && !appendMode) {
+      const cached = radarCacheRef.current.get(cacheKey);
+      if (cached) {
+        setRadarPage(targetPage);
+        setRadarTotalPages(cached.totalPages);
+        setRadarTotalRecords(cached.totalRecords);
+        setRadarOpportunities(cached.opportunities);
+        setRadarStatusBanner({ mode: cached.mode, text: cached.text });
+        return { totalPages: cached.totalPages, totalRecords: cached.totalRecords, fetchedCount: cached.opportunities.length };
+      }
+    }
+
+    if (!appendMode && targetPage === 1 && !overrides?.useCache) {
+      radarCacheRef.current.clear();
+    }
+
     const normCity = (t: string) =>
       t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
     const matchCity = (cityName: string) =>
@@ -2137,6 +2965,31 @@ export default function App() {
 
     const parsedMin = minStr !== "" && Number.isFinite(Number(minStr)) && Number(minStr) > 0 ? Number(minStr) : null;
     const parsedMax = maxStr !== "" && Number.isFinite(Number(maxStr)) && Number(maxStr) > 0 ? Number(maxStr) : null;
+
+    const triggerNewOpportunityAlerts = (ops: RadarOpportunity[], freshIds: string[]) => {
+      if (freshIds.length === 0) return { notifyCount: 0, shouldToast: false };
+      const freshSet = new Set(freshIds);
+      const activeKws = radarKeywords.filter((k) => k.ativo);
+      const relevantFresh = radarAlertHighMatchOnly
+        ? ops.filter((op) => {
+            if (!freshSet.has(op.id)) return false;
+            const c = evaluateOpportunityCompatibility(op, inventory, suppliers, activeKws, portalFees);
+            return c.level === "Alto" || c.matchedKeywords.length > 0;
+          })
+        : ops.filter((op) => freshSet.has(op.id));
+
+      if (relevantFresh.length > 0 && radarAlertSound) {
+        try {
+          playSoftAlertBeep();
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        notifyCount: relevantFresh.length,
+        shouldToast: relevantFresh.length > 0,
+      };
+    };
 
     setRadarLoading(true);
     try {
@@ -2147,61 +3000,105 @@ export default function App() {
         portal: portalVal,
         niche: nicheVal,
         keyword: kwVal,
+        pagina: String(targetPage),
+        tamanhoPagina: String(radarPageSize),
       });
+      if (munVal && ufVal !== "TODOS") qs.set("codigoMunicipioIbge", munVal.ibge);
       if (parsedMin !== null) qs.set("minValue", String(parsedMin));
       if (parsedMax !== null) qs.set("maxValue", String(parsedMax));
+      if (orgaoVal) qs.set("orgao", orgaoVal);
+      if (pubStartVal) qs.set("dataInicial", pubStartVal.replace(/-/g, ""));
+      if (pubEndVal) qs.set("dataFinal", pubEndVal.replace(/-/g, ""));
 
-      const token = await ensureAdminToken().catch(() => null);
-      if (token) {
-        try {
-          let res = await fetch(`/api/pncp/opportunities?${qs.toString()}`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (res.status === 401) {
-            const refreshed = await ensureAdminToken(true).catch(() => null);
-            if (refreshed) {
-              res = await fetch(`/api/pncp/opportunities?${qs.toString()}`, {
-                headers: { Authorization: `Bearer ${refreshed}` },
+      try {
+        const res = await apiFetch(`/api/pncp/opportunities?${qs.toString()}`, {
+          signal: overrides?.signal,
+        });
+        if (res.status === 401 || res.status === 403) {
+          return { totalPages: 1, totalRecords: 0, fetchedCount: 0 };
+        }
+        if (res.ok) {
+          const data = (await res.json()) as {
+            source: string;
+            apiSource?: string;
+            consultedAt?: string;
+            opportunities: RadarOpportunity[];
+            page?: number;
+            totalPages?: number;
+            totalRecords?: number;
+          };
+          if (data.source === "live" && Array.isArray(data.opportunities)) {
+            setRadarApiSource(data.apiSource || "API Oficial PNCP (pncp.gov.br)");
+            setLastConsultedAt(data.consultedAt || new Date().toISOString());
+
+            const filteredOps = deduplicateOpportunities(
+              data.opportunities.filter((o) => matchCity(String(o.municipio || "")))
+            );
+            const totalPgs = Math.max(1, Number(data.totalPages) || 1);
+            const totalRecs = Math.max(
+              filteredOps.length,
+              Number(data.totalRecords) || filteredOps.length
+            );
+            setRadarPage(targetPage);
+            setRadarTotalPages(totalPgs);
+            setRadarTotalRecords(totalRecs);
+
+            let finalCount = filteredOps.length;
+            if (appendMode) {
+              setRadarOpportunities((prev) => {
+                const merged = deduplicateOpportunities([...prev, ...filteredOps]);
+                finalCount = merged.length;
+                return merged;
               });
-            }
-          }
-          if (res.ok) {
-            const data = (await res.json()) as {
-              source: string;
-              opportunities: RadarOpportunity[];
-            };
-            if (data.source === "live" && Array.isArray(data.opportunities)) {
-              data.opportunities = data.opportunities.filter((o) => matchCity(String(o.municipio || "")));
-              const freshIds = markRadarSeenAndComputeNew(data.opportunities);
-              setRadarOpportunities(data.opportunities);
               setRadarStatusBanner({
                 mode: "live",
-                text: `Conectado ao vivo ao PNCP • ${data.opportunities.length} oportunidade(s)${
-                  freshIds.length > 0 ? ` • ${freshIds.length} NOVO(s)` : ""
-                }`,
+                text: `Conectado ao vivo ao PNCP • Página ${targetPage} de ${totalPgs} incorporada (${totalRecs} registros no PNCP)`,
               });
-              if (!overrides?.silent || freshIds.length > 0) {
+            } else {
+              const freshIds = markRadarSeenAndComputeNew(filteredOps);
+              const alertInfo = triggerNewOpportunityAlerts(filteredOps, freshIds);
+              const bannerText = `Conectado ao vivo ao PNCP • Página ${targetPage}/${totalPgs} • ${filteredOps.length} oportunidade(s)${
+                freshIds.length > 0 ? ` • ${freshIds.length} NOVO(s)` : ""
+              }`;
+              radarCacheRef.current.set(cacheKey, {
+                opportunities: filteredOps,
+                totalPages: totalPgs,
+                totalRecords: totalRecs,
+                mode: "live",
+                text: bannerText,
+              });
+              setRadarOpportunities(filteredOps);
+              setRadarStatusBanner({ mode: "live", text: bannerText });
+              if (!overrides?.silent || alertInfo.shouldToast) {
                 showToast(
-                  freshIds.length > 0
-                    ? `${freshIds.length} nova(s) oportunidade(s) detectada(s) no PNCP!`
-                    : data.opportunities.length > 0
-                      ? `${data.opportunities.length} oportunidades reais carregadas do PNCP!`
+                  alertInfo.notifyCount > 0
+                    ? `${alertInfo.notifyCount} nova(s) oportunidade(s) compatível(is) detectada(s) no PNCP!`
+                    : filteredOps.length > 0
+                      ? `${filteredOps.length} oportunidades reais carregadas do PNCP (pág. ${targetPage}/${totalPgs})!`
                       : "Busca concluída no PNCP: 0 resultados para os filtros selecionados.",
-                  data.opportunities.length > 0 ? "success" : "info"
+                  filteredOps.length > 0 ? "success" : "info"
                 );
               }
-              return;
             }
+            return { totalPages: totalPgs, totalRecords: totalRecs, fetchedCount: finalCount };
           }
-        } catch {
-          // Segue para consulta direta PNCP / AllOrigins
         }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") throw err;
+        if (err instanceof Error && err.message.includes("Sessão Supabase necessária")) {
+          return { totalPages: 1, totalRecords: 0, fetchedCount: 0 };
+        }
+        // Segue para consulta direta PNCP / AllOrigins
       }
 
       // 2) Consulta direta na API pública do PNCP + fallback automático via AllOrigins CORS
       const today = new Date();
       const sevenDaysAgo = new Date(today.getTime() - 7 * 24 * 60 * 60 * 1000);
       const fmtDate = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
+      const startYmd = pubStartVal ? pubStartVal.replace(/-/g, "") : fmtDate(sevenDaysAgo);
+      const endYmd = pubEndVal ? pubEndVal.replace(/-/g, "") : fmtDate(today);
+      const dataIniParam = startYmd <= endYmd ? startYmd : endYmd;
+      const dataFimParam = startYmd <= endYmd ? endYmd : startYmd;
       const ufParam = ufVal && ufVal !== "TODOS" ? `&uf=${encodeURIComponent(ufVal)}` : "";
       const modCodes = modVal === "TODOS" ? ["8", "6"] : [modVal || "8"];
 
@@ -2231,13 +3128,14 @@ export default function App() {
         });
       };
 
-      const fetchPncpDirectOrProxy = async (code: string): Promise<Array<Record<string, unknown>>> => {
-        const baseUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${fmtDate(
-          sevenDaysAgo
-        )}&dataFinal=${fmtDate(today)}&codigoModalidadeContratacao=${encodeURIComponent(
+      const fetchPncpDirectOrProxy = async (code: string): Promise<{
+        rows: Array<Record<string, unknown>>;
+        totalPaginas: number;
+        totalRegistros: number;
+      }> => {
+        const baseUrl = `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${dataIniParam}&dataFinal=${dataFimParam}&codigoModalidadeContratacao=${encodeURIComponent(
           code
-        )}${ufParam}&pagina=1&tamanhoPagina=50`;
-        // Com cidade escolhida, tenta filtrar já na API do PNCP; se ela recusar, repete sem o filtro (a cidade é filtrada na tela)
+        )}${ufParam}&pagina=${targetPage}&tamanhoPagina=${radarPageSize}`;
         const urlCandidates =
           munVal && ufVal !== "TODOS"
             ? [`${baseUrl}&codigoMunicipioIbge=${encodeURIComponent(munVal.ibge)}`, baseUrl]
@@ -2246,44 +3144,78 @@ export default function App() {
         let lastStatus = 0;
         for (const pncpUrl of urlCandidates) {
           try {
-            const direct = await fetch(pncpUrl, { headers: { Accept: "application/json" } });
+            const direct = await fetch(pncpUrl, {
+              headers: { Accept: "application/json" },
+              signal: overrides?.signal,
+            });
             if (direct.ok) {
-              const payload = (await direct.json()) as { data?: Array<Record<string, unknown>> };
-              if (Array.isArray(payload.data)) return payload.data;
+              const payload = (await direct.json()) as {
+                data?: Array<Record<string, unknown>>;
+                totalPaginas?: number;
+                totalRegistros?: number;
+              };
+              if (Array.isArray(payload.data)) {
+                return {
+                  rows: payload.data,
+                  totalPaginas: Number(payload.totalPaginas) || 1,
+                  totalRegistros: Number(payload.totalRegistros) || payload.data.length,
+                };
+              }
             } else {
               lastStatus = direct.status;
               continue;
             }
-          } catch {
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") throw err;
             // CORS bloqueado no navegador — tenta proxy público AllOrigins
           }
 
           try {
             const proxiedUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(pncpUrl)}`;
-            const proxyRes = await fetch(proxiedUrl, { headers: { Accept: "application/json" } });
+            const proxyRes = await fetch(proxiedUrl, {
+              headers: { Accept: "application/json" },
+              signal: overrides?.signal,
+            });
             if (proxyRes.ok) {
-              const payload = (await proxyRes.json()) as { data?: Array<Record<string, unknown>> };
-              if (Array.isArray(payload.data)) return payload.data;
+              const payload = (await proxyRes.json()) as {
+                data?: Array<Record<string, unknown>>;
+                totalPaginas?: number;
+                totalRegistros?: number;
+              };
+              if (Array.isArray(payload.data)) {
+                return {
+                  rows: payload.data,
+                  totalPaginas: Number(payload.totalPaginas) || 1,
+                  totalRegistros: Number(payload.totalRegistros) || payload.data.length,
+                };
+              }
             } else {
               lastStatus = proxyRes.status;
             }
-          } catch {
-            // tenta o próximo formato de URL
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") throw err;
           }
         }
         throw new Error(`PNCP / Proxy retornou status ${lastStatus || "desconhecido"}`);
       };
 
       const settled = await Promise.allSettled(modCodes.map((c) => fetchPncpDirectOrProxy(c)));
+      if (overrides?.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
       if (settled.every((r) => r.status === "rejected")) {
         throw new Error("API pública PNCP temporariamente indisponível");
       }
 
       const rawRows: Array<Record<string, unknown>> = [];
       const seen = new Set<string>();
+      let maxTotalPages = 1;
+      let sumTotalRecords = 0;
       for (const r of settled) {
         if (r.status === "fulfilled") {
-          for (const row of r.value) {
+          maxTotalPages = Math.max(maxTotalPages, r.value.totalPaginas || 1);
+          sumTotalRecords += r.value.totalRegistros || 0;
+          for (const row of r.value.rows) {
             const key = String(row.numeroControlePNCP || `${row.anoCompra}-${row.sequencialCompra}`);
             if (!seen.has(key)) {
               seen.add(key);
@@ -2345,60 +3277,168 @@ export default function App() {
             !kwVal ||
             item.objeto.toLowerCase().includes(kwVal) ||
             item.orgao.toLowerCase().includes(kwVal);
-          return matchPortal && matchNiche && matchKw && matchCity(item.municipio);
+          const matchOrgao =
+            !orgaoVal ||
+            item.orgao.toLowerCase().includes(orgaoVal) ||
+            item.cnpjOrgao.toLowerCase().includes(orgaoVal) ||
+            (item.unidadeNome || "").toLowerCase().includes(orgaoVal);
+          return matchPortal && matchNiche && matchKw && matchOrgao && matchCity(item.municipio);
         });
 
-      const freshIds = markRadarSeenAndComputeNew(liveMapped);
-      setRadarOpportunities(liveMapped);
-      setRadarStatusBanner({
-        mode: "live",
-        text: `Conectado ao vivo ao PNCP • ${liveMapped.length} oportunidade(s)${
+      const dedupedLive = deduplicateOpportunities(liveMapped);
+      const finalTotalRecords = Math.max(dedupedLive.length, sumTotalRecords);
+      setRadarPage(targetPage);
+      setRadarTotalPages(maxTotalPages);
+      setRadarTotalRecords(finalTotalRecords);
+      setRadarApiSource("API Pública PNCP (Consulta Direta)");
+      setLastConsultedAt(new Date().toISOString());
+
+      if (appendMode) {
+        setRadarOpportunities((prev) => deduplicateOpportunities([...prev, ...dedupedLive]));
+        setRadarStatusBanner({
+          mode: "live",
+          text: `Conectado ao vivo ao PNCP • Página ${targetPage}/${maxTotalPages} incorporada`,
+        });
+      } else {
+        const freshIds = markRadarSeenAndComputeNew(dedupedLive);
+        const alertInfo = triggerNewOpportunityAlerts(dedupedLive, freshIds);
+        const bannerText = `Conectado ao vivo ao PNCP • Página ${targetPage}/${maxTotalPages} • ${dedupedLive.length} oportunidade(s)${
           freshIds.length > 0 ? ` • ${freshIds.length} NOVO(s)` : ""
-        }`,
-      });
-      if (!overrides?.silent || freshIds.length > 0) {
-        showToast(
-          freshIds.length > 0
-            ? `${freshIds.length} nova(s) oportunidade(s) encontrada(s) no PNCP!`
-            : liveMapped.length > 0
-              ? `${liveMapped.length} oportunidades reais carregadas do PNCP!`
-              : "Busca concluída: 0 oportunidades compatíveis com os filtros informados.",
-          liveMapped.length > 0 ? "success" : "info"
-        );
+        }`;
+        radarCacheRef.current.set(cacheKey, {
+          opportunities: dedupedLive,
+          totalPages: maxTotalPages,
+          totalRecords: finalTotalRecords,
+          mode: "live",
+          text: bannerText,
+        });
+        setRadarOpportunities(dedupedLive);
+        setRadarStatusBanner({ mode: "live", text: bannerText });
+        if (!overrides?.silent || alertInfo.shouldToast) {
+          showToast(
+            alertInfo.notifyCount > 0
+              ? `${alertInfo.notifyCount} nova(s) oportunidade(s) encontrada(s) no PNCP!`
+              : dedupedLive.length > 0
+                ? `${dedupedLive.length} oportunidades reais carregadas do PNCP (pág. ${targetPage}/${maxTotalPages})!`
+                : "Busca concluída: 0 oportunidades compatíveis com os filtros informados.",
+            dedupedLive.length > 0 ? "success" : "info"
+          );
+        }
       }
-    } catch {
-      const filtered = INITIAL_RADAR_OPPORTUNITIES.filter((op) => {
-        const matchMin = parsedMin === null || op.valorEstimado >= parsedMin;
-        const matchMax = parsedMax === null || op.valorEstimado <= parsedMax;
-        const matchUf = ufVal === "TODOS" || op.uf === ufVal;
-        const matchPortal = portalVal === "TODOS" || op.portal === portalVal;
-        const matchNiche = nicheVal === "TODOS" || op.categoria === nicheVal;
-        const matchKw =
-          !kwVal ||
-          op.objeto.toLowerCase().includes(kwVal) ||
-          op.orgao.toLowerCase().includes(kwVal);
-        return matchMin && matchMax && matchUf && matchPortal && matchNiche && matchKw && matchCity(op.municipio);
-      });
-      markRadarSeenAndComputeNew(filtered);
-      setRadarOpportunities(filtered);
-      const rangeLabel =
-        parsedMin !== null || parsedMax !== null
-          ? ` (${parsedMin !== null ? `mín ${formatCurrency(parsedMin)}` : "sem mínimo"} até ${
-              parsedMax !== null ? formatCurrency(parsedMax) : "sem máximo"
-            })`
-          : " (sem restrição de valor)";
-      setRadarStatusBanner({
-        mode: "fallback",
-        text: `Contingência Local Ativa (API PNCP instável) — ${filtered.length} oportunidade(s) compatível(is)${rangeLabel}`,
-      });
-      if (!overrides?.silent) {
-        showToast(
-          `API PNCP instável no momento. Exibindo ${filtered.length} oportunidades da base de contingência.`,
-          "info"
-        );
+      return { totalPages: maxTotalPages, totalRecords: finalTotalRecords, fetchedCount: dedupedLive.length };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return { totalPages: radarTotalPages, totalRecords: radarTotalRecords, fetchedCount: 0 };
       }
+      if (!appendMode) {
+        const filtered = deduplicateOpportunities(
+          INITIAL_RADAR_OPPORTUNITIES.filter((op) => {
+            const matchMin = parsedMin === null || op.valorEstimado >= parsedMin;
+            const matchMax = parsedMax === null || op.valorEstimado <= parsedMax;
+            const matchUf = ufVal === "TODOS" || op.uf === ufVal;
+            const matchPortal = portalVal === "TODOS" || op.portal === portalVal;
+            const matchNiche = nicheVal === "TODOS" || op.categoria === nicheVal;
+            const matchKw =
+              !kwVal ||
+              op.objeto.toLowerCase().includes(kwVal) ||
+              op.orgao.toLowerCase().includes(kwVal);
+            const matchOrgao =
+              !orgaoVal ||
+              op.orgao.toLowerCase().includes(orgaoVal) ||
+              op.cnpjOrgao.toLowerCase().includes(orgaoVal);
+            return (
+              matchMin &&
+              matchMax &&
+              matchUf &&
+              matchPortal &&
+              matchNiche &&
+              matchKw &&
+              matchOrgao &&
+              matchCity(op.municipio)
+            );
+          })
+        );
+        markRadarSeenAndComputeNew(filtered);
+        setRadarPage(1);
+        setRadarTotalPages(1);
+        setRadarTotalRecords(filtered.length);
+        setRadarOpportunities(filtered);
+        setRadarApiSource("Base de Contingência Local (API PNCP instável)");
+        setLastConsultedAt(new Date().toISOString());
+        const rangeLabel =
+          parsedMin !== null || parsedMax !== null
+            ? ` (${parsedMin !== null ? `mín ${formatCurrency(parsedMin)}` : "sem mínimo"} até ${
+                parsedMax !== null ? formatCurrency(parsedMax) : "sem máximo"
+              })`
+            : " (sem restrição de valor)";
+        setRadarStatusBanner({
+          mode: "fallback",
+          text: `Contingência Local Ativa (API PNCP instável) — ${filtered.length} oportunidade(s) compatível(is)${rangeLabel}`,
+        });
+        if (!overrides?.silent) {
+          showToast(
+            `API PNCP instável no momento. Exibindo ${filtered.length} oportunidades da base de contingência.`,
+            "info"
+          );
+        }
+      }
+      return { totalPages: 1, totalRecords: 0, fetchedCount: 0 };
     } finally {
       setRadarLoading(false);
+    }
+  };
+
+  const handleRadarGoToPage = (targetPage: number) => {
+    const safePage = Math.max(1, Math.min(targetPage, Math.max(1, radarTotalPages)));
+    void handleSearchPNCP({ page: safePage, useCache: true });
+  };
+
+  const handleRadarLoadMore = () => {
+    if (radarPage >= radarTotalPages || radarLoading) return;
+    void handleSearchPNCP({ page: radarPage + 1, appendMode: true, silent: true });
+  };
+
+  const handleCancelBatchLoad = () => {
+    if (radarAbortRef.current) {
+      radarAbortRef.current.abort();
+      radarAbortRef.current = null;
+    }
+    setBatchLoadingProgress(null);
+    showToast("Carregamento em lote cancelado.", "info");
+  };
+
+  const handleRadarLoadAll = async () => {
+    if (radarLoading || batchLoadingProgress) return;
+    const maxPagesToLoad = Math.min(20, Math.max(1, radarTotalPages));
+    if (radarPage >= maxPagesToLoad) {
+      showToast("Todas as páginas disponíveis (até 20 págs.) já foram carregadas.", "info");
+      return;
+    }
+    const controller = new AbortController();
+    radarAbortRef.current = controller;
+    const startPage = radarPage + 1;
+    const totalToFetch = maxPagesToLoad - startPage + 1;
+    setBatchLoadingProgress({ current: 0, total: totalToFetch });
+
+    try {
+      let step = 0;
+      for (let p = startPage; p <= maxPagesToLoad; p += 1) {
+        if (controller.signal.aborted) break;
+        step += 1;
+        setBatchLoadingProgress({ current: step, total: totalToFetch });
+        await handleSearchPNCP({
+          page: p,
+          appendMode: true,
+          silent: true,
+          signal: controller.signal,
+        });
+      }
+      if (!controller.signal.aborted) {
+        showToast(`Carregamento em lote concluído até a página ${maxPagesToLoad}!`);
+      }
+    } finally {
+      radarAbortRef.current = null;
+      setBatchLoadingProgress(null);
     }
   };
 
@@ -2406,7 +3446,7 @@ export default function App() {
   handleSearchPncpRef.current = handleSearchPNCP;
 
   useEffect(() => {
-    if (autoRefreshMinutes <= 0) {
+    if (autoRefreshMinutes <= 0 || showAuthScreen) {
       setNextScanSecondsLeft(0);
       return;
     }
@@ -2415,16 +3455,17 @@ export default function App() {
     const timer = setInterval(() => {
       setNextScanSecondsLeft((prev) => {
         if (prev <= 1) {
-          void handleSearchPncpRef.current({ silent: true });
+          void handleSearchPncpRef.current({ silent: true, page: 1 });
           return intervalSeconds;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [autoRefreshMinutes]);
+  }, [autoRefreshMinutes, showAuthScreen]);
 
   const handleClearRadarFilters = () => {
+    radarCacheRef.current.clear();
     setRadarMinVal("");
     setRadarMaxVal("");
     setRadarUf("TODOS");
@@ -2433,7 +3474,12 @@ export default function App() {
     setRadarModalidade("8");
     setRadarNiche("TODOS");
     setRadarKeyword("");
+    setRadarOrgao("");
+    setRadarPubStart("");
+    setRadarPubEnd("");
+    setRadarDeadlineFilter("TODAS");
     setOnlyNewMatches(false);
+    setRadarPage(1);
     void handleSearchPNCP({
       minVal: "",
       maxVal: "",
@@ -2443,7 +3489,43 @@ export default function App() {
       modalidade: "8",
       niche: "TODOS",
       keyword: "",
+      orgao: "",
+      pubStart: "",
+      pubEnd: "",
+      page: 1,
     });
+  };
+
+  const handleApplyRadarWatchlist = (wl: RadarWatchlist) => {
+    radarCacheRef.current.clear();
+    setRadarUf(wl.uf);
+    setRadarModalidade(wl.modalidade);
+    setRadarPortalFilter(wl.portal);
+    setRadarNiche(wl.niche);
+    setRadarKeyword(wl.keyword);
+    setRadarOrgao(wl.orgao);
+    setRadarMinVal(wl.minVal);
+    setRadarMaxVal(wl.maxVal);
+    setRadarPubStart(wl.pubStart || "");
+    setRadarPubEnd(wl.pubEnd || "");
+    setRadarDeadlineFilter(wl.deadlineFilter || "TODAS");
+    setRadarMunicipio(null);
+    setRadarPage(1);
+    void handleSearchPNCP({
+      uf: wl.uf,
+      modalidade: wl.modalidade,
+      portal: wl.portal,
+      niche: wl.niche,
+      keyword: wl.keyword,
+      orgao: wl.orgao,
+      minVal: wl.minVal,
+      maxVal: wl.maxVal,
+      pubStart: wl.pubStart || "",
+      pubEnd: wl.pubEnd || "",
+      municipio: null,
+      page: 1,
+    });
+    showToast(`Watchlist "${wl.nome}" aplicada! Consultando PNCP...`, "info");
   };
 
   const handleImportRadarWithItems = (
@@ -2576,7 +3658,7 @@ export default function App() {
     tenderId: string,
     itemId: string,
     field: keyof TenderItem,
-    value: number | string | SupplierQuoteOption[]
+    value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[]
   ) => {
     const targetTender = tenders.find((t) => t.id === tenderId);
     if (!targetTender) return;
@@ -2634,22 +3716,16 @@ export default function App() {
   };
 
   const handleAnalyzeEditalWithAI = async (linkDisputa?: string) => {
-    const token = await ensureAdminToken();
-    if (!token) {
-      showToast("Sessão com o servidor indisponível.", "error");
-      return;
-    }
     if (!newEditalText.trim() && !newEditalPdf.base64) {
       showToast("Cole o texto do edital ou anexe um arquivo PDF primeiro.", "error");
       return;
     }
     setAnalyzingEdital(true);
     try {
-      let response = await fetch("/api/analyze-bid", {
+      const response = await apiFetch("/api/analyze-bid", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           editalText: newEditalText,
@@ -2659,27 +3735,17 @@ export default function App() {
           defaultMargem: globalParams.defaultMargem,
         }),
       });
-      if (response.status === 401) {
-        const refreshed = await ensureAdminToken(true);
-        if (refreshed) {
-          response = await fetch("/api/analyze-bid", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${refreshed}`,
-            },
-            body: JSON.stringify({
-              editalText: newEditalText,
-              portal: newEditalPortal,
-              pdfBase64: newEditalPdf.base64 || undefined,
-              defaultImposto: globalParams.defaultImposto,
-              defaultMargem: globalParams.defaultMargem,
-            }),
-          });
-        }
-      }
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
+        if (response.status === 401) {
+          throw new Error("Sessão expirada. Entre novamente no Supabase Auth.");
+        }
+        if (response.status === 503) {
+          throw new Error(
+            (err as { error?: string }).error ||
+              "Serviço de IA indisponível no servidor (verifique GEMINI_API_KEY)."
+          );
+        }
         throw new Error((err as { error?: string }).error || "Falha na análise IA");
       }
       const parsed = (await response.json()) as {
@@ -2916,40 +3982,26 @@ export default function App() {
   };
 
   const handleRunAdAuditor = async () => {
-    const token = await ensureAdminToken();
-    if (!token || !auditorModal.adText.trim() || !auditorModal.item) return;
+    if (!auditorModal.adText.trim() || !auditorModal.item) return;
     setAuditorModal((prev) => ({ ...prev, loading: true, result: null }));
     try {
-      let res = await fetch("/api/audit-ad", {
+      const res = await apiFetch("/api/audit-ad", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           itemDescription: auditorModal.item.descricao,
           adText: auditorModal.adText,
         }),
       });
-      if (res.status === 401) {
-        const refreshed = await ensureAdminToken(true);
-        if (refreshed) {
-          res = await fetch("/api/audit-ad", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${refreshed}`,
-            },
-            body: JSON.stringify({
-              itemDescription: auditorModal.item.descricao,
-              adText: auditorModal.adText,
-            }),
-          });
-        }
-      }
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error((err as { error?: string }).error || "Falha ao auditar anúncio");
+        throw new Error(
+          res.status === 401
+            ? "Sessão expirada. Faça login novamente no Supabase Auth."
+            : (err as { error?: string }).error || "Falha ao auditar anúncio"
+        );
       }
       const data = (await res.json()) as { verdict: string; explanation: string };
       setAuditorModal((prev) => ({
@@ -3168,24 +4220,33 @@ export default function App() {
 
     logAudit(
       `Lote (${idsToApprove.length} licitações)`,
-      `Aprovou ${idsToApprove.length} cotação(ões) em lote para disputa.`
+      `Aprovou ${idsToApprove.length} cotação(ões) em lote para disputa.`,
+      {
+        modulo: "Financeiro",
+        operacao: "APPROVE",
+        registro_id: idsToApprove.join(","),
+        depois: { aprovados: idsToApprove, aprovadoPor: approver, dataAprovacao: approvedAt },
+      }
     );
     showToast(`${idsToApprove.length} cotação(ões) aprovada(s) para disputa!`);
   };
 
-  const handleExportAuditCSV = () => {
-    const header = "Data_Hora;Usuario;Perfil;Processo;Acao\n";
-    const rows = auditLogs
-      .map((l) => `${formatDate(l.timestamp)};${l.user};${l.role};${l.process};${l.action}`)
-      .join("\n");
-    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
+  const handleExportAuditCSV = (logsToExport?: AuditLog[]) => {
+    const dataset = logsToExport && logsToExport.length >= 0 ? logsToExport : auditLogs;
+    const csvContent = buildAuditCsv(dataset, formatDate);
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = `Relatorio_Auditoria_NEXLIC_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast("Relatório de auditoria exportado em CSV!");
+    logAudit(
+      "Auditoria",
+      `Exportou relatório de auditoria em CSV (${dataset.length} registro(s)).`,
+      { modulo: "Empresa & Usuários", operacao: "EXPORT", registro_id: `csv-${dataset.length}` }
+    );
+    showToast(`Relatório de auditoria exportado em CSV (${dataset.length} registros)!`);
   };
 
   const handleLookupReceitaCnpj = async (cnpj: string): Promise<ReceitaCnpjData | null> => {
@@ -3222,6 +4283,15 @@ export default function App() {
       cep: String(d.cep || ""),
       telefone: String(d.ddd_telefone_1 || ""),
       email: String(d.email || ""),
+      socios: Array.isArray(d.qsa)
+        ? (d.qsa as Array<Record<string, unknown>>)
+            .map((s) => ({
+              nome: String(s?.nome_socio || s?.nome || "").trim(),
+              qualificacao: s?.qualificacao_socio ? String(s.qualificacao_socio) : undefined,
+            }))
+            .filter((s) => Boolean(s.nome))
+        : [],
+      consultadoEm: new Date().toISOString(),
       fonte: `${fonte} • consultado em ${stamp}`,
     });
 
@@ -3270,17 +4340,16 @@ export default function App() {
 
     // 3) Servidor do app (só existe quando o app roda com server.ts, como no AI Studio)
     try {
-      const token = await ensureAdminToken().catch(() => null);
-      if (token) {
-        const r = await fetchJson(`/api/receita/cnpj/${clean}`, { Authorization: `Bearer ${token}` });
-        if (r.ok && r.body) {
-          const data = r.body as unknown as ReceitaCnpjData;
-          showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
-          return data;
+      const res = await apiFetch(`/api/receita/cnpj/${clean}`);
+      if (res.ok) {
+        const body = (await res.json().catch(() => null)) as ReceitaCnpjData | null;
+        if (body) {
+          showToast(`Receita Federal: ${body.razaoSocial} (${body.situacaoCadastral})`);
+          return body;
         }
       }
     } catch {
-      // sem servidor
+      // sem servidor ou sessão expirada
     }
 
     showToast(
@@ -3292,10 +4361,42 @@ export default function App() {
     return null;
   };
 
+  const handleUpdateComplianceValidity = (docId: string, validade: string) => {
+    const existing = complianceDocs.find((d) => d.id === docId);
+    const updated: ComplianceDoc | undefined = existing ? { ...existing, validade } : undefined;
+    setComplianceDocs((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, validade } : d))
+    );
+    if (workspaceCtx) {
+      void updateComplianceValidityInFirestore(workspaceCtx, docId, validade).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao atualizar validade.", "error")
+      );
+    }
+    if (supabaseUserIdRef.current && updated) {
+      void upsertCertidaoInSupabase(updated).catch(() => {});
+    }
+  };
+
+  const handleUpdateComplianceEmission = (docId: string, emissao: string) => {
+    const existing = complianceDocs.find((d) => d.id === docId);
+    const updated: ComplianceDoc | undefined = existing ? { ...existing, emissao } : undefined;
+    setComplianceDocs((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, emissao } : d))
+    );
+    if (workspaceCtx && updated) {
+      void upsertComplianceDocInFirestore(workspaceCtx, updated, false).catch(() => {});
+    }
+    if (supabaseUserIdRef.current && updated) {
+      void upsertCertidaoInSupabase(updated).catch(() => {});
+    }
+  };
+
   const handleUpdateComplianceCategory = (
     docId: string,
     categoria: ComplianceDocCategory
   ) => {
+    const existing = complianceDocs.find((d) => d.id === docId);
+    const updated: ComplianceDoc | undefined = existing ? { ...existing, categoria } : undefined;
     setComplianceDocs((prev) =>
       prev.map((d) => (d.id === docId ? { ...d, categoria } : d))
     );
@@ -3304,7 +4405,39 @@ export default function App() {
         showToast(e instanceof Error ? e.message : "Erro ao atualizar categoria.", "error")
       );
     }
+    if (supabaseUserIdRef.current && updated) {
+      void upsertCertidaoInSupabase(updated).catch(() => {});
+    }
     showToast(`Categoria atualizada para "${categoria}".`);
+  };
+
+  const handleDeleteComplianceDoc = (docId: string) => {
+    const target = complianceDocs.find((d) => d.id === docId);
+    setComplianceDocs((prev) =>
+      ensureMandatoryComplianceDocs(prev.filter((d) => d.id !== docId))
+    );
+    if (workspaceCtx) {
+      void deleteComplianceDocInFirestore(workspaceCtx, docId).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao excluir documento.", "error")
+      );
+    }
+    if (supabaseUserIdRef.current) {
+      void deleteCertidaoInSupabase(docId).catch(() => {});
+    }
+    logAudit(
+      "Cofre de Habilitação",
+      `Removeu o documento "${target?.nome || docId}" do cofre.`,
+      {
+        modulo: "Documentação",
+        operacao: "DELETE",
+        registro_id: docId,
+        antes: target
+          ? { nome: target.nome, categoria: target.categoria, validade: target.validade }
+          : null,
+        depois: null,
+      }
+    );
+    showToast("Documento removido.", "info");
   };
 
   const handleAttachAndReadComplianceDoc = async (
@@ -3312,107 +4445,147 @@ export default function App() {
     file: File,
     categoria?: ComplianceDocCategory
   ): Promise<void> => {
-    const token = await ensureAdminToken();
-    if (!token) return;
     if (file.size > 10 * 1024 * 1024) {
       showToast("Arquivo muito grande. Selecione um documento de até 10 MB.", "error");
       return;
     }
 
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("Falha ao ler arquivo."));
-      reader.readAsDataURL(file);
-    });
-
-    let uploadedStoragePath: string | undefined;
-    if (supabaseUserIdRef.current) {
-      try {
-        const up = await uploadDocumentToSupabaseStorage(
-          file,
-          `habilitacao/${docId || "novo"}`
-        );
-        uploadedStoragePath = up.path;
-      } catch {
-        // Segue com leitura IA e armazenamento local/Firestore caso bucket não esteja criado
-      }
-    }
-
-    const targetDoc = docId ? complianceDocs.find((d) => d.id === docId) : undefined;
-    const mimeType = file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/png");
-
     try {
-      const res = await fetch("/api/read-compliance-doc", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          fileBase64: dataUrl,
-          mimeType,
-          fileName: file.name,
-          docName: targetDoc?.nome,
-        }),
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Falha ao ler arquivo."));
+        reader.readAsDataURL(file);
       });
 
-      const data = (await res.json().catch(() => ({}))) as {
+      let uploadedStoragePath: string | undefined;
+      if (supabaseUserIdRef.current) {
+        try {
+          const up = await uploadDocumentToSupabaseStorage(
+            file,
+            `habilitacao/${docId || "novo"}`
+          );
+          uploadedStoragePath = up.path;
+        } catch {
+          // Segue com armazenamento local/Firestore/certidoes caso bucket ainda não exista
+        }
+      }
+
+      const targetDoc = docId ? complianceDocs.find((d) => d.id === docId) : undefined;
+      const mimeType =
+        file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/png");
+
+      type AiCompliancePayload = {
         nome?: string;
         orgaoEmissor?: string;
         emissao?: string;
         validade?: string;
         codigoAutenticacao?: string;
         observacao?: string;
-        error?: string;
       };
+      let aiData: AiCompliancePayload | null = null;
+      let aiSkippedReason: string | null = null;
 
-      if (!res.ok) {
-        throw new Error(data.error || "Não foi possível ler a validade do documento.");
+      try {
+        const res = await apiFetch("/api/read-compliance-doc", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            fileBase64: dataUrl,
+            mimeType,
+            fileName: file.name,
+            docName: targetDoc?.nome,
+          }),
+        });
+        if (res.ok) {
+          aiData = (await res.json().catch(() => null)) as AiCompliancePayload | null;
+        } else {
+          aiSkippedReason = "leitura automática por IA indisponível neste servidor";
+        }
+      } catch {
+        aiSkippedReason = "anexado sem leitura automática por IA";
       }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
 
       if (docId && targetDoc) {
         const updatedDoc: ComplianceDoc = {
           ...targetDoc,
           categoria: categoria || targetDoc.categoria || "Certidões Negativas",
-          emissao: data.emissao || targetDoc.emissao,
-          validade: data.validade || targetDoc.validade,
-          orgaoEmissor: data.orgaoEmissor || targetDoc.orgaoEmissor,
+          emissao: aiData?.emissao || targetDoc.emissao || todayIso,
+          validade: aiData?.validade || targetDoc.validade,
+          orgaoEmissor: aiData?.orgaoEmissor || targetDoc.orgaoEmissor,
           arquivoNome: file.name,
           arquivoDataUrl: dataUrl,
           arquivoPath: uploadedStoragePath || targetDoc.arquivoPath,
-          codigoAutenticacao: data.codigoAutenticacao || targetDoc.codigoAutenticacao,
-          observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
+          codigoAutenticacao: aiData?.codigoAutenticacao || targetDoc.codigoAutenticacao,
+          observacaoLeitura:
+            aiData?.observacao ||
+            (aiSkippedReason
+              ? `Anexado (${aiSkippedReason}).`
+              : "Arquivo anexado."),
         };
-        setComplianceDocs((prev) => prev.map((d) => (d.id === docId ? updatedDoc : d)));
+        setComplianceDocs((prev) =>
+          ensureMandatoryComplianceDocs(prev.map((d) => (d.id === docId ? updatedDoc : d)))
+        );
         if (workspaceCtx) {
-          await upsertComplianceDocInFirestore(workspaceCtx, updatedDoc, false);
+          await upsertComplianceDocInFirestore(workspaceCtx, updatedDoc, false).catch(() => {});
         }
-        logAudit("Documentos", `Anexou ${file.name} em "${targetDoc.nome}". Validade detectada: ${data.validade}.`);
+        if (supabaseUserIdRef.current) {
+          await upsertCertidaoInSupabase(updatedDoc).catch(() => {});
+        }
+        logAudit(
+          "Documentos",
+          `Anexou ${file.name} em "${targetDoc.nome}"${
+            updatedDoc.validade ? ` (validade: ${updatedDoc.validade})` : ""
+          }.`
+        );
+        showToast(
+          aiData?.validade
+            ? `Documento lido e salvo! Validade: ${aiData.validade}`
+            : `Documento "${file.name}" anexado e salvo${
+                uploadedStoragePath ? " na nuvem" : ""
+              }!`
+        );
       } else {
         const newDoc: ComplianceDoc = {
           id: `doc-${Date.now()}`,
-          nome: data.nome || file.name,
+          nome: aiData?.nome || file.name,
           categoria: categoria || "Certidões Negativas",
-          orgaoEmissor: data.orgaoEmissor || "Órgão Emissor",
-          emissao: data.emissao || new Date().toISOString().slice(0, 10),
-          validade: data.validade || new Date().toISOString().slice(0, 10),
+          orgaoEmissor: aiData?.orgaoEmissor || "Órgão Emissor",
+          emissao: aiData?.emissao || todayIso,
+          validade: aiData?.validade || "",
           arquivoNome: file.name,
           arquivoDataUrl: dataUrl,
           arquivoPath: uploadedStoragePath,
-          codigoAutenticacao: data.codigoAutenticacao || "",
-          observacaoLeitura: data.observacao || "Lido automaticamente via IA.",
+          codigoAutenticacao: aiData?.codigoAutenticacao || "",
+          observacaoLeitura:
+            aiData?.observacao ||
+            (aiSkippedReason ? `Anexado (${aiSkippedReason}).` : "Arquivo anexado."),
         };
-        setComplianceDocs((prev) => [newDoc, ...prev]);
+        setComplianceDocs((prev) => ensureMandatoryComplianceDocs([newDoc, ...prev]));
         if (workspaceCtx) {
-          await upsertComplianceDocInFirestore(workspaceCtx, newDoc, true);
+          await upsertComplianceDocInFirestore(workspaceCtx, newDoc, true).catch(() => {});
         }
-        logAudit("Documentos", `Adicionou documento "${newDoc.nome}" (${newDoc.categoria}) com validade ${newDoc.validade}.`);
+        if (supabaseUserIdRef.current) {
+          await upsertCertidaoInSupabase(newDoc).catch(() => {});
+        }
+        logAudit(
+          "Documentos",
+          `Adicionou documento "${newDoc.nome}" (${newDoc.categoria})${
+            newDoc.validade ? ` com validade ${newDoc.validade}` : ""
+          }.`
+        );
+        showToast(
+          aiData?.validade
+            ? `Documento lido e salvo! Validade: ${aiData.validade}`
+            : `Documento "${newDoc.nome}" salvo com sucesso!`
+        );
       }
-
-      showToast(`Documento lido e salvo! Validade: ${data.validade}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erro ao ler documento.", "error");
+      showToast(err instanceof Error ? err.message : "Erro ao anexar documento.", "error");
     }
   };
 
@@ -3421,14 +4594,11 @@ export default function App() {
     password: string,
     fileName: string
   ): Promise<boolean> => {
-    const token = await ensureAdminToken();
-    if (!token) return false;
     try {
-      const res = await fetch("/api/certificate/inspect", {
+      const res = await apiFetch("/api/certificate/inspect", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ pfxBase64, password, fileName }),
       });
@@ -3437,7 +4607,12 @@ export default function App() {
         error?: string;
       };
       if (!res.ok || !data.certificate) {
-        showToast(data.error || "Erro ao validar certificado A1.", "error");
+        showToast(
+          res.status === 401
+            ? "Sessão expirada. Entre novamente no Supabase Auth."
+            : data.error || "Erro ao validar certificado A1.",
+          "error"
+        );
         return false;
       }
       setCertificate(data.certificate);
@@ -3450,19 +4625,22 @@ export default function App() {
       );
       showToast(`Certificado Digital validado: ${data.certificate.titular}`);
       return true;
-    } catch {
-      showToast("Erro de comunicação ao validar certificado.", "error");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Erro de comunicação ao validar certificado.",
+        "error"
+      );
       return false;
     }
   };
 
   const handleRemoveCertificate = async (): Promise<void> => {
-    const token = await ensureAdminToken();
-    if (token) {
-      await fetch("/api/certificate", {
+    try {
+      await apiFetch("/api/certificate", {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
+      });
+    } catch {
+      return;
     }
     setCertificate(null);
     if (workspaceCtx) {
@@ -3555,7 +4733,22 @@ export default function App() {
     }
     logAudit(
       target?.numeroPregao || "Financeiro",
-      `Removeu lançamento fiscal ${target?.numeroNfVenda || target?.numeroNfCompra || recordId}.`
+      `Removeu lançamento fiscal ${target?.numeroNfVenda || target?.numeroNfCompra || recordId}.`,
+      {
+        modulo: "Financeiro",
+        operacao: "DELETE",
+        registro_id: recordId,
+        antes: target
+          ? {
+              numeroNfCompra: target.numeroNfCompra,
+              numeroNfVenda: target.numeroNfVenda,
+              fornecedor: target.fornecedor,
+              valorCompra: target.valorCompra,
+              valorVenda: target.valorVenda,
+            }
+          : null,
+        depois: null,
+      }
     );
     showToast("Lançamento fiscal removido.", "info");
   };
@@ -3568,6 +4761,822 @@ export default function App() {
         err instanceof Error ? err.message : "Erro ao baixar arquivo do Supabase Storage.",
         "error"
       );
+    }
+  };
+
+  const handlePreviewStorageFile = async (
+    storagePath: string
+  ): Promise<{ url: string; mimeType: string }> => {
+    return await fetchStoragePreviewObjectUrl(storagePath);
+  };
+
+  const handleAssignResponsible = (
+    tenderId: string,
+    user: { id: string; nome: string; cargo: string }
+  ) => {
+    const target = tendersRef.current.find((t) => t.id === tenderId);
+    if (!target) return;
+    const patch = {
+      responsavel_id: user.id,
+      responsavel_nome: user.nome,
+      responsavel_cargo: user.cargo,
+    };
+    const updatedTender: Tender = { ...target, ...patch };
+    setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tenderId, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao atribuir responsável.", "error")
+      );
+    }
+    mirrorTenderToSupabase(updatedTender);
+    logAudit(target.numeroPregao, `Atribuiu responsabilidade da licitação para ${user.nome} (${user.cargo}).`);
+    showToast(`Responsável definido: ${user.nome}`);
+  };
+
+  const handleAssumeTender = (tenderId: string) => {
+    handleAssignResponsible(tenderId, {
+      id: supabaseUser?.id || authUser.id || "local-user",
+      nome: currentActorName,
+      cargo: authUser.cargo || activeRole,
+    });
+  };
+
+  const handleUpdateTenderRequirements = (
+    tenderId: string,
+    requirements: TenderRequirement[]
+  ) => {
+    const target = tendersRef.current.find((t) => t.id === tenderId);
+    if (!target) return;
+    const updated: Tender = { ...target, exigenciasEdital: requirements };
+    setTenders((prev) => prev.map((t) => (t.id === tenderId ? updated : t)));
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tenderId, {
+        exigenciasEdital: requirements,
+      }).catch(() => {});
+    }
+    mirrorTenderToSupabase(updated);
+  };
+
+  const handleExtractEditalRequirements = async (
+    tender: Tender,
+    editalText?: string,
+    pdfBase64?: string
+  ): Promise<void> => {
+    try {
+      if (editalText?.trim() || pdfBase64 || tender.objeto) {
+        const res = await apiFetch("/api/tender/extract-requirements", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            editalText,
+            pdfBase64,
+            objeto: tender.objeto,
+            orgao: tender.orgao,
+            numeroPregao: tender.numeroPregao,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { exigencias?: TenderRequirement[] };
+          if (Array.isArray(data.exigencias) && data.exigencias.length > 0) {
+            handleUpdateTenderRequirements(tender.id, data.exigencias);
+            logAudit(
+              tender.numeroPregao,
+              `Extraiu ${data.exigencias.length} exigência(s) de habilitação do edital via IA.`
+            );
+            showToast(`${data.exigencias.length} exigências extraídas do edital!`);
+            return;
+          }
+        }
+      }
+      const fallbackReqs = getDefaultLei14133Requirements();
+      handleUpdateTenderRequirements(tender.id, fallbackReqs);
+      showToast("Checklist padrão Lei 14.133/2021 carregado (IA indisponível no momento).", "info");
+    } catch {
+      const fallbackReqs = getDefaultLei14133Requirements();
+      handleUpdateTenderRequirements(tender.id, fallbackReqs);
+      showToast("Checklist padrão Lei 14.133/2021 carregado.", "info");
+    }
+  };
+
+  const handleExportFullBackup = () => {
+    const nowIso = new Date().toISOString();
+    const snapshot = {
+      exportedAt: nowIso,
+      system: "NEXLIC",
+      company,
+      globalParams,
+      portalFees,
+      tenders,
+      suppliers,
+      inventory,
+      complianceDocs,
+      financialRecords,
+      financeiroLancamentos,
+      issuedNfes,
+      arpContracts,
+      warranties,
+      offerAnalyses,
+      auditLogs,
+    };
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Backup_NEXLIC_${nowIso.slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2500);
+    setLastBackupAt(nowIso);
+    try {
+      localStorage.setItem("nexlic_last_backup_at", nowIso);
+    } catch {
+      // ignore
+    }
+    logAudit("Backup Completo", "Exportou backup JSON completo do sistema.");
+    showToast("Backup JSON completo exportado com sucesso!");
+  };
+
+  const handleRegisterEntryInvoice = async (payload: EntryInvoicePayload) => {
+    const nowIso = new Date().toISOString();
+    const recId = `fin-ent-${Date.now()}`;
+    const linkedTender = payload.licitacaoId
+      ? tenders.find((t) => t.id === payload.licitacaoId)
+      : undefined;
+
+    let nfCompraNome = `NF_Entrada_${payload.numeroNf}.pdf`;
+    let nfCompraPath: string | undefined;
+    let boletoNome = payload.boletoFile?.name;
+    let boletoPath: string | undefined;
+
+    if (supabaseUserIdRef.current) {
+      try {
+        if (payload.nfFile) {
+          const upNf = await uploadDocumentToSupabaseStorage(payload.nfFile, `nfs-compra/${recId}`);
+          nfCompraNome = upNf.fileName;
+          nfCompraPath = upNf.path;
+        }
+        if (payload.boletoFile) {
+          const upBol = await uploadDocumentToSupabaseStorage(payload.boletoFile, `boletos/${recId}`);
+          boletoNome = upBol.fileName;
+          boletoPath = upBol.path;
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Erro ao enviar arquivos da entrada para Storage.",
+          "error"
+        );
+      }
+    }
+
+    const totalProdutos = payload.itens.reduce(
+      (acc, it) => acc + (Number(it.qtd) || 0) * (Number(it.valorUnitario) || 0),
+      0
+    );
+    const totalCompra = totalProdutos + (Number(payload.freteTotal) || 0);
+
+    const record: FinancialRecord = {
+      id: recId,
+      licitacaoId: linkedTender?.id || "",
+      numeroPregao: linkedTender?.numeroPregao || `Entrada NF #${payload.numeroNf}`,
+      orgao: linkedTender?.orgao || "Estoque / Compra Direta",
+      fornecedor: payload.fornecedorNome,
+      fornecedorCnpj: payload.fornecedorCnpj,
+      itensCobertos: payload.itens.map((i) => `${i.qtd}x ${i.descricao}`).join(", "),
+      garantiaMeses: 12,
+      numeroNfCompra: payload.numeroNf,
+      nfCompraNome,
+      nfCompraPath,
+      numeroNfVenda: "-",
+      nfVendaNome: "Entrada de Mercadoria",
+      numeroEmpenho: linkedTender?.empenho?.numero || "-",
+      valorVenda: 0,
+      valorCompra: totalProdutos,
+      freteTotal: Number(payload.freteTotal) || 0,
+      custoParticipacao: 0,
+      impostosValor: 0,
+      statusRecebimento: "Entrada Registrada",
+      dataRegistro: payload.dataEmissao || nowIso.slice(0, 10),
+      dataEmissao: payload.dataEmissao,
+      tipoRegistro: "entrada",
+      formaPagamentoCompra: payload.formaPagamento,
+      linhaDigitavelOuPix: payload.linhaDigitavelOuPix,
+      dataVencimentoCompra: payload.dataVencimento,
+      boletoNome,
+      boletoPath,
+      itensEntrada: payload.itens.map((i) => ({
+        id: i.id,
+        inventoryItemId: i.inventoryItemId,
+        sku: i.sku,
+        ncm: i.ncm,
+        descricao: i.descricao,
+        unidade: i.unidade,
+        qtd: i.qtd,
+        valorUnitario: i.valorUnitario,
+        valorTotal: Number((i.qtd * i.valorUnitario).toFixed(2)),
+      })),
+    };
+
+    setFinancialRecords((prev) => [record, ...prev]);
+    if (workspaceCtx) {
+      void createFinancialRecordInFirestore(workspaceCtx, record).catch(() => {});
+    }
+    mirrorFinancialToSupabase(record);
+
+    // Atualiza ou cria itens no Estoque
+    const invMap = new Map<string, InventoryItem>(inventory.map((it) => [it.id, { ...it }]));
+    const touchedIds = new Set<string>();
+    for (const line of payload.itens) {
+      const addQty = Math.max(0, Number(line.qtd) || 0);
+      if (addQty <= 0) continue;
+      let match = line.inventoryItemId ? invMap.get(line.inventoryItemId) : undefined;
+      if (!match && line.sku) {
+        match = Array.from(invMap.values()).find(
+          (i) => i.sku.trim().toLowerCase() === line.sku!.trim().toLowerCase()
+        );
+      }
+      if (!match) {
+        const normDesc = line.descricao.trim().toLowerCase();
+        match = Array.from(invMap.values()).find((i) => i.nome.trim().toLowerCase() === normDesc);
+      }
+      if (match) {
+        const oldQty = Number(match.quantidadeAtual) || 0;
+        const oldCost = Number(match.custoMedioUnitario) || 0;
+        const newQty = oldQty + addQty;
+        const avgCost =
+          newQty > 0
+            ? Number(((oldQty * oldCost + addQty * line.valorUnitario) / newQty).toFixed(2))
+            : line.valorUnitario;
+        const mov: InventoryMovement = {
+          id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          tipo: "entrada",
+          motivo: `Entrada NF #${payload.numeroNf}`,
+          qtd: addQty,
+          custoUnitario: line.valorUnitario,
+          nfCompra: payload.numeroNf,
+          licitacaoId: linkedTender?.id,
+          numeroPregao: linkedTender?.numeroPregao,
+          usuario: currentActorName,
+          data: nowIso,
+          observacao: `Fornecedor: ${payload.fornecedorNome}`,
+        };
+        const updatedInv: InventoryItem = {
+          ...match,
+          quantidadeAtual: newQty,
+          custoMedioUnitario: avgCost,
+          ncm: line.ncm || match.ncm,
+          nfCompra: payload.numeroNf,
+          fornecedorNome: payload.fornecedorNome || match.fornecedorNome,
+          ultimaAtualizacao: nowIso,
+          movimentacoes: [mov, ...(match.movimentacoes || [])].slice(0, 200),
+        };
+        invMap.set(match.id, updatedInv);
+        touchedIds.add(match.id);
+      } else {
+        const newId = `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const createdInv: InventoryItem = {
+          id: newId,
+          sku: line.sku || `SKU-${Date.now().toString().slice(-5)}`,
+          ncm: line.ncm,
+          nome: line.descricao,
+          categoria: payload.fornecedorCategoria || "Geral / Suprimentos",
+          unidade: line.unidade || "UN",
+          localizacao: "Almoxarifado Principal",
+          quantidadeAtual: addQty,
+          estoqueMinimo: 2,
+          custoMedioUnitario: Number(line.valorUnitario) || 0,
+          nfCompra: payload.numeroNf,
+          fornecedorNome: payload.fornecedorNome,
+          ultimaAtualizacao: nowIso,
+          reservas: [],
+          movimentacoes: [
+            {
+              id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              tipo: "entrada",
+              motivo: `Cadastro automático via NF #${payload.numeroNf}`,
+              qtd: addQty,
+              custoUnitario: line.valorUnitario,
+              nfCompra: payload.numeroNf,
+              usuario: currentActorName,
+              data: nowIso,
+            },
+          ],
+        };
+        invMap.set(newId, createdInv);
+        touchedIds.add(newId);
+      }
+    }
+    if (touchedIds.size > 0) {
+      setInventory(Array.from(invMap.values()));
+      for (const invId of touchedIds) {
+        const itemToSave = invMap.get(invId);
+        if (!itemToSave) continue;
+        if (workspaceCtx) {
+          void createInventoryItemInFirestore(workspaceCtx, itemToSave).catch(() => {});
+        }
+        mirrorInventoryToSupabase(itemToSave);
+      }
+    }
+
+    // Cria Conta a Pagar no Financeiro
+    const pagarEntry: FinanceiroLancamento = {
+      id: `fin-pagar-${Date.now()}`,
+      tipo: "pagar",
+      descricao: `NF Entrada #${payload.numeroNf} — ${payload.fornecedorNome}`,
+      categoria: "Compra de Mercadorias / Estoque",
+      contraparte: payload.fornecedorNome,
+      documentoRef: `NF ${payload.numeroNf}`,
+      licitacaoId: linkedTender?.id,
+      numeroPregao: linkedTender?.numeroPregao,
+      dataVencimento: payload.dataVencimento || nowIso.slice(0, 10),
+      valor: Number(totalCompra.toFixed(2)),
+      status: "Pendente",
+      contaBancaria: bankAccounts[0]?.banco || "Conta Principal",
+      formaPagamento: payload.formaPagamento,
+      linhaDigitavelOuPix: payload.linhaDigitavelOuPix,
+      boletoNome,
+      boletoPath,
+      conciliadoBancario: false,
+      atualizadoEm: nowIso,
+    };
+    setFinanceiroLancamentos((prev) => [pagarEntry, ...prev]);
+    mirrorFinanceiroLancamentoToSupabase(pagarEntry);
+
+    logAudit(
+      linkedTender?.numeroPregao || `NF #${payload.numeroNf}`,
+      `Registrou entrada NF #${payload.numeroNf} (${payload.fornecedorNome}) — Estoque atualizado e Conta a Pagar criada.`
+    );
+    showToast(`NF Entrada #${payload.numeroNf} registrada no Estoque e Contas a Pagar!`);
+  };
+
+  const handleBatchImportEntryXmls = async (
+    invoices: ParsedBatchXmlInvoice[]
+  ): Promise<{ imported: number; skippedDuplicates: number }> => {
+    const existingKeys = new Set(
+      financialRecords
+        .map((r) => (r.chaveAcessoNf || "").trim())
+        .filter((k) => k.length > 0)
+    );
+
+    let imported = 0;
+    let skippedDuplicates = 0;
+    const nowIso = new Date().toISOString();
+
+    const nextRecords: FinancialRecord[] = [];
+    const nextLancamentos: FinanceiroLancamento[] = [];
+    const invMap = new Map<string, InventoryItem>(inventory.map((it) => [it.id, { ...it }]));
+    const touchedInvIds = new Set<string>();
+    const currentSuppliers = [...suppliers];
+
+    for (const inv of invoices) {
+      const chave = (inv.chaveAcessoNf || "").trim();
+      if (chave && existingKeys.has(chave)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      if (chave) existingKeys.add(chave);
+
+      const recId = `fin-xml-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let nfCompraPath: string | undefined;
+      if (supabaseUserIdRef.current && inv.xmlFile) {
+        try {
+          const up = await uploadDocumentToSupabaseStorage(
+            inv.xmlFile,
+            `nfs-compra/${recId}`,
+            inv.xmlFile.name
+          );
+          nfCompraPath = up.path;
+        } catch {
+          // Segue sem Storage
+        }
+      }
+
+      const rec: FinancialRecord = {
+        id: recId,
+        licitacaoId: "",
+        numeroPregao: `XML NF #${inv.numeroNf}`,
+        orgao: "Importação XML em Lote",
+        fornecedor: inv.fornecedorNome,
+        fornecedorCnpj: inv.fornecedorCnpj,
+        itensCobertos: inv.itens.map((i) => `${i.qtd}x ${i.descricao}`).join(", "),
+        garantiaMeses: 12,
+        numeroNfCompra: inv.numeroNf,
+        serieNf: inv.serieNf,
+        chaveAcessoNf: chave || undefined,
+        nfCompraNome: inv.xmlFile?.name || `NFe_${inv.numeroNf}.xml`,
+        nfCompraPath,
+        numeroNfVenda: "-",
+        nfVendaNome: "Entrada XML",
+        numeroEmpenho: "-",
+        valorVenda: 0,
+        valorCompra: inv.valorProdutos || inv.valorTotalNf,
+        freteTotal: inv.freteTotal,
+        custoParticipacao: 0,
+        impostosValor: 0,
+        statusRecebimento: "Entrada Registrada",
+        dataRegistro: inv.dataEmissao || nowIso.slice(0, 10),
+        dataEmissao: inv.dataEmissao,
+        tipoRegistro: "entrada",
+        itensEntrada: inv.itens.map((i) => ({
+          id: i.id,
+          inventoryItemId: i.inventoryItemId,
+          sku: i.sku,
+          ncm: i.ncm,
+          descricao: i.descricao,
+          unidade: i.unidade,
+          qtd: i.qtd,
+          valorUnitario: i.valorUnitario,
+          valorTotal: Number((i.qtd * i.valorUnitario).toFixed(2)),
+        })),
+        duplicatas: inv.duplicatas,
+      };
+      nextRecords.push(rec);
+
+      // Atualiza/insere estoque para cada item da NF
+      for (const line of inv.itens) {
+        const addQty = Math.max(0, Number(line.qtd) || 0);
+        if (addQty <= 0) continue;
+        let match = line.sku
+          ? Array.from(invMap.values()).find(
+              (i) => i.sku.trim().toLowerCase() === line.sku!.trim().toLowerCase()
+            )
+          : undefined;
+        if (!match && line.ncm) {
+          match = Array.from(invMap.values()).find(
+            (i) =>
+              (i.ncm || "").trim() === line.ncm!.trim() &&
+              i.nome.trim().toLowerCase() === line.descricao.trim().toLowerCase()
+          );
+        }
+        if (!match) {
+          const normDesc = line.descricao.trim().toLowerCase();
+          match = Array.from(invMap.values()).find((i) => i.nome.trim().toLowerCase() === normDesc);
+        }
+        if (match) {
+          const oldQty = Number(match.quantidadeAtual) || 0;
+          const oldCost = Number(match.custoMedioUnitario) || 0;
+          const newQty = oldQty + addQty;
+          const avgCost =
+            newQty > 0
+              ? Number(((oldQty * oldCost + addQty * line.valorUnitario) / newQty).toFixed(2))
+              : line.valorUnitario;
+          const mov: InventoryMovement = {
+            id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            tipo: "entrada",
+            motivo: `XML NF #${inv.numeroNf}`,
+            qtd: addQty,
+            custoUnitario: line.valorUnitario,
+            nfCompra: inv.numeroNf,
+            usuario: currentActorName,
+            data: nowIso,
+            observacao: `Fornecedor: ${inv.fornecedorNome}`,
+          };
+          invMap.set(match.id, {
+            ...match,
+            quantidadeAtual: newQty,
+            custoMedioUnitario: avgCost,
+            ncm: line.ncm || match.ncm,
+            nfCompra: inv.numeroNf,
+            fornecedorNome: inv.fornecedorNome || match.fornecedorNome,
+            ultimaAtualizacao: nowIso,
+            movimentacoes: [mov, ...(match.movimentacoes || [])].slice(0, 200),
+          });
+          touchedInvIds.add(match.id);
+        } else {
+          const newInvId = `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          invMap.set(newInvId, {
+            id: newInvId,
+            sku: line.sku || `SKU-${Date.now().toString().slice(-5)}`,
+            ncm: line.ncm,
+            nome: line.descricao,
+            categoria: "Geral / Suprimentos",
+            unidade: line.unidade || "UN",
+            localizacao: "Almoxarifado Principal",
+            quantidadeAtual: addQty,
+            estoqueMinimo: 2,
+            custoMedioUnitario: Number(line.valorUnitario) || 0,
+            nfCompra: inv.numeroNf,
+            fornecedorNome: inv.fornecedorNome,
+            ultimaAtualizacao: nowIso,
+            reservas: [],
+            movimentacoes: [
+              {
+                id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                tipo: "entrada",
+                motivo: `Importação XML NF #${inv.numeroNf}`,
+                qtd: addQty,
+                custoUnitario: line.valorUnitario,
+                nfCompra: inv.numeroNf,
+                usuario: currentActorName,
+                data: nowIso,
+              },
+            ],
+          });
+          touchedInvIds.add(newInvId);
+        }
+      }
+
+      // Auto-cadastra fornecedor caso não exista
+      const cleanCnpj = (inv.fornecedorCnpj || "").replace(/\D/g, "");
+      const hasSupplier = currentSuppliers.some(
+        (s) =>
+          (cleanCnpj && (s.cnpj || "").replace(/\D/g, "") === cleanCnpj) ||
+          s.nomeFantasia.trim().toLowerCase() === inv.fornecedorNome.trim().toLowerCase()
+      );
+      if (!hasSupplier && inv.fornecedorNome.trim()) {
+        const newSup: Supplier = {
+          id: `sup-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          razaoSocial: inv.fornecedorNome.trim(),
+          nomeFantasia: inv.fornecedorNome.trim(),
+          cnpj: inv.fornecedorCnpj || "",
+          categoria: "Geral / Suprimentos",
+          whatsapp: "",
+          cidadeUf: inv.fornecedorCidadeUf || "Brasil",
+          prazoEntrega: "Conforme NF",
+          avaliacao: 5,
+          produtos: [],
+          ocorrencias: [],
+        };
+        currentSuppliers.unshift(newSup);
+        if (workspaceCtx) {
+          void createSupplierInFirestore(workspaceCtx, newSup).catch(() => {});
+        }
+      }
+
+      // Cria Contas a Pagar por duplicata ou valor total
+      if (inv.duplicatas && inv.duplicatas.length > 0) {
+        for (const dup of inv.duplicatas) {
+          nextLancamentos.push({
+            id: `fin-dup-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            tipo: "pagar",
+            descricao: `NF #${inv.numeroNf} (Dup ${dup.numero}) — ${inv.fornecedorNome}`,
+            categoria: "Compra de Mercadorias / Estoque",
+            contraparte: inv.fornecedorNome,
+            documentoRef: `NF ${inv.numeroNf} / ${dup.numero}`,
+            dataVencimento: dup.vencimento || inv.dataEmissao || nowIso.slice(0, 10),
+            valor: Number(dup.valor) || 0,
+            status: "Pendente",
+            contaBancaria: bankAccounts[0]?.banco || "Conta Principal",
+            formaPagamento: "Boleto Bancário",
+            conciliadoBancario: false,
+            atualizadoEm: nowIso,
+          });
+        }
+      } else if (inv.valorTotalNf > 0) {
+        nextLancamentos.push({
+          id: `fin-xmlp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          tipo: "pagar",
+          descricao: `NF Entrada #${inv.numeroNf} — ${inv.fornecedorNome}`,
+          categoria: "Compra de Mercadorias / Estoque",
+          contraparte: inv.fornecedorNome,
+          documentoRef: `NF ${inv.numeroNf}`,
+          dataVencimento: inv.dataEmissao || nowIso.slice(0, 10),
+          valor: Number(inv.valorTotalNf) || 0,
+          status: "Pendente",
+          contaBancaria: bankAccounts[0]?.banco || "Conta Principal",
+          formaPagamento: "Boleto Bancário",
+          conciliadoBancario: false,
+          atualizadoEm: nowIso,
+        });
+      }
+
+      imported += 1;
+    }
+
+    if (nextRecords.length > 0) {
+      setFinancialRecords((prev) => [...nextRecords, ...prev]);
+      for (const r of nextRecords) {
+        if (workspaceCtx) void createFinancialRecordInFirestore(workspaceCtx, r).catch(() => {});
+        mirrorFinancialToSupabase(r);
+      }
+    }
+    if (touchedInvIds.size > 0) {
+      setInventory(Array.from(invMap.values()));
+      for (const id of touchedInvIds) {
+        const it = invMap.get(id);
+        if (it) {
+          if (workspaceCtx) void createInventoryItemInFirestore(workspaceCtx, it).catch(() => {});
+          mirrorInventoryToSupabase(it);
+        }
+      }
+    }
+    setSuppliers(currentSuppliers);
+    if (nextLancamentos.length > 0) {
+      setFinanceiroLancamentos((prev) => [...nextLancamentos, ...prev]);
+      for (const l of nextLancamentos) {
+        mirrorFinanceiroLancamentoToSupabase(l);
+      }
+    }
+
+    logAudit(
+      "Importação XML em Lote",
+      `Importou ${imported} XML(s) de NF-e de Entrada (${skippedDuplicates} duplicado(s) ignorado(s)).`
+    );
+    showToast(
+      `XMLs processados: ${imported} importada(s), ${skippedDuplicates} duplicada(s) ignorada(s).`
+    );
+    return { imported, skippedDuplicates };
+  };
+
+  const handleSaveOfferAnalysis = (record: OfferAnalysisRecord) => {
+    setOfferAnalyses((prev) => {
+      const exists = prev.some((a) => a.id === record.id);
+      const next = exists ? prev.map((a) => (a.id === record.id ? record : a)) : [record, ...prev];
+      try {
+        localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (supabaseUserIdRef.current) {
+      void upsertOfferAnalysisInSupabase(record).catch(() => {});
+    }
+    logAudit("Analisador de Oferta", `Analisou oferta "${record.orgao}" — Veredito: ${record.veredito}.`);
+  };
+
+  const handleDeleteOfferAnalysis = (analysisId: string) => {
+    if (activeRole !== "admin") {
+      showToast("Apenas Administradores podem excluir análises salvas.", "error");
+      return;
+    }
+    setOfferAnalyses((prev) => {
+      const next = prev.filter((a) => a.id !== analysisId);
+      try {
+        localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (supabaseUserIdRef.current) {
+      void deleteOfferAnalysisInSupabase(analysisId).catch(() => {});
+    }
+    showToast("Análise de oferta excluída.", "info");
+  };
+
+  const handleImportOfferAsTender = (analysis: OfferAnalysisRecord): string | null => {
+    const newId = `lic-${Date.now()}`;
+    const mappedItems: TenderItem[] =
+      analysis.itens && analysis.itens.length > 0
+        ? analysis.itens.map((it, idx) => ({
+            id: `it-${Date.now()}-${idx}`,
+            numero: Number(it.numero) || idx + 1,
+            descricao: it.descricao || analysis.objeto,
+            unidade: it.unidade || "UN",
+            qtd: Math.max(1, Number(it.qtd) || 1),
+            valorRef: Math.max(0, Number(it.valorUnitarioEstimado) || 0),
+            termoBusca: (it.descricao || "").split(" ").slice(0, 6).join(" "),
+            custoFornecedor: 0,
+            frete: 0,
+            impostoPerc: globalParams.defaultImposto,
+            margemPerc: globalParams.defaultMargem,
+            marcaModelo: it.marcaReferencia || "",
+            concorrenteAtual: 0,
+            meuLanceAtual: 0,
+          }))
+        : [
+            {
+              id: `it-${Date.now()}-1`,
+              numero: 1,
+              descricao: analysis.objeto,
+              unidade: "UN",
+              qtd: 1,
+              valorRef: analysis.valorEstimado || 0,
+              termoBusca: analysis.objeto.split(" ").slice(0, 6).join(" "),
+              custoFornecedor: 0,
+              frete: 0,
+              impostoPerc: globalParams.defaultImposto,
+              margemPerc: globalParams.defaultMargem,
+              marcaModelo: "",
+              concorrenteAtual: 0,
+              meuLanceAtual: 0,
+            },
+          ];
+
+    const mappedReqs: TenderRequirement[] =
+      analysis.exigencias && analysis.exigencias.length > 0
+        ? analysis.exigencias.map((ex, idx) => ({
+            id: `req-${Date.now()}-${idx}`,
+            categoria: ex.categoria,
+            titulo: ex.titulo,
+            descricao: ex.clausulaOuPagina ? `${ex.descricao} (${ex.clausulaOuPagina})` : ex.descricao,
+            obrigatorio: ex.obrigatorio,
+            documentoSugeridoId: ex.documentoSugeridoId,
+          }))
+        : getDefaultLei14133Requirements();
+
+    const created: Tender = {
+      id: newId,
+      orgao: analysis.orgao,
+      numeroPregao: analysis.numeroPregao || `Oferta ${analysis.pncpControl || newId.slice(-5)}`,
+      portal: analysis.portalDisputa || "Compras.gov.br",
+      linkDisputa: sanitizeHttpUrl(analysis.pncpUrl) || "",
+      objeto: analysis.objeto,
+      dataSessao: analysis.dataSessao || new Date(Date.now() + 72 * 3600 * 1000).toISOString(),
+      prazoImpugnacao: analysis.prazoImpugnacao || new Date(Date.now() + 36 * 3600 * 1000).toISOString(),
+      valorEstimado: Number(analysis.valorEstimado) || 0,
+      criterioJulgamento: analysis.criterioJulgamento || "Menor Preço por Item",
+      status: "Em Cotação",
+      resultado: "Em Andamento",
+      valorFinalVencedor: 0,
+      observacaoFinanceiro: "",
+      aprovadoPor: "",
+      dataAprovacao: "",
+      empenho: {
+        numero: "",
+        dataRecebimento: "",
+        prazoEntregaDias: 10,
+        qtdConferida: "",
+        valorConferido: 0,
+        statusExecucao: "Aguardando Empenho",
+      },
+      dossieDisputa: [
+        { id: `dd-${Date.now()}-1`, nome: "Proposta Comercial Assinada", status: "Pendente" },
+        { id: `dd-${Date.now()}-2`, nome: "Certidões Fiscais & SICAF", status: "Anexado" },
+        { id: `dd-${Date.now()}-3`, nome: "Declarações Lei 14.133/2021 & ME/EPP", status: "Anexado" },
+      ],
+      historicoLances: [],
+      riscos: {
+        qualificacaoTecnica:
+          analysis.exigencias?.map((e) => e.titulo).slice(0, 3).join("; ") ||
+          "Verificar exigências do edital.",
+        amostras: analysis.garantiasAmostrasMarcas || "Conferir marca/modelo exigidos.",
+        entregaGarantia: `${analysis.localEntrega || ""} ${analysis.prazoEntrega || ""}`.trim() ||
+          "Conferir Termo de Referência.",
+        alertasCriticos: (analysis.riscos || []).join(" | ") || "Revisar prazos do certame.",
+      },
+      itens: mappedItems,
+      exigenciasEdital: mappedReqs,
+      responsavel_id: supabaseUser?.id || authUser.id,
+      responsavel_nome: currentActorName,
+      responsavel_cargo: authUser.cargo || activeRole,
+    };
+
+    setTenders((prev) => [created, ...prev]);
+    if (workspaceCtx) {
+      void createTenderInFirestore(workspaceCtx, created).catch(() => {});
+    }
+    mirrorTenderToSupabase(created);
+
+    const updatedAnalysis: OfferAnalysisRecord = { ...analysis, importedTenderId: newId };
+    handleSaveOfferAnalysis(updatedAnalysis);
+
+    setSelectedTenderId(newId);
+    setBiddingTenderId(newId);
+    setAnalysisSubTab("cotacao");
+    setActiveTab("analisador");
+    logAudit(created.numeroPregao, `Importou oferta analisada (${created.orgao}) para Minhas Licitações.`);
+    showToast(`Oferta importada para Minhas Licitações com ${mappedItems.length} item(ns)!`);
+    return newId;
+  };
+
+  const handleExplainNfeRejection = async (input: {
+    codigo?: string;
+    mensagem: string;
+    nfeNumero?: string;
+    cfop?: string;
+    ncm?: string;
+  }) => {
+    try {
+      const res = await apiFetch("/api/nfe/explain-rejection", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          codigoRejeicao: input.codigo,
+          mensagemRejeicao: input.mensagem,
+          cfop: input.cfop,
+          ncm: input.ncm,
+          regimeTributario: company.regimeTributario,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(
+          (err as { error?: string }).error || "Não foi possível diagnosticar a rejeição via IA.",
+          "error"
+        );
+        return null;
+      }
+      return (await res.json()) as {
+        causaProvavel: string;
+        camposVerificar: string[];
+        passosCorrecao: string[];
+      };
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Falha de comunicação ao consultar diagnóstico de rejeição.",
+        "error"
+      );
+      return null;
     }
   };
 
@@ -3587,7 +5596,14 @@ export default function App() {
       );
       logAudit(
         "Usuários • Supabase",
-        `${updated.ativo ? "Ativou acesso de" : "Marcou como Vago / Inativo:"} ${updated.nome} (${updated.email}).`
+        `${updated.ativo ? "Ativou acesso de" : "Marcou como Vago / Inativo:"} ${updated.nome} (${updated.email}).`,
+        {
+          modulo: "Empresa & Usuários",
+          operacao: "STATUS",
+          registro_id: updated.id,
+          antes: { ativo: currentAtivo },
+          depois: { ativo: updated.ativo, email: updated.email },
+        }
       );
       showToast(
         updated.ativo
@@ -3608,9 +5624,20 @@ export default function App() {
     patch: { nome: string; cargo: string; role?: ActiveRole }
   ) => {
     if (activeRole !== "admin") {
+      logAudit(
+        "Usuários • Supabase",
+        `Tentativa bloqueada de alteração de perfil de usuário (${userId}).`,
+        {
+          modulo: "Empresa & Usuários",
+          operacao: "UPDATE",
+          registro_id: userId,
+          resultado: "bloqueado",
+        }
+      );
       showToast("Apenas o Administrador pode editar os dados e perfis de usuários.", "error");
       return;
     }
+    const prevProfile = supabaseProfiles.find((p) => p.id === userId);
     try {
       const updated = await updateSupabaseUserProfile(userId, patch);
       setSupabaseProfiles((prev) =>
@@ -3624,7 +5651,16 @@ export default function App() {
       }
       logAudit(
         "Usuários • Supabase",
-        `Editou perfil de ${updated.nome} (${updated.cargo} • ${updated.role}).`
+        `Editou perfil de ${updated.nome} (${updated.cargo} • ${updated.role}).`,
+        {
+          modulo: "Empresa & Usuários",
+          operacao: "UPDATE",
+          registro_id: updated.id,
+          antes: prevProfile
+            ? { nome: prevProfile.nome, cargo: prevProfile.cargo, role: prevProfile.role }
+            : null,
+          depois: { nome: updated.nome, cargo: updated.cargo, role: updated.role },
+        }
       );
       showToast(`Dados de ${updated.nome} atualizados no Supabase!`);
     } catch (err) {
@@ -3637,27 +5673,46 @@ export default function App() {
 
   const handleUpdateOwnPassword = async (newPassword: string) => {
     await updateSupabaseUserPassword(newPassword);
-    logAudit("Minha Conta", "Atualizou a própria senha de acesso no Supabase Auth.");
+    logAudit("Minha Conta", "Atualizou a própria senha de acesso no Supabase Auth.", {
+      modulo: "Autenticação",
+      operacao: "UPDATE",
+      registro_id: supabaseUser?.id,
+    });
     showToast("Senha atualizada no Supabase com sucesso!");
   };
 
-  if (showAuthScreen) {
+  if (showAuthScreen || !supabaseUser) {
     return (
       <AuthScreen
         companyLogo={company.logoUrl}
         companyName={company.nomeFantasia || company.razaoSocial}
         initialError={authBlockedError}
-        onSupabaseAuthenticated={(profile) => {
+        serverMissingSecrets={serverMissingSecrets}
+        onSupabaseAuthenticated={(profile, user) => {
           setAuthBlockedError(null);
+          setServerMissingSecrets(!isSupabaseConfigured());
+          setSupabaseUser(user);
           setAuthUser(profile);
           setActiveRole(profile.role);
           setShowAuthScreen(false);
           setSupabaseConfigRevision((v) => v + 1);
+          const loginEntry: AuditLog = {
+            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: new Date().toISOString(),
+            user: profile.nome,
+            role: profile.role,
+            process: "Autenticação Supabase",
+            action: `Autenticou sessão individual (${profile.email} • perfil ${profile.role}).`,
+            modulo: "Autenticação",
+            operacao: "LOGIN",
+            registro_id: user.id,
+            origem: "web",
+            resultado: "sucesso",
+          };
+          saveRichAuditMeta(loginEntry);
+          setAuditLogs((prev) => [loginEntry, ...prev]);
+          void insertAuditLogInSupabase(loginEntry, user.id).catch(() => {});
           showToast(`Sessão iniciada como ${profile.nome} (${profile.role.toUpperCase()})!`);
-        }}
-        onQuickEnter={() => {
-          setAuthBlockedError(null);
-          setShowAuthScreen(false);
         }}
       />
     );
@@ -3726,7 +5781,9 @@ export default function App() {
       {/* TOAST */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl border text-sm font-medium no-print ${
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl border text-sm font-medium max-w-md no-print ${
             toast.type === "error"
               ? "bg-rose-950 text-white border-rose-700"
               : toast.type === "info"
@@ -3734,8 +5791,20 @@ export default function App() {
                 : "bg-emerald-950 text-white border-emerald-700"
           }`}
         >
-          <CheckCircle2 className="w-4 h-4 text-[#00D4AA] shrink-0" />
-          <span>{toast.message}</span>
+          {toast.type === "error" ? (
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-[#00D4AA] shrink-0" />
+          )}
+          <span className="flex-1">{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="p-1 rounded-lg text-white/70 hover:text-white cursor-pointer shrink-0"
+            aria-label="Fechar notificação"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -3780,6 +5849,15 @@ export default function App() {
           onConnectCloud={() => setShowAuthScreen(true)}
           onDisconnectCloud={() => void handleSupabaseSignOut()}
           onSignOut={() => void handleSupabaseSignOut()}
+          globalSearchItems={globalSearchItems}
+          onSelectSearchItem={(item) => {
+            if (item.tenderId) {
+              setSelectedTenderId(item.tenderId);
+              setBiddingTenderId(item.tenderId);
+            }
+            setActiveTab(item.tab);
+            setMobileMenuOpen(false);
+          }}
         />
 
         <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-8 overflow-x-hidden">
@@ -3790,6 +5868,11 @@ export default function App() {
               financialRecords={financialRecords}
               financeiroLancamentos={financeiroLancamentos}
               issuedNfes={issuedNfes}
+              inventory={inventory}
+              arpContracts={arpContracts}
+              suppliersCount={suppliers.length}
+              radarOpportunitiesCount={radarOpportunities.length}
+              bankAccounts={bankAccounts}
               monthlyBillingGoal={monthlyBillingGoal}
               monthlyProfitGoal={monthlyProfitGoal}
               onUpdateBillingGoal={handleUpdateBillingGoal}
@@ -3813,8 +5896,15 @@ export default function App() {
               currentActorId={supabaseUser?.id || authUser.id || ""}
               currentActorName={authUser.nome}
               currentActorEmail={supabaseUser?.email || authUser.email}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : users}
+              onAssignResponsible={handleAssignResponsible}
+              onAssumeTender={handleAssumeTender}
               onApproveFinanceDeletion={handleApproveLancamentoDeletion}
               onRejectFinanceDeletion={handleRejectLancamentoDeletion}
+              lastBackupAt={lastBackupAt}
+              onTriggerFullBackup={handleExportFullBackup}
+              onOpenDocuments={() => setActiveTab("documentos")}
+              onDrillDown={handleDashboardDrillDown}
             />
           )}
 
@@ -3838,9 +5928,17 @@ export default function App() {
               onChangeNiche={setRadarNiche}
               radarKeyword={radarKeyword}
               onChangeKeyword={setRadarKeyword}
+              radarOrgao={radarOrgao}
+              onChangeOrgao={setRadarOrgao}
+              radarPubStart={radarPubStart}
+              onChangePubStart={setRadarPubStart}
+              radarPubEnd={radarPubEnd}
+              onChangePubEnd={setRadarPubEnd}
+              radarDeadlineFilter={radarDeadlineFilter}
+              onChangeDeadlineFilter={setRadarDeadlineFilter}
               radarLoading={radarLoading}
               radarStatusBanner={radarStatusBanner}
-              onSearchPNCP={() => void handleSearchPNCP()}
+              onSearchPNCP={() => void handleSearchPNCP({ page: 1 })}
               onClearFilters={handleClearRadarFilters}
               onOpenExternalImport={() => {
                 setNewEditalPortal("ComprasNet BA");
@@ -3859,6 +5957,29 @@ export default function App() {
               onlyNewMatches={onlyNewMatches}
               onToggleOnlyNewMatches={setOnlyNewMatches}
               onSelectOpportunityDetail={(op) => setSelectedRadarOpportunity(op)}
+              radarPage={radarPage}
+              radarTotalPages={radarTotalPages}
+              radarTotalRecords={radarTotalRecords}
+              radarPageSize={radarPageSize}
+              onGoToPage={handleRadarGoToPage}
+              onLoadMorePages={handleRadarLoadMore}
+              onLoadAllPages={() => void handleRadarLoadAll()}
+              onCancelBatchLoad={handleCancelBatchLoad}
+              batchLoadingProgress={batchLoadingProgress}
+              inventory={inventory}
+              suppliers={suppliers}
+              favoriteOpportunities={radarFavorites}
+              onToggleFavorite={handleToggleFavoriteRadar}
+              watchlists={radarWatchlists}
+              onSaveWatchlist={handleSaveRadarWatchlist}
+              onApplyWatchlist={handleApplyRadarWatchlist}
+              onDeleteWatchlist={handleDeleteRadarWatchlist}
+              alertSoundEnabled={radarAlertSound}
+              onToggleAlertSound={handleToggleRadarAlertSound}
+              alertHighMatchOnly={radarAlertHighMatchOnly}
+              onToggleAlertHighMatchOnly={handleToggleRadarAlertHighMatchOnly}
+              apiSourceLabel={radarApiSource}
+              lastConsultedAt={lastConsultedAt}
             />
           )}
 
@@ -3961,6 +6082,35 @@ export default function App() {
               onGenerateLegalDocText={(docType, tender, motivo) =>
                 generateLegalDocumentText(docType, motivo, tender)
               }
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : users}
+              currentUserId={supabaseUser?.id || authUser.id || ""}
+              currentUserName={currentActorName}
+              onAssignResponsible={handleAssignResponsible}
+              onAssumeTender={handleAssumeTender}
+              complianceDocs={complianceDocs}
+              onExtractEditalRequirements={handleExtractEditalRequirements}
+              onUpdateTenderRequirements={handleUpdateTenderRequirements}
+              onAttachComplianceDocFromTender={handleAttachAndReadComplianceDoc}
+              onGoToComplianceDocs={() => setActiveTab("documentos")}
+              onNotifyToast={showToast}
+            />
+          )}
+
+          {activeTab === "analisador-oferta" && (
+            <OfferAnalyzerView
+              tenders={tenders}
+              financialRecords={financialRecords}
+              activeRole={activeRole}
+              currentUserName={currentActorName}
+              analyses={offerAnalyses}
+              complianceDocs={complianceDocs}
+              inventory={inventory}
+              suppliers={suppliers}
+              getApiAuthHeaders={getApiAuthHeaders}
+              apiFetch={apiFetch}
+              onSaveAnalysis={handleSaveOfferAnalysis}
+              onDeleteAnalysis={handleDeleteOfferAnalysis}
+              onImportOfferAsTender={handleImportOfferAsTender}
               onNotifyToast={showToast}
             />
           )}
@@ -4012,6 +6162,11 @@ export default function App() {
               onUploadDossieFile={handleUploadDossieFile}
               onDownloadStorageFile={handleDownloadStorageFile}
               onDeleteTender={handleDeleteTender}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : users}
+              currentUserId={supabaseUser?.id || authUser.id || ""}
+              currentUserName={currentActorName}
+              onAssignResponsible={handleAssignResponsible}
+              onAssumeTender={handleAssumeTender}
               onNotifyToast={showToast}
             />
           )}
@@ -4158,34 +6313,21 @@ export default function App() {
               onReserveStock={handleReserveStock}
               onReleaseReservation={handleReleaseReservation}
               onRegisterWarranty={handleRegisterWarranty}
+              initialFilter={inventoryFilterTrigger}
             />
           )}
 
           {activeTab === "documentos" && (
             <ComplianceDocsView
               docs={complianceDocs}
-              onUpdateValidity={(docId, validade) => {
-                setComplianceDocs((prev) =>
-                  prev.map((d) => (d.id === docId ? { ...d, validade } : d))
-                );
-                if (workspaceCtx) {
-                  void updateComplianceValidityInFirestore(workspaceCtx, docId, validade).catch((e) =>
-                    showToast(e instanceof Error ? e.message : "Erro ao atualizar validade.", "error")
-                  );
-                }
-              }}
+              onUpdateValidity={handleUpdateComplianceValidity}
+              onUpdateEmission={handleUpdateComplianceEmission}
               onUpdateCategory={handleUpdateComplianceCategory}
               onAttachAndReadDoc={handleAttachAndReadComplianceDoc}
-              onDeleteDoc={(docId) => {
-                setComplianceDocs((prev) => prev.filter((d) => d.id !== docId));
-                if (workspaceCtx) {
-                  void deleteComplianceDocInFirestore(workspaceCtx, docId).catch((e) =>
-                    showToast(e instanceof Error ? e.message : "Erro ao excluir documento.", "error")
-                  );
-                }
-                showToast("Documento removido.", "info");
-              }}
+              onDeleteDoc={handleDeleteComplianceDoc}
               onDownloadStorageFile={handleDownloadStorageFile}
+              onPreviewStorageFile={handlePreviewStorageFile}
+              initialFilter={docsFilterTrigger}
             />
           )}
 
@@ -4201,15 +6343,19 @@ export default function App() {
               onRegisterPartialEmpenho={handleRegisterPartialEmpenho}
               onLogReequilibrio={handleLogReequilibrio}
               onNotifyToast={showToast}
+              initialFilter={atasFilterTrigger}
             />
           )}
 
           {activeTab === "compras-nfs" && (
             <PurchasesView
               tenders={tenders}
+              inventory={inventory}
               financialRecords={financialRecords}
               defaultImposto={globalParams.defaultImposto}
               supabaseConnected={Boolean(supabaseUser)}
+              onRegisterEntryInvoice={handleRegisterEntryInvoice}
+              onImportBatchXmlInvoices={handleBatchImportEntryXmls}
               onLookupCnpj={handleLookupReceitaCnpj}
               onRegisterWarranty={handleRegisterWarranty}
               onAddFinancialRecord={async (
@@ -4367,46 +6513,154 @@ export default function App() {
             <NfeBillingView
               company={company}
               tenders={tenders}
+              inventory={inventory}
+              financialRecords={financialRecords}
+              globalParams={globalParams}
+              activeRole={activeRole}
               certificate={certificate}
               issuedNfes={issuedNfes}
               onInspectCertificate={handleInspectCertificate}
               onRemoveCertificate={handleRemoveCertificate}
               onLookupCnpj={handleLookupReceitaCnpj}
               onRegisterWarranty={handleRegisterWarranty}
-              onIssueNfe={(nfe) => {
-                setIssuedNfes((prev) => [nfe, ...prev]);
+              onIssueNfe={(nfeDraft) => {
+                const prepared = localEmissorAdapter.prepararEmissao({
+                  draft: nfeDraft,
+                  chaveAcesso: nfeDraft.chaveAcesso,
+                  nowIso: nfeDraft.dataEmissao || new Date().toISOString(),
+                });
+                const finalNfe: IssuedNfe = {
+                  ...prepared,
+                  id: nfeDraft.id || prepared.id,
+                  status: nfeDraft.status || prepared.status,
+                };
+                setIssuedNfes((prev) => [finalNfe, ...prev]);
                 if (workspaceCtx) {
-                  void createIssuedNfeInFirestore(workspaceCtx, nfe).catch((e) =>
+                  void createIssuedNfeInFirestore(workspaceCtx, finalNfe).catch((e) =>
                     showToast(e instanceof Error ? e.message : "Erro ao salvar NF-e.", "error")
                   );
                 }
 
-                const linkedTender = tenders.find((t) => t.id === nfe.licitacaoId);
+                // Baixa automática de Estoque para os itens vendidos na NF-e
+                const nowIso = new Date().toISOString();
+                const invMap = new Map<string, InventoryItem>(
+                  inventory.map((it) => [it.id, { ...it }])
+                );
+                const touchedInvIds = new Set<string>();
+                for (const line of finalNfe.itens) {
+                  const qtySold = Math.max(0, Number(line.qtd) || 0);
+                  if (qtySold <= 0) continue;
+                  let match = line.inventoryItemId ? invMap.get(line.inventoryItemId) : undefined;
+                  if (!match && line.codigo) {
+                    match = Array.from(invMap.values()).find(
+                      (i) => i.sku.trim().toLowerCase() === line.codigo.trim().toLowerCase()
+                    );
+                  }
+                  if (!match) {
+                    const normDesc = line.descricao.trim().toLowerCase();
+                    match = Array.from(invMap.values()).find(
+                      (i) => i.nome.trim().toLowerCase() === normDesc
+                    );
+                  }
+                  if (match && (Number(match.quantidadeAtual) || 0) > 0) {
+                    const deductQty = Math.min(qtySold, Number(match.quantidadeAtual) || 0);
+                    if (deductQty > 0) {
+                      const newQty = Math.max(0, (Number(match.quantidadeAtual) || 0) - deductQty);
+                      const mov: InventoryMovement = {
+                        id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                        tipo: "saida",
+                        motivo: `Saída via NF-e #${finalNfe.numero}`,
+                        qtd: deductQty,
+                        licitacaoId: finalNfe.licitacaoId || undefined,
+                        numeroPregao: finalNfe.numeroPregao || undefined,
+                        usuario: currentActorName,
+                        data: nowIso,
+                        observacao: `Destinatário: ${finalNfe.destinatarioNome}`,
+                      };
+                      invMap.set(match.id, {
+                        ...match,
+                        quantidadeAtual: newQty,
+                        ultimaAtualizacao: nowIso,
+                        movimentacoes: [mov, ...(match.movimentacoes || [])].slice(0, 200),
+                      });
+                      touchedInvIds.add(match.id);
+                    }
+                  }
+                }
+                if (touchedInvIds.size > 0) {
+                  setInventory(Array.from(invMap.values()));
+                  for (const invId of touchedInvIds) {
+                    const itemToSave = invMap.get(invId);
+                    if (!itemToSave) continue;
+                    if (workspaceCtx) {
+                      void updateInventoryItemInFirestore(workspaceCtx, invId, {
+                        quantidadeAtual: itemToSave.quantidadeAtual,
+                        ultimaAtualizacao: itemToSave.ultimaAtualizacao,
+                        movimentacoes: itemToSave.movimentacoes,
+                      }).catch(() => {});
+                    }
+                    mirrorInventoryToSupabase(itemToSave);
+                  }
+                }
+
+                const linkedTender = tenders.find((t) => t.id === finalNfe.licitacaoId);
                 const finRecId = `fin-nfe-${Date.now()}`;
-                const xmlFileName = `NFe_${nfe.numero}_Serie${nfe.serie}.xml`;
+                const xmlFileName = `NFe_${finalNfe.numero}_Serie${finalNfe.serie}.xml`;
+                const compraVinculada = finalNfe.itens.reduce(
+                  (acc, i) => acc + (Number(i.custoCompraUnitario) || 0) * (Number(i.qtd) || 0),
+                  0
+                );
+                const nfEntradaRefStr =
+                  Array.from(
+                    new Set(
+                      finalNfe.itens
+                        .map((i) => i.nfEntradaNumeroRef)
+                        .filter((v): v is string => Boolean(v && v.trim()))
+                    )
+                  ).join(", ") || "-";
+
                 const finRec: FinancialRecord = {
                   id: finRecId,
-                  licitacaoId: nfe.licitacaoId,
-                  numeroPregao: nfe.numeroPregao || `NF-e ${nfe.numero}`,
-                  orgao: nfe.destinatarioNome,
+                  licitacaoId: finalNfe.licitacaoId,
+                  numeroPregao: finalNfe.numeroPregao || `NF-e ${finalNfe.numero}`,
+                  orgao: finalNfe.destinatarioNome,
                   fornecedor: company.nomeFantasia,
-                  itensCobertos: nfe.itens.map((i) => `${i.qtd}x ${i.descricao}`).join(", "),
+                  itensCobertos: finalNfe.itens.map((i) => `${i.qtd}x ${i.descricao}`).join(", "),
                   garantiaMeses: 12,
-                  numeroNfCompra: "-",
-                  nfCompraNome: "Emissão Própria",
-                  numeroNfVenda: nfe.numero,
+                  numeroNfCompra: nfEntradaRefStr,
+                  nfCompraNome:
+                    nfEntradaRefStr !== "-"
+                      ? `Vinculada NF Entrada #${nfEntradaRefStr}`
+                      : "Emissão Própria",
+                  numeroNfVenda: finalNfe.numero,
+                  serieNf: finalNfe.serie,
+                  chaveAcessoNf: finalNfe.chaveAcesso,
                   nfVendaNome: xmlFileName,
-                  numeroEmpenho: nfe.numeroEmpenho,
-                  valorVenda: nfe.valorTotal,
-                  valorCompra: 0,
-                  freteTotal: nfe.valorFrete,
+                  numeroEmpenho: finalNfe.numeroEmpenho,
+                  valorVenda: finalNfe.valorTotal,
+                  valorCompra: Number(compraVinculada.toFixed(2)),
+                  freteTotal: finalNfe.valorFrete,
                   custoParticipacao: 0,
-                  impostosValor: nfe.valorImpostosEstimados,
+                  impostosValor: finalNfe.valorImpostosEstimados,
                   statusRecebimento: "NF Emitida",
-                  dataRegistro: nfe.dataEmissao.slice(0, 10),
-                  dataEntregaAtesto: nfe.dataEmissao.slice(0, 10),
+                  dataRegistro: finalNfe.dataEmissao.slice(0, 10),
+                  dataEmissao: finalNfe.dataEmissao.slice(0, 10),
+                  dataEntregaAtesto: finalNfe.dataEmissao.slice(0, 10),
                   prazoPagamentoDias: 30,
                   categoria: linkedTender?.categoria,
+                  tipoRegistro: "saida",
+                  itensSaida: finalNfe.itens.map((i) => ({
+                    id: i.id,
+                    inventoryItemId: i.inventoryItemId,
+                    sku: i.codigo,
+                    ncm: i.ncm,
+                    cfop: i.cfop,
+                    descricao: i.descricao,
+                    unidade: i.unidade,
+                    qtd: i.qtd,
+                    valorUnitario: i.valorUnitario,
+                    valorTotal: Number((i.qtd * i.valorUnitario - i.desconto).toFixed(2)),
+                  })),
                 };
                 setFinancialRecords((prev) => [finRec, ...prev]);
                 if (workspaceCtx) {
@@ -4415,7 +6669,7 @@ export default function App() {
                   );
                 }
                 if (supabaseUserIdRef.current) {
-                  const xmlBlob = new Blob([nfe.xmlContent], { type: "application/xml" });
+                  const xmlBlob = new Blob([finalNfe.xmlContent], { type: "application/xml" });
                   void uploadDocumentToSupabaseStorage(xmlBlob, `nfs-venda/${finRecId}`, xmlFileName)
                     .then((uploaded) => {
                       const withPath: FinancialRecord = { ...finRec, nfVendaPath: uploaded.path };
@@ -4430,25 +6684,97 @@ export default function App() {
                 }
 
                 logAudit(
-                  nfe.numeroPregao || `NF-e ${nfe.numero}`,
-                  `Emitiu NF-e #${nfe.numero} (${nfe.destinatarioNome}) no valor de ${formatCurrency(
-                    nfe.valorTotal
-                  )}.`
+                  finalNfe.numeroPregao || `NF-e ${finalNfe.numero}`,
+                  `Emitiu NF-e #${finalNfe.numero} (${finalNfe.destinatarioNome}) no valor de ${formatCurrency(
+                    finalNfe.valorTotal
+                  )}${touchedInvIds.size > 0 ? ` • Baixa automática em ${touchedInvIds.size} item(ns) do estoque` : ""}.`
                 );
-                showToast(`NF-e #${nfe.numero} emitida e registrada!`);
+                showToast(`NF-e #${finalNfe.numero} emitida e registrada!`);
               }}
-              onCancelNfe={(nfeId) => {
-                setIssuedNfes((prev) =>
-                  prev.map((n) => (n.id === nfeId ? { ...n, status: "Cancelada" } : n))
-                );
+              onCancelNfe={(nfeId, motivo) => {
+                const target = issuedNfes.find((n) => n.id === nfeId);
+                if (!target) return;
+                const result = localEmissorAdapter.registrarCancelamento({
+                  nfe: target,
+                  motivo: motivo || "Cancelamento solicitado via sistema NEXLIC.",
+                  actorName: currentActorName,
+                  prazoHoras: globalParams.nfeCancelamentoPrazoHoras ?? 24,
+                });
+                if (!result.ok || !result.updatedNfe) {
+                  showToast(result.error || "Não foi possível cancelar a NF-e.", "error");
+                  return;
+                }
+                const updatedNfe = result.updatedNfe;
+                setIssuedNfes((prev) => prev.map((n) => (n.id === nfeId ? updatedNfe : n)));
                 if (workspaceCtx) {
-                  void updateIssuedNfeInFirestore(workspaceCtx, nfeId, { status: "Cancelada" }).catch(
-                    (e) => showToast(e instanceof Error ? e.message : "Erro ao cancelar NF-e.", "error")
+                  void updateIssuedNfeInFirestore(workspaceCtx, nfeId, {
+                    status: updatedNfe.status,
+                    motivoCancelamento: updatedNfe.motivoCancelamento,
+                    canceladaEm: updatedNfe.canceladaEm,
+                    canceladaPor: updatedNfe.canceladaPor,
+                    statusManual: true,
+                    atualizadoPor: updatedNfe.atualizadoPor,
+                    atualizadoEm: updatedNfe.atualizadoEm,
+                  }).catch((e) =>
+                    showToast(e instanceof Error ? e.message : "Erro ao cancelar NF-e.", "error")
                   );
                 }
-                logAudit("NF-e", `Cancelou NF-e ${nfeId}.`);
-                showToast("NF-e marcada como Cancelada.", "info");
+                logAudit(
+                  `NF-e #${target.numero}`,
+                  `Cancelou NF-e #${target.numero}. Motivo: ${updatedNfe.motivoCancelamento}`,
+                  {
+                    modulo: "NF-e",
+                    operacao: "CANCEL",
+                    registro_id: nfeId,
+                    antes: { status: target.status, valorTotal: target.valorTotal },
+                    depois: {
+                      status: updatedNfe.status,
+                      motivoCancelamento: updatedNfe.motivoCancelamento,
+                      canceladaEm: updatedNfe.canceladaEm,
+                    },
+                  }
+                );
+                showToast(`NF-e #${target.numero} cancelada com justificativa registrada.`, "info");
               }}
+              onManualChangeNfeStatus={(nfeId, novoStatus: EmissorNfeStatus, details) => {
+                const target = issuedNfes.find((n) => n.id === nfeId);
+                if (!target) return;
+                const updatedNfe = localEmissorAdapter.alterarStatusManual(
+                  target,
+                  novoStatus,
+                  currentActorName,
+                  details
+                );
+                setIssuedNfes((prev) => prev.map((n) => (n.id === nfeId ? updatedNfe : n)));
+                if (workspaceCtx) {
+                  void updateIssuedNfeInFirestore(workspaceCtx, nfeId, {
+                    status: updatedNfe.status,
+                    statusManual: true,
+                    atualizadoPor: updatedNfe.atualizadoPor,
+                    atualizadoEm: updatedNfe.atualizadoEm,
+                    autorizadaEm: updatedNfe.autorizadaEm,
+                    codigoRejeicao: updatedNfe.codigoRejeicao,
+                    mensagemRejeicao: updatedNfe.mensagemRejeicao,
+                  }).catch(() => {});
+                }
+                logAudit(
+                  `NF-e #${target.numero}`,
+                  `Alterou manualmente status da NF-e #${target.numero} para "${novoStatus}".`,
+                  {
+                    modulo: "NF-e",
+                    operacao: "STATUS",
+                    registro_id: nfeId,
+                    antes: { status: target.status },
+                    depois: {
+                      status: updatedNfe.status,
+                      statusManual: true,
+                      codigoRejeicao: updatedNfe.codigoRejeicao,
+                    },
+                  }
+                );
+                showToast(`Status da NF-e #${target.numero} atualizado para "${novoStatus}".`);
+              }}
+              onExplainRejection={handleExplainNfeRejection}
               onAddCorrectionLetter={(nfeId, texto) => {
                 setIssuedNfes((prev) =>
                   prev.map((n) => (n.id === nfeId ? { ...n, cartaCorrecao: texto } : n))
@@ -4521,6 +6847,7 @@ export default function App() {
               warranties={warranties}
               onDeleteWarranty={handleDeleteWarranty}
               onNotifyToast={showToast}
+              initialFilter={financeFilterTrigger}
             />
           )}
 
@@ -4570,34 +6897,171 @@ export default function App() {
                 }, 450);
               }}
               onUpdateGlobalParams={handleUpdateGlobalParams}
-              onUpdateDocValidity={(docId, validade) => {
-                setComplianceDocs((prev) =>
-                  prev.map((d) => (d.id === docId ? { ...d, validade } : d))
-                );
-                if (workspaceCtx) {
-                  void updateComplianceValidityInFirestore(workspaceCtx, docId, validade).catch((e) =>
-                    showToast(e instanceof Error ? e.message : "Erro ao atualizar validade.", "error")
-                  );
-                }
-              }}
+              onUpdateDocValidity={handleUpdateComplianceValidity}
+              onUpdateDocEmission={handleUpdateComplianceEmission}
               onUpdateDocCategory={handleUpdateComplianceCategory}
               onAttachAndReadDoc={handleAttachAndReadComplianceDoc}
-              onDeleteDoc={(docId) => {
-                setComplianceDocs((prev) => prev.filter((d) => d.id !== docId));
-                if (workspaceCtx) {
-                  void deleteComplianceDocInFirestore(workspaceCtx, docId).catch((e) =>
-                    showToast(e instanceof Error ? e.message : "Erro ao excluir documento.", "error")
-                  );
-                }
-                showToast("Documento removido.", "info");
-              }}
+              onDeleteDoc={handleDeleteComplianceDoc}
               onDownloadStorageFile={handleDownloadStorageFile}
+              onPreviewStorageFile={handlePreviewStorageFile}
+              lastBackupAt={lastBackupAt}
+              onExportFullBackup={handleExportFullBackup}
               onNotifyToast={showToast}
             />
           )}
 
           {activeTab === "auditoria" && (
             <AuditView company={company} auditLogs={auditLogs} onExportCSV={handleExportAuditCSV} />
+          )}
+
+          {activeTab === "inteligencia" && (
+            <NexlicIntelligenceView
+              activeRole={activeRole}
+              company={company}
+              tenders={tenders}
+              inventory={inventory}
+              suppliers={suppliers}
+              complianceDocs={complianceDocs}
+              arpContracts={arpContracts}
+              financialRecords={financialRecords}
+              financeiroLancamentos={financeiroLancamentos}
+              issuedNfes={issuedNfes}
+              bankAccounts={bankAccounts}
+              globalParams={globalParams}
+              portalFees={portalFees}
+              auditLogs={activeRole === "admin" ? auditLogs : []}
+              apiFetch={apiFetch}
+              onNotifyToast={showToast}
+              onNavigate={(tab, tenderId) => {
+                if (tenderId) {
+                  setSelectedTenderId(tenderId);
+                  setBiddingTenderId(tenderId);
+                }
+                setActiveTab(tab);
+              }}
+              onExecuteProposedAction={(action: AssistantProposedAction) => {
+                if (!action.requiresConfirmation) {
+                  return { ok: false, message: "Ação bloqueada: exige confirmação explícita." };
+                }
+
+                if (action.type === "navigate") {
+                  const targetTab = action.targetTab || "dashboard";
+                  if (action.tenderId) {
+                    setSelectedTenderId(action.tenderId);
+                    setBiddingTenderId(action.tenderId);
+                  }
+                  setActiveTab(targetTab);
+                  logAudit("NEXLIC Inteligência", `Navegou para "${targetTab}" via ação assistida.`, {
+                    modulo: "Sistema",
+                    operacao: "STATUS",
+                    registro_id: action.tenderId || targetTab,
+                  });
+                  return { ok: true, message: `Navegando para o módulo solicitado.` };
+                }
+
+                if (action.type === "approve_tender") {
+                  if (activeRole === "tecnico") {
+                    logAudit(
+                      "NEXLIC Inteligência",
+                      "Bloqueio RBAC: perfil Técnico tentou aprovar cotação via assistente.",
+                      { modulo: "Financeiro", operacao: "APPROVE", resultado: "bloqueado" }
+                    );
+                    return {
+                      ok: false,
+                      message: "Somente Financeiro ou Administrador podem aprovar cotações.",
+                    };
+                  }
+                  const target =
+                    tenders.find((t) => t.id === action.tenderId) ||
+                    tenders.find((t) => t.numeroPregao === action.numeroPregao);
+                  if (!target) {
+                    return { ok: false, message: "Licitação não localizada para aprovação." };
+                  }
+                  handleBatchApproveTenders([target.id]);
+                  return {
+                    ok: true,
+                    message: `Licitação ${target.numeroPregao} aprovada para disputa.`,
+                  };
+                }
+
+                if (action.type === "request_approval") {
+                  const target =
+                    tenders.find((t) => t.id === action.tenderId) ||
+                    tenders.find((t) => t.numeroPregao === action.numeroPregao);
+                  if (!target) {
+                    return { ok: false, message: "Licitação não localizada." };
+                  }
+                  const updatedTender: Tender = {
+                    ...target,
+                    status: "Aguardando Aprovação Financeira",
+                  };
+                  setTenders((prev) =>
+                    prev.map((t) => (t.id === target.id ? updatedTender : t))
+                  );
+                  if (workspaceCtx) {
+                    void updateTenderInFirestore(workspaceCtx, target.id, {
+                      status: "Aguardando Aprovação Financeira",
+                    }).catch(() => {});
+                  }
+                  mirrorTenderToSupabase(updatedTender);
+                  logAudit(
+                    target.numeroPregao,
+                    "Enviou cotação para aprovação financeira via NEXLIC Inteligência.",
+                    {
+                      modulo: "Licitações",
+                      operacao: "STATUS",
+                      registro_id: target.id,
+                      antes: { status: target.status },
+                      depois: { status: "Aguardando Aprovação Financeira" },
+                    }
+                  );
+                  return {
+                    ok: true,
+                    message: `${target.numeroPregao} enviada para aprovação financeira.`,
+                  };
+                }
+
+                if (action.type === "update_tender_result") {
+                  const target =
+                    tenders.find((t) => t.id === action.tenderId) ||
+                    tenders.find((t) => t.numeroPregao === action.numeroPregao);
+                  if (!target || !action.resultado) {
+                    return { ok: false, message: "Licitação ou resultado inválido." };
+                  }
+                  handleUpdateTenderResult(target.id, action.resultado);
+                  return {
+                    ok: true,
+                    message: `Resultado de ${target.numeroPregao} atualizado para "${action.resultado}".`,
+                  };
+                }
+
+                if (action.type === "reserve_stock") {
+                  const tender =
+                    tenders.find((t) => t.id === action.tenderId) ||
+                    tenders.find((t) => t.numeroPregao === action.numeroPregao);
+                  const invItem = inventory.find((i) => i.id === action.inventoryItemId);
+                  const qty = Number(action.reserveQty) || 0;
+                  if (!tender || !invItem || qty <= 0) {
+                    return {
+                      ok: false,
+                      message: "Dados insuficientes de estoque ou licitação para reserva.",
+                    };
+                  }
+                  handleReserveStock({
+                    itemId: invItem.id,
+                    licitacaoId: tender.id,
+                    qtd: qty,
+                    observacao: "Reserva confirmada via NEXLIC Inteligência",
+                  });
+                  return {
+                    ok: true,
+                    message: `Reserva de ${qty} ${invItem.unidade} (${invItem.nome}) registrada para ${tender.numeroPregao}.`,
+                  };
+                }
+
+                return { ok: false, message: "Tipo de ação não suportado." };
+              }}
+            />
           )}
         </main>
       </div>
@@ -4608,6 +7072,9 @@ export default function App() {
         onClose={() => setSelectedRadarOpportunity(null)}
         onImportWithItems={handleImportRadarWithItems}
         getAuthHeaders={getPncpAuthHeaders}
+        apiFetch={apiFetch}
+        inventory={inventory}
+        suppliers={suppliers}
       />
 
       <NewEditalModal
@@ -4871,6 +7338,53 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE AVISO DE INATIVIDADE (28 MINUTOS) */}
+      {inactivityModalOpen && supabaseUser && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-2xl border-2 border-amber-400 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="bg-amber-50 px-5 py-4 border-b border-amber-200 flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-amber-200 text-amber-900 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-amber-950">
+                  Sessão prestes a expirar por inatividade
+                </h3>
+                <p className="text-xs text-amber-800">
+                  Desconexão automática em{" "}
+                  <strong className="tabular-nums">
+                    {Math.floor(inactivitySecondsLeft / 60)}:
+                    {String(inactivitySecondsLeft % 60).padStart(2, "0")}
+                  </strong>
+                </p>
+              </div>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              <p>
+                Por segurança, o NEXLIC encerra sessões ociosas após 30 minutos sem interação.
+                Clique abaixo para continuar trabalhando sem perder seus dados.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSupabaseSignOut("Sessão encerrada pelo usuário.")}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Sair agora
+                </button>
+                <button
+                  type="button"
+                  onClick={resetInactivityClock}
+                  className="px-5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"
+                >
+                  Continuar conectado
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
