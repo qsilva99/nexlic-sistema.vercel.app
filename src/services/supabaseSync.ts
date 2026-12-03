@@ -403,6 +403,11 @@ export function mapRowToTender(row: Record<string, unknown>): Tender {
     },
     itens: Array.isArray(extra.itens) ? extra.itens : [],
     exigenciasEdital: Array.isArray(extra.exigenciasEdital) ? extra.exigenciasEdital : undefined,
+    quoteRequests: Array.isArray(extra.quoteRequests) ? extra.quoteRequests : undefined,
+    tasks: Array.isArray(extra.tasks) ? extra.tasks : undefined,
+    comments: Array.isArray(extra.comments) ? extra.comments : undefined,
+    attachments: Array.isArray(extra.attachments) ? extra.attachments : undefined,
+    timelineEvents: Array.isArray(extra.timelineEvents) ? extra.timelineEvents : undefined,
     responsavel_id:
       row.responsavel_id != null
         ? String(row.responsavel_id)
@@ -463,6 +468,11 @@ export function mapTenderToRow(tender: Tender, userId?: string) {
       riscos: tender.riscos,
       itens: tender.itens || [],
       exigenciasEdital: tender.exigenciasEdital,
+      quoteRequests: tender.quoteRequests,
+      tasks: tender.tasks,
+      comments: tender.comments,
+      attachments: tender.attachments,
+      timelineEvents: tender.timelineEvents,
       responsavel_id: tender.responsavel_id,
       responsavel_nome: tender.responsavel_nome,
       responsavel_cargo: tender.responsavel_cargo,
@@ -1896,3 +1906,50 @@ export async function fetchStoragePreviewObjectUrl(
   const typedBlob = data.type ? data : new Blob([data], { type: inferredType });
   return { url: URL.createObjectURL(typedBlob), mimeType: inferredType };
 }
+
+export const TENDER_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+const ALLOWED_TENDER_ATTACHMENT_EXTS = [
+  ".pdf",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".xlsx",
+  ".csv",
+];
+
+export async function uploadTenderAttachmentToSupabaseStorage(
+  file: File,
+  tenderId: string
+): Promise<{ path: string; fileName: string; mimeType: string; sizeBytes: number }> {
+  if (!file) {
+    throw new Error("Nenhum arquivo selecionado.");
+  }
+  if (file.size > TENDER_ATTACHMENT_MAX_BYTES) {
+    throw new Error("O arquivo excede o limite de 10 MB permitido para anexos de licitação.");
+  }
+  const lower = file.name.toLowerCase();
+  const hasAllowedExt = ALLOWED_TENDER_ATTACHMENT_EXTS.some((ext) => lower.endsWith(ext));
+  const mime = (file.type || "").toLowerCase();
+  const hasAllowedMime =
+    mime === "application/pdf" ||
+    mime.startsWith("image/") ||
+    mime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    mime === "text/csv";
+  if (!hasAllowedExt && !hasAllowedMime) {
+    throw new Error("Formato inválido. Envie apenas PDF, imagem (PNG/JPG/WEBP) ou planilha XLSX/CSV.");
+  }
+  const cleanTenderId = sanitizeStorageSegment(tenderId || "sem-id");
+  const uploaded = await uploadDocumentToSupabaseStorage(
+    file,
+    `licitacoes/${cleanTenderId}`,
+    file.name
+  );
+  return {
+    path: uploaded.path,
+    fileName: uploaded.fileName,
+    mimeType: file.type || "application/octet-stream",
+    sizeBytes: file.size,
+  };
+}
+

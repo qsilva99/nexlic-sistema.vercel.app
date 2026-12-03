@@ -101,6 +101,7 @@ interface FinanceViewProps {
   warranties?: SupplierWarranty[];
   onDeleteWarranty?: (id: string) => void;
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   initialFilter?: {
     key: number;
     subTab?: FinanceSubTab;
@@ -321,6 +322,7 @@ export function FinanceView({
   warranties = [],
   onDeleteWarranty,
   onDownloadStorageFile,
+  apiFetch,
   initialFilter,
 }: FinanceViewProps) {
 
@@ -435,6 +437,46 @@ export function FinanceView({
 
   // Webhook/API Bank Config draft
   const [webhookDraft, setWebhookDraft] = useState<BankWebhookConfig>(bankWebhookConfig);
+  const [webhookSecretConfigured, setWebhookSecretConfigured] = useState<boolean | null>(null);
+  const [recentPixEvents, setRecentPixEvents] = useState<
+    Array<{
+      id: string;
+      receivedAt: string;
+      txid: string;
+      endToEndId: string;
+      valor: number;
+      pagador: string;
+      documentoRef: string;
+      lancamentoId: string;
+      supabaseUpdated: boolean;
+      supabaseMessage?: string;
+    }>
+  >([]);
+
+  useEffect(() => {
+    if (activeRole === "tecnico" || !apiFetch) return;
+    let mounted = true;
+    void apiFetch("/api/webhooks/bank-pix/status")
+      .then(async (res) => {
+        if (!mounted || !res.ok) return;
+        const data = (await res.json()) as {
+          secretConfigured?: boolean;
+          recentEvents?: typeof recentPixEvents;
+        };
+        if (mounted) {
+          setWebhookSecretConfigured(Boolean(data.secretConfigured));
+          if (Array.isArray(data.recentEvents)) {
+            setRecentPixEvents(data.recentEvents);
+          }
+        }
+      })
+      .catch(() => {
+        if (mounted) setWebhookSecretConfigured(null);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [activeRole, apiFetch, subTab]);
 
   const defaultBankName = useMemo(
     () =>
@@ -2540,6 +2582,44 @@ export function FinanceView({
                 <Link2 className="w-3.5 h-3.5" /> Salvar Configuração Bancária
               </button>
             </div>
+
+            {webhookSecretConfigured === false && (
+              <div className="mt-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Segredo de webhook não configurado:</strong> defina{" "}
+                  <code className="font-mono bg-amber-100 px-1 rounded">BANK_WEBHOOK_SECRET</code>{" "}
+                  nos Secrets do servidor para autenticar notificações Pix via cabeçalho{" "}
+                  <code className="font-mono bg-amber-100 px-1 rounded">x-webhook-secret</code>.
+                </span>
+              </div>
+            )}
+
+            {recentPixEvents.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-slate-100 space-y-2 text-xs">
+                <span className="font-bold text-slate-700 block">
+                  Últimos Recebimentos via Webhook Pix ({recentPixEvents.length})
+                </span>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {recentPixEvents.slice(0, 8).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span>
+                        <strong>{ev.pagador}</strong> · Ref: {ev.documentoRef || ev.txid || ev.id} ·{" "}
+                        <span className="text-slate-500">
+                          {new Date(ev.receivedAt).toLocaleString("pt-BR")}
+                        </span>
+                      </span>
+                      <span className="font-bold text-emerald-800 tabular-nums">
+                        {formatCurrency(ev.valor)} · {ev.supabaseUpdated ? "Liquidado" : "Recebido"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

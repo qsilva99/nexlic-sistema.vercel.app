@@ -335,11 +335,11 @@ export function DashboardView({
     const ts = new Date(lastBackupAt).getTime();
     if (!Number.isFinite(ts)) return null;
     const daysAgo = Math.floor((Date.now() - ts) / 86400000);
-    if (daysAgo < 7) return null;
+    if (daysAgo <= 7) return null;
     return {
       neverBackedUp: false,
       daysAgo,
-      label: `Último backup completo realizado há ${daysAgo} dia(s). Recomendado exportar ao menos 1x por semana.`,
+      label: `Último backup há ${daysAgo} dias. Recomendado exportar um backup completo agora.`,
     };
   }, [activeRole, lastBackupAt, onTriggerFullBackup]);
 
@@ -809,6 +809,37 @@ export function DashboardView({
           .join(" · "),
         actionLabel: "Gerenciar Atas",
         onAction: () => onDrillDown?.({ tab: "atas", atasSubView: "arp" }),
+      });
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const overdueTasks = tenders.flatMap((t) =>
+      (t.tasks || [])
+        .filter((task) => task.status !== "feito" && Boolean(task.prazo) && task.prazo < todayIso)
+        .map((task) => ({ tender: t, task }))
+    );
+    if (overdueTasks.length > 0) {
+      list.push({
+        id: "alert-tarefas-atrasadas",
+        severity: "critical",
+        title: `${overdueTasks.length} tarefa(s) de checklist vencida(s)`,
+        detail: overdueTasks
+          .slice(0, 2)
+          .map(({ tender, task }) => `${tender.numeroPregao}: ${task.titulo} (${task.prazo})`)
+          .join(" · "),
+        actionLabel: "Ver Equipe & Arquivos",
+        onAction: () => {
+          const firstTenderId = overdueTasks[0]?.tender.id;
+          if (onDrillDown && firstTenderId) {
+            onDrillDown({
+              tab: "analisador",
+              tenderId: firstTenderId,
+              subTab: "equipe-arquivos",
+            });
+          } else if (firstTenderId) {
+            onOpenQuotation(firstTenderId);
+          }
+        },
       });
     }
 

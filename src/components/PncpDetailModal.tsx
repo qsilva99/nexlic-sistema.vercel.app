@@ -285,8 +285,8 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
       opportunity.sequencialCompra
     );
   const safeOriginUrl = sanitizeHttpUrl(opportunity.linkSistemaOrigem);
-  const safeItems = Array.isArray(items) ? items : [];
-  const safeFiles = Array.isArray(files) ? files : [];
+  const safeItems: PncpItemDetail[] = Array.isArray(items) ? items : [];
+  const safeFiles: PncpFileDetail[] = Array.isArray(files) ? files : [];
 
   return (
     <div
@@ -649,9 +649,9 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {safeItems.map((it, idx) => {
+                      {safeItems.map((it: PncpItemDetail, idx: number) => {
                         const descNorm = normalizeRadarText(it?.descricao || "");
-                        const matchedStock = inventory.find((inv) => {
+                        const matchedStock: InventoryItem | undefined = inventory.find((inv: InventoryItem) => {
                           const invNorm = normalizeRadarText(inv.nome);
                           const toks = invNorm.split(" ").filter((t) => t.length >= 4);
                           return (
@@ -659,8 +659,8 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
                             (toks.length >= 2 && toks.filter((t) => descNorm.includes(t)).length >= 2)
                           );
                         });
-                        const matchedSup = !matchedStock
-                          ? suppliers.find((sup) =>
+                        const matchedSup: Supplier | undefined = !matchedStock
+                          ? suppliers.find((sup: Supplier) =>
                               (sup.produtos || []).some((p) => {
                                 const pNorm = normalizeRadarText(p.nome);
                                 const toks = pNorm.split(" ").filter((t) => t.length >= 4);

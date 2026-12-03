@@ -16,6 +16,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, ".data");
 const CERT_META_FILE = path.resolve(DATA_DIR, "certificate.json");
+const BANK_PIX_EVENTS_FILE = path.resolve(DATA_DIR, "bank-pix-webhooks.json");
 
 const MISSING_SUPABASE_SECRETS_MSG =
   "Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nos Secrets";
@@ -96,6 +97,86 @@ function writeStoredCertMeta(meta: StoredCertificateMeta | null): void {
   fs.writeFileSync(tmpFile, JSON.stringify(meta, null, 2), "utf8");
   fs.renameSync(tmpFile, CERT_META_FILE);
 }
+
+interface StoredPixWebhookEvent {
+  id: string;
+  receivedAt: string;
+  txid: string;
+  endToEndId: string;
+  valor: number;
+  pagador: string;
+  documentoRef: string;
+  lancamentoId: string;
+  evento: string;
+  supabaseUpdated: boolean;
+  supabaseMessage?: string;
+}
+
+function readPixWebhookEvents(): StoredPixWebhookEvent[] {
+  ensureDataDir();
+  if (!BANK_PIX_EVENTS_FILE.startsWith(DATA_DIR + path.sep)) {
+    return [];
+  }
+  if (!fs.existsSync(BANK_PIX_EVENTS_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(BANK_PIX_EVENTS_FILE, "utf8"));
+    return Array.isArray(parsed) ? (parsed as StoredPixWebhookEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendPixWebhookEvent(event: StoredPixWebhookEvent): void {
+  ensureDataDir();
+  if (!BANK_PIX_EVENTS_FILE.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho inválido para eventos do webhook bancário.");
+  }
+  const existing = readPixWebhookEvents();
+  const next = [event, ...existing].slice(0, 100);
+  const tmpFile = path.resolve(DATA_DIR, `bank-pix-webhooks.${process.pid}.tmp`);
+  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
+    throw new Error("Caminho temporário inválido.");
+  }
+  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), "utf8");
+  fs.renameSync(tmpFile, BANK_PIX_EVENTS_FILE);
+}
+
+function verifyWebhookSecretConstantTime(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const hashProvided = crypto.createHash("sha256").update(provided, "utf8").digest();
+  const hashExpected = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(hashProvided, hashExpected);
+}
+
+const aiRateBuckets = new Map<string, number[]>();
+const AI_RATE_LIMIT_MAX = 60;
+const AI_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+
+function aiRateLimit(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const key = req.authUser?.sub || req.ip || "anon";
+  const now = Date.now();
+  const windowStart = now - AI_RATE_LIMIT_WINDOW_MS;
+  const timestamps = (aiRateBuckets.get(key) || []).filter((ts) => ts > windowStart);
+
+  if (timestamps.length >= AI_RATE_LIMIT_MAX) {
+    const oldest = timestamps[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + AI_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    res.setHeader("Retry-After", String(retryAfterSec));
+    res.status(429).json({
+      error: `Limite de ${AI_RATE_LIMIT_MAX} consultas de IA por minuto atingido. Aguarde ${retryAfterSec}s para continuar.`,
+    });
+    return;
+  }
+
+  timestamps.push(now);
+  aiRateBuckets.set(key, timestamps);
+  res.setHeader("X-RateLimit-Limit", String(AI_RATE_LIMIT_MAX));
+  res.setHeader("X-RateLimit-Remaining", String(Math.max(0, AI_RATE_LIMIT_MAX - timestamps.length)));
+  next();
+}
+
+const pncpHomologatedCache = new Map<string, { expiresAt: number; payload: unknown }>();
+const PNCP_HOMOLOGATED_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const supabaseTokenCache = new Map<string, { user: TokenPayload; cachedAt: number }>();
 const SUPABASE_TOKEN_CACHE_TTL_MS = 15 * 1000;
@@ -460,6 +541,15 @@ function detectPortalFromPNCP(item: Record<string, unknown>): string {
 
 async function startServer() {
   const app = express();
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader("X-DNS-Prefetch-Control", "off");
+    res.setHeader("X-XSS-Protection", "0");
+    next();
+  });
   app.use(express.json({ limit: "25mb" }));
 
   const startupSb = getSupabaseServerConfig();
@@ -475,6 +565,7 @@ async function startServer() {
       ok: true,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
       supabaseAuthConfigured: configured,
+      bankWebhookSecretConfigured: Boolean(String(process.env.BANK_WEBHOOK_SECRET || "").trim()),
       message: configured ? undefined : MISSING_SUPABASE_SECRETS_MSG,
     });
   });
@@ -491,14 +582,159 @@ async function startServer() {
     });
   });
 
+  // Webhook Pix / Cobrança Bancária (público de login, protegido por x-webhook-secret em tempo constante)
+  app.post("/api/webhooks/bank-pix", async (req: Request, res: Response) => {
+    const expectedSecret = String(process.env.BANK_WEBHOOK_SECRET || "").trim();
+    const providedHeader = String(req.headers["x-webhook-secret"] || "").trim();
+    if (!expectedSecret || !verifyWebhookSecretConstantTime(providedHeader, expectedSecret)) {
+      res.status(401).json({
+        error: !expectedSecret
+          ? "Webhook não autorizado: segredo BANK_WEBHOOK_SECRET não configurado."
+          : "Cabeçalho x-webhook-secret inválido ou ausente.",
+      });
+      return;
+    }
+
+    try {
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const pixList = Array.isArray(body.pix)
+        ? (body.pix as Array<Record<string, unknown>>)
+        : [body];
+      const firstPix = pixList[0] || body;
+
+      const txid = String(firstPix.txid || body.txid || body.identificador || "").trim();
+      const endToEndId = String(
+        firstPix.endToEndId || firstPix.e2eid || body.endToEndId || ""
+      ).trim();
+      const lancamentoId = String(
+        body.lancamentoId || firstPix.lancamentoId || body.idLancamento || ""
+      ).trim();
+      const documentoRef = String(
+        body.documentoRef || firstPix.documentoRef || txid || endToEndId || ""
+      ).trim();
+      const valor = Number(firstPix.valor ?? body.valor ?? 0) || 0;
+      const pagadorObj = (firstPix.pagador || body.pagador || {}) as Record<string, unknown>;
+      const pagador =
+        typeof firstPix.pagador === "string"
+          ? firstPix.pagador
+          : String(pagadorObj.nome || body.pagadorNome || "Pagador Pix");
+      const evento = String(body.evento || firstPix.evento || "pix_recebido").trim();
+
+      let supabaseUpdated = false;
+      let supabaseMessage: string | undefined;
+
+      const sbUrl = getSupabaseServerConfig().url;
+      const serviceRoleKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+      if (sbUrl && serviceRoleKey && (lancamentoId || documentoRef || txid)) {
+        try {
+          const adminClient = createClient(sbUrl, serviceRoleKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const updatePatch = {
+            status: "Liquidado",
+            data_liquidacao: todayIso,
+            conciliado_bancario: true,
+            data_conciliacao: todayIso,
+            extrato_ref: endToEndId || txid || `PIX-${Date.now()}`,
+            atualizado_em: new Date().toISOString(),
+          };
+
+          let updatedCount = 0;
+          if (lancamentoId) {
+            const { data } = await adminClient
+              .from("financeiro_lancamentos")
+              .update(updatePatch)
+              .eq("id", lancamentoId)
+              .select("id");
+            updatedCount = Array.isArray(data) ? data.length : 0;
+          }
+          if (updatedCount === 0 && documentoRef) {
+            const { data } = await adminClient
+              .from("financeiro_lancamentos")
+              .update(updatePatch)
+              .eq("documento_ref", documentoRef)
+              .eq("status", "Pendente")
+              .select("id");
+            updatedCount = Array.isArray(data) ? data.length : 0;
+          }
+          if (updatedCount === 0 && txid) {
+            const { data } = await adminClient
+              .from("financeiro_lancamentos")
+              .update(updatePatch)
+              .eq("extrato_ref", txid)
+              .eq("status", "Pendente")
+              .select("id");
+            updatedCount = Array.isArray(data) ? data.length : 0;
+          }
+
+          supabaseUpdated = updatedCount > 0;
+          supabaseMessage =
+            updatedCount > 0
+              ? `${updatedCount} lançamento(s) marcado(s) como Liquidado no Supabase.`
+              : "Evento registrado; nenhum lançamento pendente correspondente encontrado.";
+        } catch (sbErr) {
+          supabaseMessage =
+            sbErr instanceof Error ? sbErr.message : "Falha ao atualizar lançamento no Supabase.";
+        }
+      } else {
+        supabaseMessage = "Recebimento registrado no servidor para conciliação no Painel Financeiro.";
+      }
+
+      const stored: StoredPixWebhookEvent = {
+        id: `pix-${crypto.randomUUID().slice(0, 8)}`,
+        receivedAt: new Date().toISOString(),
+        txid,
+        endToEndId,
+        valor,
+        pagador,
+        documentoRef,
+        lancamentoId,
+        evento,
+        supabaseUpdated,
+        supabaseMessage,
+      };
+      appendPixWebhookEvent(stored);
+
+      res.status(200).json({
+        ok: true,
+        event: stored,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Falha ao processar webhook bancário.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   // Barreira global: todas as demais rotas /api/* exigem Authorization: Bearer <access_token do Supabase>
   app.use("/api", (req, res, next) => {
-    if (req.path === "/health" || req.path === "/auth/status") {
+    if (
+      req.path === "/health" ||
+      req.path === "/auth/status" ||
+      req.path === "/webhooks/bank-pix"
+    ) {
       next();
       return;
     }
     void requireAuth(req as AuthenticatedRequest, res, next);
   });
+
+  app.get(
+    "/api/webhooks/bank-pix/status",
+    requireAuth,
+    requireFinanceiroOrAdmin,
+    (_req: AuthenticatedRequest, res) => {
+      const events = readPixWebhookEvents();
+      res.json({
+        secretConfigured: Boolean(String(process.env.BANK_WEBHOOK_SECRET || "").trim()),
+        serviceRoleConfigured: Boolean(String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()),
+        recentEvents: events.slice(0, 20),
+      });
+    }
+  );
 
   app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
     const auth = req.authUser!;
@@ -586,7 +822,7 @@ async function startServer() {
   // =========================================================================
 
   // Analyze bid / edital (supports raw pasted text, PDF upload base64, or metadata)
-  app.post("/api/analyze-bid", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/analyze-bid", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
     const {
       editalText,
       organ,
@@ -747,7 +983,7 @@ ${hasText ? `TEXTO DO EDITAL / TERMO DE REFERÊNCIA:\n${String(editalText)}` : "
   });
 
   // Audit marketplace ad compatibility against edital specification
-  app.post("/api/audit-ad", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/audit-ad", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
     const { itemDescription, adText } = req.body ?? {};
     if (!itemDescription || !adText) {
       res.status(400).json({ error: "Informe a especificação do edital e o texto do anúncio." });
@@ -1119,7 +1355,7 @@ ${String(adText)}`,
   });
 
   // Read compliance certificate/document with Gemini AI and extract expiration date
-  app.post("/api/read-compliance-doc", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/read-compliance-doc", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
     const { fileBase64, mimeType, fileName, docName } = req.body ?? {};
     const allowedMime = [
       "application/pdf",
@@ -1422,7 +1658,7 @@ ${docName ? `- Slot esperado: ${String(docName)}` : ""}`;
   });
 
   // Extract habilitation & document requirements from edital text/PDF (Lei 14.133/2021)
-  app.post("/api/tender/extract-requirements", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/tender/extract-requirements", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
     const { editalText, pdfBase64, objeto, orgao, numeroPregao } = req.body ?? {};
     const hasText = typeof editalText === "string" && editalText.trim().length > 0;
     const hasPdf = typeof pdfBase64 === "string" && pdfBase64.length > 0;
@@ -1530,7 +1766,7 @@ ${hasText ? `\nTEXTO DO EDITAL:\n${String(editalText)}` : ""}`;
   });
 
   // Analyze an offer/edital thoroughly and provide go/no-go verdict (Analisador de Oferta Avançado)
-  app.post("/api/offer-analyzer/analyze", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/offer-analyzer/analyze", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
     const {
       textContent,
       texto,
@@ -1792,7 +2028,7 @@ Explique em português claro e direto a rejeição da SEFAZ abaixo e liste os pa
   });
 
   // NEXLIC Inteligência — Interactive RBAC-enforced operational & executive assistant
-  app.post("/api/ai/assistant", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/ai/assistant", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
     const role = req.authUser!.role; // Always resolved from Supabase perfis_usuarios, never req.body
     const { prompt, reportMode, messages, context } = req.body ?? {};
     const promptText = String(prompt || "").trim().slice(0, 3000);
@@ -2061,6 +2297,315 @@ ${promptText}`;
     } catch (error) {
       const msg = error instanceof Error ? error.message : "Erro ao processar consulta no assistente.";
       res.status(500).json({ error: msg });
+    }
+  });
+
+  // PNCP Consulta v1: Concorrentes e Preços Homologados (Contratos + Atas, cache 24h, 50/página)
+  app.get("/api/pncp/homologated-prices", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const keyword = String(req.query.keyword || "").trim();
+    const ufRaw = String(req.query.uf || "TODOS").trim().toUpperCase();
+    const uf = ufRaw === "TODOS" || /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "TODOS";
+    const cidade = String(req.query.cidade || "").trim();
+    const orgao = String(req.query.orgao || "").trim();
+    const tipoRaw = String(req.query.tipo || "todos").trim().toLowerCase();
+    const tipo = tipoRaw === "contratos" || tipoRaw === "atas" ? tipoRaw : "todos";
+    const page = Math.max(1, Math.floor(Number(req.query.pagina) || 1));
+    const pageSize = 50;
+
+    const today = new Date();
+    const defaultStart = new Date(today.getTime() - 365 * 86400000);
+    const parseCompactDate = (raw: unknown, fallback: Date): Date => {
+      const digits = String(raw || "").replace(/\D/g, "");
+      if (digits.length === 8) {
+        const dt = new Date(
+          Number(digits.slice(0, 4)),
+          Number(digits.slice(4, 6)) - 1,
+          Number(digits.slice(6, 8))
+        );
+        if (!Number.isNaN(dt.getTime())) return dt;
+      }
+      return fallback;
+    };
+    const startDt = parseCompactDate(req.query.dataInicial, defaultStart);
+    const endDt = parseCompactDate(req.query.dataFinal, today);
+    const minDt = startDt <= endDt ? startDt : endDt;
+    const maxDt = startDt <= endDt ? endDt : startDt;
+    const fmtYmd = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, "");
+    const dataInicial = fmtYmd(minDt);
+    const dataFinal = fmtYmd(maxDt);
+
+    const cacheKey = JSON.stringify({ keyword, uf, cidade, orgao, tipo, dataInicial, dataFinal, page });
+    const cached = pncpHomologatedCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...(cached.payload as Record<string, unknown>), cached: true });
+      return;
+    }
+
+    const norm = (s: string) =>
+      String(s || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim();
+
+    const fetchPncpConsultEndpoint = async (kind: "contratos" | "atas") => {
+      // PNCP Consulta v1: /contratos e /atas aceitam dataInicial, dataFinal, pagina e tamanhoPagina
+      const basePath =
+        kind === "contratos"
+          ? "https://pncp.gov.br/api/consulta/v1/contratos"
+          : "https://pncp.gov.br/api/consulta/v1/atas";
+      const ufQuery = uf !== "TODOS" ? `&uf=${encodeURIComponent(uf)}` : "";
+      const url = `${basePath}?dataInicial=${dataInicial}&dataFinal=${dataFinal}&pagina=${page}&tamanhoPagina=${pageSize}${ufQuery}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const upstream = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (upstream.status === 204) {
+          return { rows: [] as Array<Record<string, unknown>>, totalPaginas: 1, totalRegistros: 0 };
+        }
+        if (!upstream.ok) {
+          throw new Error(`PNCP ${kind} retornou status ${upstream.status}`);
+        }
+        const json = (await upstream.json()) as {
+          data?: Array<Record<string, unknown>>;
+          totalPaginas?: number;
+          totalRegistros?: number;
+        };
+        const rows = Array.isArray(json.data) ? json.data : [];
+        return {
+          rows,
+          totalPaginas: Number(json.totalPaginas) || 1,
+          totalRegistros: Number(json.totalRegistros) || rows.length,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const targets: Array<"contratos" | "atas"> =
+        tipo === "contratos"
+          ? ["contratos"]
+          : tipo === "atas"
+            ? ["atas"]
+            : ["contratos", "atas"];
+
+      const settled = await Promise.allSettled(targets.map((t) => fetchPncpConsultEndpoint(t)));
+      const allRejected = settled.every((r) => r.status === "rejected");
+      if (allRejected) {
+        const firstErr = settled[0]?.status === "rejected" ? settled[0].reason : null;
+        const msg =
+          firstErr instanceof Error
+            ? firstErr.message
+            : "PNCP temporariamente indisponível para consulta.";
+        res.status(502).json({
+          error: `Não foi possível consultar contratos e atas no PNCP (${msg}). Tente reduzir o período ou tentar novamente em instantes.`,
+          records: [],
+        });
+        return;
+      }
+
+      const kwTokens = norm(keyword)
+        .split(/\s+/)
+        .filter((t) => t.length >= 2);
+      const cidadeNorm = norm(cidade);
+      const orgaoNorm = norm(orgao);
+
+      const mappedRecords: Array<{
+        id: string;
+        tipo: "contrato" | "ata";
+        numeroControlePNCP: string;
+        cnpjVencedor: string;
+        razaoSocialVencedor: string;
+        orgao: string;
+        uf: string;
+        municipio: string;
+        objeto: string;
+        dataPublicacao: string;
+        valorEstimado: number;
+        valorHomologado: number;
+        descontoPerc: number;
+        linkPncp: string;
+      }> = [];
+
+      let maxTotalPages = 1;
+      let totalUpstreamRecords = 0;
+
+      settled.forEach((resItem, idx) => {
+        if (resItem.status !== "fulfilled") return;
+        const kind: "contrato" | "ata" = targets[idx] === "atas" ? "ata" : "contrato";
+        maxTotalPages = Math.max(maxTotalPages, resItem.value.totalPaginas);
+        totalUpstreamRecords += resItem.value.totalRegistros;
+
+        for (const r of resItem.value.rows) {
+          const orgaoObj = (r.orgaoEntidade as Record<string, unknown>) || {};
+          const unidObj = (r.unidadeOrgao as Record<string, unknown>) || {};
+          const orgaoNome = String(
+            orgaoObj.razaoSocial || r.nomeOrgao || unidObj.nomeUnidade || "Órgão Público"
+          );
+          const ufSigla = String(unidObj.ufSigla || r.uf || "").toUpperCase();
+          const municipioNome = String(unidObj.municipioNome || r.municipio || "");
+          const objeto = String(
+            r.objetoContrato || r.objetoContratacao || r.objetoCompra || r.objeto || ""
+          );
+          const cnpjVencedor = String(
+            r.niFornecedor || r.cnpjFornecedor || r.cpfCnpjFornecedor || ""
+          ).trim();
+          const razaoVencedor = String(
+            r.nomeRazaoSocialFornecedor || r.nomeFornecedor || "Fornecedor não informado"
+          ).trim();
+          const valorHomologado =
+            Number(r.valorGlobal ?? r.valorInicial ?? r.valorTotalHomologado ?? 0) || 0;
+          const valorEstimado =
+            Number(r.valorEstimado ?? r.valorTotalEstimado ?? r.valorInicial ?? valorHomologado) ||
+            0;
+          const descontoPerc =
+            valorEstimado > 0 && valorHomologado > 0 && valorEstimado >= valorHomologado
+              ? Number((((valorEstimado - valorHomologado) / valorEstimado) * 100).toFixed(2))
+              : 0;
+          const numeroControlePNCP = String(
+            r.numeroControlePNCP ||
+              r.numeroControlePncp ||
+              r.numeroControlePNCPCompra ||
+              `${kind}-${r.anoContrato || r.anoAta || "0"}-${r.sequencialContrato || r.sequencialAta || Math.random().toString(36).slice(2, 6)}`
+          );
+
+          if (uf !== "TODOS" && ufSigla && ufSigla !== uf) continue;
+          if (cidadeNorm && !norm(municipioNome).includes(cidadeNorm)) continue;
+          if (orgaoNorm && !norm(orgaoNome).includes(orgaoNorm)) continue;
+          if (kwTokens.length > 0) {
+            const hay = norm(`${objeto} ${orgaoNome} ${razaoVencedor} ${cnpjVencedor}`);
+            if (!kwTokens.every((tk) => hay.includes(tk))) continue;
+          }
+
+          const cnpjOrg = String(orgaoObj.cnpj || "").replace(/\D/g, "");
+          const anoRef = String(r.anoCompra || r.anoContrato || r.anoAta || "");
+          const seqRef = String(r.sequencialCompra || r.sequencialContrato || r.sequencialAta || "");
+          const linkPncp =
+            cnpjOrg && anoRef && seqRef
+              ? `https://pncp.gov.br/app/editais/${cnpjOrg}/${anoRef}/${seqRef}`
+              : "https://pncp.gov.br/app/contratos";
+
+          mappedRecords.push({
+            id: `${kind}-${numeroControlePNCP}`,
+            tipo: kind,
+            numeroControlePNCP,
+            cnpjVencedor,
+            razaoSocialVencedor: razaoVencedor,
+            orgao: orgaoNome,
+            uf: ufSigla,
+            municipio: municipioNome,
+            objeto,
+            dataPublicacao: String(
+              r.dataPublicacaoPncp || r.dataAssinatura || r.vigenciaInicio || ""
+            ).slice(0, 10),
+            valorEstimado,
+            valorHomologado,
+            descontoPerc,
+            linkPncp,
+          });
+        }
+      });
+
+      const validPrices = mappedRecords
+        .map((rec) => rec.valorHomologado)
+        .filter((v) => v > 0)
+        .sort((a, b) => a - b);
+      const minPrice = validPrices[0] || 0;
+      const maxPrice = validPrices[validPrices.length - 1] || 0;
+      const medianPrice =
+        validPrices.length === 0
+          ? 0
+          : validPrices.length % 2 === 1
+            ? validPrices[(validPrices.length - 1) / 2]
+            : (validPrices[validPrices.length / 2 - 1] + validPrices[validPrices.length / 2]) / 2;
+      const discountRows = mappedRecords.filter((r) => r.descontoPerc > 0);
+      const avgDiscountPerc =
+        discountRows.length > 0
+          ? Number(
+              (
+                discountRows.reduce((acc, r) => acc + r.descontoPerc, 0) / discountRows.length
+              ).toFixed(2)
+            )
+          : 0;
+
+      const supMap = new Map<
+        string,
+        {
+          cnpj: string;
+          razaoSocial: string;
+          winsCount: number;
+          totalValorHomologado: number;
+          discounts: number[];
+        }
+      >();
+      for (const rec of mappedRecords) {
+        const key = (rec.cnpjVencedor || rec.razaoSocialVencedor).toUpperCase();
+        if (!key) continue;
+        const cur = supMap.get(key) || {
+          cnpj: rec.cnpjVencedor,
+          razaoSocial: rec.razaoSocialVencedor,
+          winsCount: 0,
+          totalValorHomologado: 0,
+          discounts: [],
+        };
+        cur.winsCount += 1;
+        cur.totalValorHomologado += rec.valorHomologado;
+        if (rec.descontoPerc > 0) cur.discounts.push(rec.descontoPerc);
+        supMap.set(key, cur);
+      }
+
+      const topSuppliers = Array.from(supMap.values())
+        .sort((a, b) => b.winsCount - a.winsCount || b.totalValorHomologado - a.totalValorHomologado)
+        .slice(0, 10)
+        .map((s) => ({
+          cnpj: s.cnpj,
+          razaoSocial: s.razaoSocial,
+          winsCount: s.winsCount,
+          totalValorHomologado: Number(s.totalValorHomologado.toFixed(2)),
+          avgDiscountPerc:
+            s.discounts.length > 0
+              ? Number(
+                  (s.discounts.reduce((acc, d) => acc + d, 0) / s.discounts.length).toFixed(2)
+                )
+              : 0,
+        }));
+
+      const payload = {
+        source: "API Oficial PNCP — Consulta de Contratos e Atas (v1)",
+        consultedAt: new Date().toISOString(),
+        cached: false,
+        page,
+        pageSize,
+        totalPages: maxTotalPages,
+        totalRecords: totalUpstreamRecords || mappedRecords.length,
+        records: mappedRecords.slice(0, pageSize),
+        summary: {
+          totalRecords: mappedRecords.length,
+          minPrice,
+          medianPrice,
+          maxPrice,
+          avgDiscountPerc,
+          topSuppliers,
+        },
+      };
+
+      pncpHomologatedCache.set(cacheKey, {
+        expiresAt: Date.now() + PNCP_HOMOLOGATED_CACHE_TTL_MS,
+        payload,
+      });
+
+      res.json(payload);
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : "Falha ao consultar preços homologados no PNCP.";
+      res.status(502).json({
+        error: `Falha ao consultar o PNCP: ${msg}`,
+        records: [],
+      });
     }
   });
 

@@ -90,6 +90,8 @@ interface CompanyViewProps {
   onPreviewStorageFile?: (path: string) => Promise<{ url: string; mimeType: string }>;
   lastBackupAt?: string | null;
   onExportFullBackup?: () => void;
+  dailyDigestEnabled?: boolean;
+  onToggleDailyDigestEnabled?: (enabled: boolean) => void;
   onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -184,6 +186,8 @@ export function CompanyView({
   onPreviewStorageFile,
   lastBackupAt,
   onExportFullBackup,
+  dailyDigestEnabled = true,
+  onToggleDailyDigestEnabled,
   onNotifyToast,
 }: CompanyViewProps) {
   const [subTab, setSubTab] = useState<CompanySubTab>("dados-representantes");
@@ -1098,6 +1102,29 @@ export function CompanyView({
                   </div>
                 )}
               </form>
+            )}
+
+            {onToggleDailyDigestEnabled && (
+              <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <p className="font-bold text-slate-800">
+                    Resumo Diário no 1º Login do Dia
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Exibe automaticamente sessões de hoje/amanhã, certidões vencendo, tarefas e
+                    oportunidades ao entrar.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={dailyDigestEnabled}
+                    onChange={(e) => onToggleDailyDigestEnabled(e.target.checked)}
+                    className="rounded border-slate-300 text-[#0077FF]"
+                  />
+                  {dailyDigestEnabled ? "Ativado" : "Desativado"}
+                </label>
+              </div>
             )}
           </div>
 

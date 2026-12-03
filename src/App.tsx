@@ -125,6 +125,19 @@ import {
 } from "./components/PurchasesView";
 import { RadarView } from "./components/RadarView";
 import { Sidebar, TopHeader, type GlobalSearchItem } from "./components/Sidebar";
+import { DailyDigestModal } from "./components/DailyDigestModal";
+import { loadSavedCompetitors } from "./components/HomologatedPricesPanel";
+import type { ConfirmedSpreadsheetImportPayload } from "./components/SpreadsheetImportModal";
+import {
+  buildDailyDigest,
+  getDailyDigestLastShown,
+  getTodayIsoLocal,
+  isDailyDigestEnabled,
+  markMentionAsRead,
+  setDailyDigestEnabled,
+  setDailyDigestLastShown,
+  type DigestActionItem,
+} from "./lib/dailyDigest";
 import { NexlicIntelligenceView } from "./components/NexlicIntelligenceView";
 import type { AssistantProposedAction } from "./lib/intelligenceContext";
 import {
@@ -191,12 +204,17 @@ import type {
   ReceitaCnpjData,
   Supplier,
   SupplierQuoteOption,
+  SupplierQuoteRequest,
   SupplierWarranty,
   TabId,
   Tender,
+  TenderAttachment,
+  TenderComment,
   TenderEmpenho,
   TenderItem,
   TenderRequirement,
+  TenderTask,
+  TenderTimelineEvent,
   ToastState,
 } from "./types";
 
@@ -249,6 +267,11 @@ export default function App() {
     setToast({ message, type });
     setTimeout(() => setToast(null), 4500);
   }, []);
+
+  const [dailyDigestOpen, setDailyDigestOpen] = useState(false);
+  const [dailyDigestEnabledState, setDailyDigestEnabledState] = useState(true);
+  const [teamMentionsRevision, setTeamMentionsRevision] = useState(0);
+  const dailyDigestCheckedKeysRef = useRef<Set<string>>(new Set());
 
   // Application states (hydrated locally at startup, live-synced with Supabase / Firestore when cloud is connected)
   const [company, setCompany] = useState<CompanyProfile>(INITIAL_COMPANY);
@@ -835,7 +858,7 @@ export default function App() {
       .then((rows) => {
         if (!active || rows === null) return;
         setComplianceDocs((prev) => {
-          const byId = new Map(prev.map((d) => [d.id, d]));
+          const byId = new Map<string, ComplianceDoc>(prev.map((d) => [d.id, d]));
           for (const r of rows) {
             byId.set(r.id, r);
           }
@@ -4860,24 +4883,390 @@ export default function App() {
     }
   };
 
+  const digestUserKey = supabaseUser?.id || authUser.id || authUser.email || activeRole;
+
+  useEffect(() => {
+    const enabled = isDailyDigestEnabled(digestUserKey);
+    setDailyDigestEnabledState(enabled);
+    if (showAuthScreen) return;
+    if (!supabaseUser && !authUser.id) return;
+    if (dailyDigestCheckedKeysRef.current.has(digestUserKey)) return;
+    dailyDigestCheckedKeysRef.current.add(digestUserKey);
+
+    const todayIso = getTodayIsoLocal();
+    const lastShown = getDailyDigestLastShown(digestUserKey);
+    if (enabled && lastShown !== todayIso) {
+      setDailyDigestOpen(true);
+    }
+  }, [digestUserKey, showAuthScreen, supabaseUser, authUser.id]);
+
+  const dailyDigestPayload = useMemo(
+    () =>
+      buildDailyDigest({
+        activeRole,
+        currentUserId: supabaseUser?.id || authUser.id || "",
+        currentUserName: currentActorName,
+        tenders,
+        complianceDocs,
+        radarOpportunities,
+        radarKeywords,
+        newRadarOpportunityIds: newOpportunityIds,
+        financeiroLancamentos,
+        issuedNfes,
+        warranties,
+        globalParams,
+      }),
+    [
+      activeRole,
+      supabaseUser?.id,
+      authUser.id,
+      currentActorName,
+      tenders,
+      complianceDocs,
+      radarOpportunities,
+      radarKeywords,
+      newOpportunityIds,
+      financeiroLancamentos,
+      issuedNfes,
+      warranties,
+      globalParams,
+      teamMentionsRevision,
+    ]
+  );
+
+  const handleToggleDailyDigestEnabled = (enabled: boolean) => {
+    setDailyDigestEnabledState(enabled);
+    setDailyDigestEnabled(digestUserKey, enabled);
+    showToast(
+      enabled
+        ? "Resumo diário automático ativado para o 1º login do dia."
+        : "Resumo diário automático desativado.",
+      "info"
+    );
+  };
+
+  const handleNavigateDigestItem = (item: DigestActionItem) => {
+    if (item.mentionId) {
+      markMentionAsRead(item.mentionId);
+      setTeamMentionsRevision((v) => v + 1);
+    }
+    if (item.tenderId) {
+      setSelectedTenderId(item.tenderId);
+      setBiddingTenderId(item.tenderId);
+    }
+    if (item.analysisSubTab) {
+      setAnalysisSubTab(item.analysisSubTab);
+    }
+    setActiveTab(item.targetTab);
+    setDailyDigestOpen(false);
+  };
+
+  const handleSaveTenderQuoteRequests = (
+    tenderId: string,
+    quoteRequests: SupplierQuoteRequest[],
+    auditDescription: string
+  ) => {
+    const target = tendersRef.current.find((t) => t.id === tenderId);
+    if (!target) return;
+    const ev: TenderTimelineEvent = {
+      id: `tl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      tipo: "cotacao",
+      titulo: auditDescription,
+      usuario: currentActorName,
+      perfil: activeRole,
+      criadoEm: new Date().toISOString(),
+    };
+    const nextTimeline = [ev, ...(target.timelineEvents || [])].slice(0, 120);
+    const updatedTender: Tender = {
+      ...target,
+      quoteRequests,
+      timelineEvents: nextTimeline,
+    };
+    setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tenderId, {
+        quoteRequests,
+        timelineEvents: nextTimeline,
+      }).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao salvar pedidos de cotação.", "error")
+      );
+    }
+    mirrorTenderToSupabase(updatedTender);
+    logAudit(target.numeroPregao, auditDescription, {
+      modulo: "Licitações",
+      operacao: "UPDATE",
+      registro_id: tenderId,
+    });
+  };
+
+  const handleApplyRfqSupplierQuote = (
+    tenderId: string,
+    itemId: string,
+    quote: {
+      fornecedor: string;
+      whatsapp?: string;
+      precoUnitario: number;
+      frete: number;
+      prazoEntrega: string;
+    },
+    updatedQuoteRequests: SupplierQuoteRequest[],
+    auditDescription: string
+  ) => {
+    const target = tendersRef.current.find((t) => t.id === tenderId);
+    if (!target) return;
+    const nextItens = target.itens.map((it) => {
+      if (it.id !== itemId) return it;
+      const existingQuotes = Array.isArray(it.cotacoes) ? it.cotacoes : [];
+      const otherQuotes = existingQuotes.filter(
+        (q) => q.fornecedor.trim().toLowerCase() !== quote.fornecedor.trim().toLowerCase()
+      );
+      const nextQuotes: SupplierQuoteOption[] = [
+        {
+          id: `qt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fornecedor: quote.fornecedor,
+          whatsapp: quote.whatsapp || "",
+          precoUnitario: quote.precoUnitario,
+          frete: quote.frete,
+          prazoEntrega: quote.prazoEntrega,
+        },
+        ...otherQuotes,
+      ];
+      return {
+        ...it,
+        custoFornecedor: quote.precoUnitario,
+        frete: quote.frete,
+        cotacoes: nextQuotes,
+      };
+    });
+    const ev: TenderTimelineEvent = {
+      id: `tl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      tipo: "cotacao",
+      titulo: auditDescription,
+      usuario: currentActorName,
+      perfil: activeRole,
+      criadoEm: new Date().toISOString(),
+    };
+    const nextTimeline = [ev, ...(target.timelineEvents || [])].slice(0, 120);
+    const updatedTender: Tender = {
+      ...target,
+      itens: nextItens,
+      quoteRequests: updatedQuoteRequests,
+      timelineEvents: nextTimeline,
+    };
+    setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tenderId, {
+        itens: nextItens,
+        quoteRequests: updatedQuoteRequests,
+        timelineEvents: nextTimeline,
+      }).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao aplicar cotação no item.", "error")
+      );
+    }
+    mirrorTenderToSupabase(updatedTender);
+    logAudit(target.numeroPregao, auditDescription, {
+      modulo: "Licitações",
+      operacao: "UPDATE",
+      registro_id: tenderId,
+    });
+  };
+
+  const handleConfirmSpreadsheetImport = (
+    payload: ConfirmedSpreadsheetImportPayload,
+    tenderId?: string
+  ) => {
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const supTarget = suppliers.find((s) => s.id === payload.supplier.id);
+      if (supTarget) {
+        const mergedProducts = [...(supTarget.produtos || [])];
+        for (const entry of payload.catalogEntries) {
+          const normEntryName = entry.nome.trim().toLowerCase();
+          const existingIdx = mergedProducts.findIndex(
+            (p) =>
+              (entry.sku && p.sku && p.sku.toLowerCase() === entry.sku.toLowerCase()) ||
+              p.nome.trim().toLowerCase() === normEntryName
+          );
+          const nextProd = {
+            id: existingIdx >= 0 ? mergedProducts[existingIdx].id : `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            nome: entry.nome,
+            sku: entry.sku,
+            unidade: entry.unidade || "UN",
+            categoria: supTarget.categoria,
+            prazoEntrega: entry.prazoEntrega || supTarget.prazoEntrega,
+            preco: entry.preco,
+            dataCotacao: today,
+          };
+          if (existingIdx >= 0) {
+            mergedProducts[existingIdx] = nextProd;
+          } else {
+            mergedProducts.unshift(nextProd);
+          }
+        }
+        setSuppliers((prev) =>
+          prev.map((s) => (s.id === supTarget.id ? { ...s, produtos: mergedProducts } : s))
+        );
+        if (workspaceCtx) {
+          void updateSupplierInFirestore(workspaceCtx, supTarget.id, {
+            produtos: mergedProducts,
+          }).catch((e) =>
+            showToast(e instanceof Error ? e.message : "Erro ao salvar catálogo.", "error")
+          );
+        }
+      }
+
+      if (tenderId && payload.tenderMatches.length > 0) {
+        const tTarget = tendersRef.current.find((t) => t.id === tenderId);
+        if (tTarget) {
+          const matchByItem = new Map(payload.tenderMatches.map((m) => [m.itemId, m]));
+          const supplierName = payload.supplier.nomeFantasia || payload.supplier.razaoSocial;
+          const nextItens = tTarget.itens.map((it) => {
+            const m = matchByItem.get(it.id);
+            if (!m) return it;
+            const existingQuotes = Array.isArray(it.cotacoes) ? it.cotacoes : [];
+            const others = existingQuotes.filter(
+              (q) => q.fornecedor.trim().toLowerCase() !== supplierName.trim().toLowerCase()
+            );
+            const nextQuotes: SupplierQuoteOption[] = [
+              {
+                id: `qt-imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                fornecedor: supplierName,
+                whatsapp: payload.supplier.whatsapp || "",
+                precoUnitario: m.preco,
+                frete: it.frete || 0,
+                prazoEntrega: m.prazoEntrega || payload.supplier.prazoEntrega || "A combinar",
+              },
+              ...others,
+            ];
+            return {
+              ...it,
+              custoFornecedor: m.preco,
+              cotacoes: nextQuotes,
+            };
+          });
+          const ev: TenderTimelineEvent = {
+            id: `tl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            tipo: "cotacao",
+            titulo: `Planilha "${payload.fileName}" importada (${supplierName})`,
+            detalhe: `${payload.tenderMatches.length} item(ns) da cotação preenchido(s) após confirmação`,
+            usuario: currentActorName,
+            perfil: activeRole,
+            criadoEm: new Date().toISOString(),
+          };
+          const nextTimeline = [ev, ...(tTarget.timelineEvents || [])].slice(0, 120);
+          const updatedTender: Tender = {
+            ...tTarget,
+            itens: nextItens,
+            timelineEvents: nextTimeline,
+          };
+          setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
+          if (workspaceCtx) {
+            void updateTenderInFirestore(workspaceCtx, tenderId, {
+              itens: nextItens,
+              timelineEvents: nextTimeline,
+            }).catch((e) =>
+              showToast(e instanceof Error ? e.message : "Erro ao atualizar itens importados.", "error")
+            );
+          }
+          mirrorTenderToSupabase(updatedTender);
+        }
+      }
+
+      logAudit(
+        "Planilha de Preços",
+        `Importou ${payload.catalogEntries.length} preço(s) do fornecedor ${
+          payload.supplier.nomeFantasia || payload.supplier.razaoSocial
+        }${payload.tenderMatches.length > 0 ? ` e aplicou em ${payload.tenderMatches.length} item(ns) da licitação` : ""}.`,
+        { modulo: "Fornecedores", operacao: "UPDATE" }
+      );
+      showToast(
+        `Importação confirmada: ${payload.catalogEntries.length} item(ns) salvos no catálogo${
+          payload.tenderMatches.length > 0 ? ` e ${payload.tenderMatches.length} custo(s) aplicados na licitação` : ""
+        }!`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Erro ao aplicar planilha importada.", "error");
+    }
+  };
+
+  const handleUpdateTenderTeamData = (
+    tenderId: string,
+    patch: {
+      tasks?: TenderTask[];
+      comments?: TenderComment[];
+      attachments?: TenderAttachment[];
+      timelineEvents?: TenderTimelineEvent[];
+    },
+    auditDescription: string
+  ) => {
+    const target = tendersRef.current.find((t) => t.id === tenderId);
+    if (!target) return;
+    const updatedTender: Tender = {
+      ...target,
+      ...patch,
+    };
+    setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
+    if (workspaceCtx) {
+      void updateTenderInFirestore(workspaceCtx, tenderId, patch).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao salvar dados da equipe.", "error")
+      );
+    }
+    mirrorTenderToSupabase(updatedTender);
+    setTeamMentionsRevision((v) => v + 1);
+    logAudit(target.numeroPregao, auditDescription, {
+      modulo: "Licitações",
+      operacao: "UPDATE",
+      registro_id: tenderId,
+    });
+  };
+
   const handleExportFullBackup = () => {
+    if (activeRole !== "admin") {
+      logAudit("Backup Completo", "Tentativa bloqueada de exportar tudo sem perfil Admin.", {
+        modulo: "Sistema",
+        operacao: "EXPORT",
+        resultado: "bloqueado",
+      });
+      showToast("Apenas o Administrador pode executar Exportar tudo.", "error");
+      return;
+    }
     const nowIso = new Date().toISOString();
+    const safeUsers = (supabaseProfiles.length > 0 ? supabaseProfiles : users).map((u) => ({
+      id: u.id,
+      nome: u.nome,
+      email: u.email,
+      cargo: u.cargo,
+      role: u.role,
+      ativo: u.ativo !== false,
+      ultimoAcesso: u.ultimoAcesso,
+      createdAt: u.createdAt,
+    }));
     const snapshot = {
       exportedAt: nowIso,
       system: "NEXLIC",
+      exportedBy: currentActorName,
       company,
       globalParams,
       portalFees,
+      users: safeUsers,
       tenders,
       suppliers,
       inventory,
       complianceDocs,
       financialRecords,
       financeiroLancamentos,
+      bankAccounts,
+      bankWebhookConfig: {
+        ...bankWebhookConfig,
+        clientId: bankWebhookConfig.clientId ? "[PROTEGIDO]" : "",
+      },
       issuedNfes,
       arpContracts,
       warranties,
       offerAnalyses,
+      radarKeywords,
+      radarWatchlists,
+      savedCompetitors: loadSavedCompetitors(),
       auditLogs,
     };
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
@@ -4897,8 +5286,12 @@ export default function App() {
     } catch {
       // ignore
     }
-    logAudit("Backup Completo", "Exportou backup JSON completo do sistema.");
-    showToast("Backup JSON completo exportado com sucesso!");
+    logAudit("Backup Completo", "Exportou backup JSON completo do sistema (todos os módulos).", {
+      modulo: "Sistema",
+      operacao: "EXPORT",
+      resultado: "sucesso",
+    });
+    showToast("Backup JSON completo de todos os módulos exportado com sucesso!");
   };
 
   const handleRegisterEntryInvoice = async (payload: EntryInvoicePayload) => {
@@ -5858,6 +6251,8 @@ export default function App() {
             setActiveTab(item.tab);
             setMobileMenuOpen(false);
           }}
+          dailyDigestCount={dailyDigestPayload.totalCount}
+          onOpenDailyDigest={() => setDailyDigestOpen(true)}
         />
 
         <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-8 overflow-x-hidden">
@@ -6092,6 +6487,13 @@ export default function App() {
               onUpdateTenderRequirements={handleUpdateTenderRequirements}
               onAttachComplianceDocFromTender={handleAttachAndReadComplianceDoc}
               onGoToComplianceDocs={() => setActiveTab("documentos")}
+              apiFetch={apiFetch}
+              onSaveQuoteRequests={handleSaveTenderQuoteRequests}
+              onApplyRfqSupplierQuote={handleApplyRfqSupplierQuote}
+              onConfirmSpreadsheetImport={handleConfirmSpreadsheetImport}
+              onUpdateTenderTeamData={handleUpdateTenderTeamData}
+              onDownloadStorageFile={handleDownloadStorageFile}
+              onPreviewStorageFile={handlePreviewStorageFile}
               onNotifyToast={showToast}
             />
           )}
@@ -6299,6 +6701,9 @@ export default function App() {
                 }
                 showToast("Ocorrência registrada no histórico do fornecedor.", "info");
               }}
+              tenders={tenders}
+              onConfirmSpreadsheetImport={handleConfirmSpreadsheetImport}
+              onNotifyToast={showToast}
             />
           )}
 
@@ -6819,6 +7224,7 @@ export default function App() {
               currentActorEmail={supabaseUser?.email || authUser.email}
               onSaveBankAccounts={handleSaveBankAccounts}
               onSaveBankWebhookConfig={handleSaveBankWebhookConfig}
+              apiFetch={apiFetch}
               onGoToNfeBilling={() => setActiveTab("faturamento-nfe")}
               onBatchApprove={handleBatchApproveTenders}
               onOpenQuotation={(id) => {
@@ -6906,6 +7312,8 @@ export default function App() {
               onPreviewStorageFile={handlePreviewStorageFile}
               lastBackupAt={lastBackupAt}
               onExportFullBackup={handleExportFullBackup}
+              dailyDigestEnabled={dailyDigestEnabledState}
+              onToggleDailyDigestEnabled={handleToggleDailyDigestEnabled}
               onNotifyToast={showToast}
             />
           )}
@@ -6931,6 +7339,7 @@ export default function App() {
               portalFees={portalFees}
               auditLogs={activeRole === "admin" ? auditLogs : []}
               apiFetch={apiFetch}
+              onLookupCnpj={handleLookupReceitaCnpj}
               onNotifyToast={showToast}
               onNavigate={(tab, tenderId) => {
                 if (tenderId) {
@@ -7387,6 +7796,23 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* CARTÃO DE RESUMO DIÁRIO (1º LOGIN DO DIA POR USUÁRIO) */}
+      {dailyDigestOpen && !showAuthScreen && (
+        <DailyDigestModal
+          digest={dailyDigestPayload}
+          activeRole={activeRole}
+          userName={currentActorName}
+          digestEnabled={dailyDigestEnabledState}
+          onToggleDigestEnabled={handleToggleDailyDigestEnabled}
+          onNavigateItem={handleNavigateDigestItem}
+          onSnoozeLater={() => setDailyDigestOpen(false)}
+          onDismissToday={() => {
+            setDailyDigestLastShown(digestUserKey, getTodayIsoLocal());
+            setDailyDigestOpen(false);
+          }}
+        />
       )}
     </div>
   );

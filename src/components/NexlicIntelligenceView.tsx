@@ -41,11 +41,13 @@ import type {
   InventoryItem,
   IssuedNfe,
   PortalFee,
+  ReceitaCnpjData,
   Supplier,
   TabId,
   Tender,
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
+import { HomologatedPricesPanel } from "./HomologatedPricesPanel";
 
 interface NexlicIntelligenceViewProps {
   activeRole: ActiveRole;
@@ -63,6 +65,7 @@ interface NexlicIntelligenceViewProps {
   portalFees: PortalFee[];
   auditLogs?: AuditLog[];
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
+  onLookupCnpj?: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onNavigate: (tab: TabId, tenderId?: string) => void;
   onExecuteProposedAction: (action: AssistantProposedAction) => { ok: boolean; message: string };
   onNotifyToast?: (msg: string, type?: "success" | "info" | "error") => void;
@@ -139,6 +142,7 @@ export function NexlicIntelligenceView({
   portalFees,
   auditLogs = [],
   apiFetch,
+  onLookupCnpj,
   onNavigate,
   onExecuteProposedAction,
   onNotifyToast,
@@ -146,6 +150,7 @@ export function NexlicIntelligenceView({
   const canViewFinance = activeRole === "admin" || activeRole === "financeiro";
   const isAdmin = activeRole === "admin";
 
+  const [intelSubTab, setIntelSubTab] = useState<"consultor" | "homologados">("consultor");
   const [promptInput, setPromptInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [selectedReportId, setSelectedReportId] = useState<string>("resumo-72h");
@@ -420,6 +425,40 @@ export function NexlicIntelligenceView({
         </div>
       </div>
 
+      {/* Sub-navegação da Inteligência */}
+      <div className="flex flex-wrap gap-2 print:hidden">
+        <button
+          type="button"
+          onClick={() => setIntelSubTab("consultor")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            intelSubTab === "consultor"
+              ? "bg-[#041128] text-white"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+          }`}
+        >
+          Consultor & Diagnóstico RBAC
+        </button>
+        <button
+          type="button"
+          onClick={() => setIntelSubTab("homologados")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            intelSubTab === "homologados"
+              ? "bg-[#0077FF] text-white"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+          }`}
+        >
+          Concorrentes e Preços Homologados
+        </button>
+      </div>
+
+      {intelSubTab === "homologados" ? (
+        <HomologatedPricesPanel
+          apiFetch={apiFetch}
+          onLookupCnpj={onLookupCnpj}
+          onNotifyToast={(msg, type) => onNotifyToast?.(msg, type)}
+        />
+      ) : (
+        <>
       {/* KPIs Reais Preservados */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 print:hidden">
         <button
@@ -611,7 +650,8 @@ export function NexlicIntelligenceView({
                             <div
                               key={`${msg.id}-hl-${i}`}
                               className={`px-3 py-2 rounded-xl border text-xs ${
-                                SEVERITY_STYLE[h.severity] || SEVERITY_STYLE.ok
+                                SEVERITY_STYLE[h.severity as "ok" | "atencao" | "critico"] ||
+                                SEVERITY_STYLE.ok
                               }`}
                             >
                               <div className="text-[10px] font-bold uppercase opacity-80">
@@ -912,6 +952,8 @@ export function NexlicIntelligenceView({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

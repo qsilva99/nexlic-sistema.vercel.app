@@ -11,11 +11,13 @@ import {
   ExternalLink,
   FileArchive,
   FileCheck,
+  FileSpreadsheet,
   Gavel,
   History,
   Link2,
   Loader2,
   Lock,
+  MessageSquare,
   Plus,
   Printer,
   Scale,
@@ -26,6 +28,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  TrendingDown,
   Truck,
   Upload,
   UserCheck,
@@ -53,6 +56,7 @@ import {
   compareSupplierQuotes,
   simulateBidPrice,
 } from "../lib/pricingEngine";
+import { exportTenderQuoteToExcel } from "../lib/spreadsheetImport";
 import type {
   ActiveRole,
   AnalysisSubTab,
@@ -65,16 +69,28 @@ import type {
   RbacUser,
   Supplier,
   SupplierQuoteOption,
+  SupplierQuoteRequest,
   SupplierWarranty,
   Tender,
+  TenderAttachment,
+  TenderComment,
   TenderEmpenho,
   TenderItem,
   TenderRequirement,
   TenderRequirementCategory,
+  TenderTask,
+  TenderTimelineEvent,
   WarrantyUnit,
 } from "../types";
 import type { LegalDocType } from "./Modals";
 import { SupplierQuotesBlock } from "./SupplierQuotesBlock";
+import { SupplierRfqPanel, isRfqOverdue } from "./SupplierRfqPanel";
+import {
+  SpreadsheetImportModal,
+  type ConfirmedSpreadsheetImportPayload,
+} from "./SpreadsheetImportModal";
+import { ItemHomologatedPricesModal } from "./HomologatedPricesPanel";
+import { TenderTeamFilesTab } from "./TenderTeamFilesTab";
 import { TenderStatusBadge } from "./StatusBadge";
 
 interface LastPurchaseMatch {
@@ -146,6 +162,41 @@ interface WorkspaceViewProps {
   onUpdateTenderRequirements?: (tenderId: string, requirements: TenderRequirement[]) => void;
   onAttachComplianceDocFromTender?: (docId: string | null, file: File) => Promise<void>;
   onGoToComplianceDocs?: () => void;
+  apiFetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  onSaveQuoteRequests?: (
+    tenderId: string,
+    quoteRequests: SupplierQuoteRequest[],
+    auditDescription: string
+  ) => void;
+  onApplyRfqSupplierQuote?: (
+    tenderId: string,
+    itemId: string,
+    quote: {
+      fornecedor: string;
+      whatsapp?: string;
+      precoUnitario: number;
+      frete: number;
+      prazoEntrega: string;
+    },
+    updatedQuoteRequests: SupplierQuoteRequest[],
+    auditDescription: string
+  ) => void;
+  onConfirmSpreadsheetImport?: (
+    payload: ConfirmedSpreadsheetImportPayload,
+    tenderId?: string
+  ) => void;
+  onUpdateTenderTeamData?: (
+    tenderId: string,
+    patch: {
+      tasks?: TenderTask[];
+      comments?: TenderComment[];
+      attachments?: TenderAttachment[];
+      timelineEvents?: TenderTimelineEvent[];
+    },
+    auditDescription: string
+  ) => void;
+  onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
+  onPreviewStorageFile?: (storagePath: string) => Promise<{ url: string; mimeType: string }>;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -191,6 +242,13 @@ export function WorkspaceView({
   onUpdateTenderRequirements,
   onAttachComplianceDocFromTender,
   onGoToComplianceDocs,
+  apiFetch,
+  onSaveQuoteRequests,
+  onApplyRfqSupplierQuote,
+  onConfirmSpreadsheetImport,
+  onUpdateTenderTeamData,
+  onDownloadStorageFile,
+  onPreviewStorageFile,
   onNotifyToast,
 }: WorkspaceViewProps) {
   const activePortalFee = getPortalFeeConfig(selectedTender?.portal, portalFees);
@@ -215,6 +273,17 @@ export function WorkspaceView({
   const [expandedPricingItemId, setExpandedPricingItemId] = useState<string | null>(null);
   const [simBidValues, setSimBidValues] = useState<Record<string, number>>({});
   const [historyNoteInput, setHistoryNoteInput] = useState<Record<string, string>>({});
+  const [rfqModalState, setRfqModalState] = useState<{
+    open: boolean;
+    view: "request" | "responses";
+  }>({ open: false, view: "request" });
+  const [importSheetOpen, setImportSheetOpen] = useState(false);
+  const [homologatedItemModal, setHomologatedItemModal] = useState<TenderItem | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<{
+    fileName: string;
+    url: string;
+    mimeType: string;
+  } | null>(null);
 
   const activeTeamMembers = teamUsers.filter((u) => u.ativo !== false);
   const filteredTenders = tenders.filter((t) => {
@@ -756,6 +825,10 @@ export function WorkspaceView({
                 { id: "empenho" as AnalysisSubTab, label: "Entregas & Empenhos" },
                 { id: "riscos" as AnalysisSubTab, label: "Riscos & Habilitação" },
                 { id: "pecas-recursos" as AnalysisSubTab, label: "Peças & Recursos" },
+                {
+                  id: "equipe-arquivos" as AnalysisSubTab,
+                  label: `Equipe & Arquivos (${(selectedTender.tasks || []).length + (selectedTender.comments || []).length + (selectedTender.attachments || []).length})`,
+                },
               ].map((st) => (
                 <button
                   key={st.id}
@@ -1372,6 +1445,90 @@ export function WorkspaceView({
                 </div>
               </div>
 
+              {/* BARRA DE COTAÇÃO COM FORNECEDORES, PLANILHA E EXCEL */}
+              {(() => {
+                const rfqList = selectedTender.quoteRequests || [];
+                const overdueRfqs = rfqList.filter((r) => isRfqOverdue(r));
+                return (
+                  <div className="space-y-2">
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRfqModalState({ open: true, view: "request" })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#041128] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5 text-[#00A3FF]" />
+                          Pedir cotação aos fornecedores
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRfqModalState({ open: true, view: "responses" })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 text-[#0077FF]" />
+                          Respostas ({rfqList.length})
+                          {overdueRfqs.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">
+                              {overdueRfqs.length} vencida(s)
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setImportSheetOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                          Importar planilha de preços
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            exportTenderQuoteToExcel(
+                              selectedTender,
+                              activePortalFee,
+                              globalParams,
+                              activeRole
+                            );
+                            onNotifyToast("Cotação exportada em Excel (.xlsx)!");
+                          } catch (err) {
+                            onNotifyToast(
+                              err instanceof Error ? err.message : "Erro ao exportar Excel.",
+                              "error"
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Exportar cotação em Excel
+                      </button>
+                    </div>
+
+                    {overdueRfqs.length > 0 && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                          Prazo de resposta vencido sem retorno para:{" "}
+                          <strong>{overdueRfqs.map((r) => r.supplierName).join(", ")}</strong>.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setRfqModalState({ open: true, view: "responses" })}
+                          className="font-bold underline cursor-pointer"
+                        >
+                          Abrir Respostas
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {activeRole !== "tecnico" && (
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="text-xs text-slate-700">
@@ -1561,6 +1718,15 @@ export function WorkspaceView({
                         >
                           <Sparkles className="w-3 h-3 text-[#00D4AA]" /> Auditar
                         </button>
+                        {apiFetch && (
+                          <button
+                            type="button"
+                            onClick={() => setHomologatedItemModal(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold text-[11px]"
+                          >
+                            <TrendingDown className="w-3 h-3" /> Preços Homologados
+                          </button>
+                        )}
                       </div>
 
                       <SupplierQuotesBlock
@@ -1895,6 +2061,15 @@ export function WorkspaceView({
                               >
                                 <Sparkles className="w-3 h-3 text-[#00D4AA]" /> Conferir Anúncio
                               </button>
+                              {apiFetch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHomologatedItemModal(item)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                                >
+                                  <TrendingDown className="w-3 h-3" /> Ver preços homologados semelhantes
+                                </button>
+                              )}
                             </div>
 
                             {inventory.length > 0 && !isLocked && (
@@ -2964,6 +3139,140 @@ export function WorkspaceView({
               </div>
             </div>
           )}
+          {/* SUB-ABA: EQUIPE & ARQUIVOS */}
+          {analysisSubTab === "equipe-arquivos" && (
+            <div className="p-4 sm:p-6">
+              <TenderTeamFilesTab
+                tender={selectedTender}
+                activeRole={activeRole}
+                teamUsers={teamUsers}
+                currentUserId={currentUserId}
+                currentUserName={currentUserName}
+                onUpdateTenderTeamData={(tenderId, patch, auditDesc) => {
+                  onUpdateTenderTeamData?.(tenderId, patch, auditDesc);
+                }}
+                onDownloadStorageFile={(storagePath, fallbackName) => {
+                  void onDownloadStorageFile?.(storagePath, fallbackName);
+                }}
+                onPreviewStorageFile={(storagePath, fileName) => {
+                  if (!onPreviewStorageFile) return;
+                  void onPreviewStorageFile(storagePath)
+                    .then((res) => {
+                      setAttachmentPreview({
+                        fileName,
+                        url: res.url,
+                        mimeType: res.mimeType,
+                      });
+                    })
+                    .catch((err) => {
+                      onNotifyToast(
+                        err instanceof Error ? err.message : "Erro ao visualizar anexo.",
+                        "error"
+                      );
+                    });
+                }}
+                onNotifyToast={onNotifyToast}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAIS DA COTAÇÃO, PLANILHA, PREÇOS HOMOLOGADOS E ANEXOS */}
+      {selectedTender && rfqModalState.open && (
+        <SupplierRfqPanel
+          tender={selectedTender}
+          suppliers={suppliers}
+          company={company}
+          currentUserName={currentUserName}
+          initialView={rfqModalState.view}
+          onClose={() => setRfqModalState((prev) => ({ ...prev, open: false }))}
+          onSaveQuoteRequests={(tenderId, nextRequests, auditDesc) => {
+            onSaveQuoteRequests?.(tenderId, nextRequests, auditDesc);
+          }}
+          onApplySupplierToItem={(tenderId, itemId, quote, nextRequests, auditDesc) => {
+            onApplyRfqSupplierQuote?.(tenderId, itemId, quote, nextRequests, auditDesc);
+          }}
+          onNotifyToast={onNotifyToast}
+        />
+      )}
+
+      {selectedTender && importSheetOpen && (
+        <SpreadsheetImportModal
+          suppliers={suppliers}
+          tender={selectedTender}
+          onClose={() => setImportSheetOpen(false)}
+          onConfirmImport={(payload) => {
+            onConfirmSpreadsheetImport?.(payload, selectedTender.id);
+          }}
+          onNotifyToast={onNotifyToast}
+        />
+      )}
+
+      {selectedTender && homologatedItemModal && apiFetch && (
+        <ItemHomologatedPricesModal
+          item={homologatedItemModal}
+          activeRole={activeRole}
+          calculatedMinUnitPrice={
+            calcularPrecificacaoItem(
+              homologatedItemModal,
+              globalParams.defaultImposto,
+              globalParams.defaultMargem,
+              activeRole,
+              activePortalFee,
+              selectedTender.itens.length
+            ).precoMinimoUnitario
+          }
+          apiFetch={apiFetch}
+          onClose={() => setHomologatedItemModal(null)}
+        />
+      )}
+
+      {attachmentPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (attachmentPreview.url.startsWith("blob:")) {
+              URL.revokeObjectURL(attachmentPreview.url);
+            }
+            setAttachmentPreview(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl h-[82vh] flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-[#041128] text-white flex items-center justify-between">
+              <span className="text-xs font-bold truncate">{attachmentPreview.fileName}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (attachmentPreview.url.startsWith("blob:")) {
+                    URL.revokeObjectURL(attachmentPreview.url);
+                  }
+                  setAttachmentPreview(null);
+                }}
+                className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+            <div className="flex-1 bg-slate-100 overflow-hidden flex items-center justify-center">
+              {attachmentPreview.mimeType.startsWith("image/") ? (
+                <img
+                  src={attachmentPreview.url}
+                  alt={attachmentPreview.fileName}
+                  className="max-w-full max-h-full object-contain"
+                />
+              ) : (
+                <iframe
+                  src={attachmentPreview.url}
+                  title={attachmentPreview.fileName}
+                  className="w-full h-full border-0"
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
 

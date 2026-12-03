@@ -188,7 +188,7 @@ export function SupplyIntelligencePanel({
       const supNorm = normalizeStr(cleanSup);
       const matched = supplierByName.get(supNorm);
       const bucketKey = `${prodKey}::${supNorm}`;
-      const cur = buckets.get(bucketKey) || {
+      const cur: Bucket = buckets.get(bucketKey) || {
         productKey: prodKey,
         productName: prodName,
         sku,
@@ -198,7 +198,7 @@ export function SupplyIntelligencePanel({
         matchedSupplier: matched,
         whatsapp: matched?.whatsapp,
         linkCompra: link,
-        prices: [],
+        prices: [] as Array<{ price: number; date: string; qty: number }>,
         totalQty: 0,
       };
       if (!cur.sku && sku) cur.sku = sku;

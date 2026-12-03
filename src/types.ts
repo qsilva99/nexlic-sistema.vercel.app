@@ -19,10 +19,11 @@ export type TabId =
 
 export type AnalysisSubTab =
   | "cotacao"
+  | "exigencias"
   | "empenho"
   | "riscos"
   | "pecas-recursos"
-  | "exigencias";
+  | "equipe-arquivos";
 
 export type TenderStatus =
   | "Em Cotação"
@@ -480,6 +481,11 @@ export interface Tender {
   responsavel_id?: string;
   responsavel_nome?: string;
   responsavel_cargo?: string;
+  quoteRequests?: SupplierQuoteRequest[];
+  tasks?: TenderTask[];
+  comments?: TenderComment[];
+  attachments?: TenderAttachment[];
+  timelineEvents?: TenderTimelineEvent[];
 }
 
 export interface InvoiceLineItem {
@@ -877,4 +883,168 @@ export interface OfferAnalysisRecord {
   justificativaVeredito: string;
   importedTenderId?: string;
 }
+
+export type SupplierRfqStatus = "Aguardando" | "Respondido" | "Sem resposta";
+
+export interface SupplierRfqItemResponse {
+  precoUnitario: number;
+  frete: number;
+  prazoEntrega: string;
+  observacao?: string;
+  atualizadoEm?: string;
+}
+
+export interface SupplierQuoteRequest {
+  id: string;
+  tenderId: string;
+  supplierId: string;
+  supplierName: string;
+  whatsapp?: string;
+  email?: string;
+  itemIds: string[];
+  itemNumeros: number[];
+  mensagem: string;
+  canal: "whatsapp" | "email" | "manual";
+  prazoResposta: string;
+  localEntrega: string;
+  enviadoEm: string;
+  enviadoPor?: string;
+  status: SupplierRfqStatus;
+  respostas?: Record<string, SupplierRfqItemResponse>;
+}
+
+export interface SupplierColumnMapping {
+  descricao?: string;
+  sku?: string;
+  unidade?: string;
+  preco?: string;
+  prazo?: string;
+}
+
+export interface PncpHomologatedRecord {
+  id: string;
+  tipo: "contrato" | "ata";
+  numeroControlePNCP: string;
+  cnpjVencedor: string;
+  razaoSocialVencedor: string;
+  orgao: string;
+  uf: string;
+  municipio: string;
+  objeto: string;
+  dataPublicacao: string;
+  valorEstimado: number;
+  valorHomologado: number;
+  descontoPerc: number;
+  linkPncp: string;
+}
+
+export interface PncpHomologatedSummary {
+  totalRecords: number;
+  minPrice: number;
+  medianPrice: number;
+  maxPrice: number;
+  avgDiscountPerc: number;
+  topSuppliers: Array<{
+    cnpj: string;
+    razaoSocial: string;
+    winsCount: number;
+    totalValorHomologado: number;
+    avgDiscountPerc: number;
+  }>;
+}
+
+export interface SavedCompetitor {
+  id: string;
+  cnpj: string;
+  razaoSocial: string;
+  nomeFantasia?: string;
+  uf?: string;
+  municipio?: string;
+  situacaoCadastral?: string;
+  historicoVitorias: Array<{
+    numeroControlePNCP?: string;
+    orgao: string;
+    objeto: string;
+    valorHomologado: number;
+    descontoPerc: number;
+    data: string;
+  }>;
+  observacoes: string;
+  salvoEm: string;
+}
+
+export type TenderTaskStatus = "a fazer" | "fazendo" | "feito";
+
+export interface TenderTask {
+  id: string;
+  titulo: string;
+  responsavelId?: string;
+  responsavelNome: string;
+  prazo: string;
+  status: TenderTaskStatus;
+  criadoPor: string;
+  criadoEm: string;
+  concluidoEm?: string;
+}
+
+export interface TenderComment {
+  id: string;
+  autorId: string;
+  autorNome: string;
+  autorPerfil: ActiveRole;
+  texto: string;
+  mencoes?: string[];
+  criadoEm: string;
+}
+
+export type TenderAttachmentCategory =
+  | "Edital"
+  | "Proposta"
+  | "Atas"
+  | "Comprovantes"
+  | "Outros";
+
+export interface TenderAttachment {
+  id: string;
+  nome: string;
+  categoria: TenderAttachmentCategory;
+  mimeType: string;
+  tamanhoBytes: number;
+  storagePath: string;
+  enviadoPor: string;
+  enviadoEm: string;
+}
+
+export type TenderTimelineEventType =
+  | "status"
+  | "aprovacao"
+  | "lance"
+  | "tarefa"
+  | "comentario"
+  | "anexo"
+  | "cotacao";
+
+export interface TenderTimelineEvent {
+  id: string;
+  tipo: TenderTimelineEventType;
+  titulo: string;
+  detalhe?: string;
+  usuario: string;
+  perfil?: ActiveRole;
+  criadoEm: string;
+}
+
+export interface TeamMentionNotification {
+  id: string;
+  tenderId: string;
+  numeroPregao: string;
+  commentId: string;
+  autorNome: string;
+  mencionadoUserId?: string;
+  mencionadoNome: string;
+  trecho: string;
+  criadoEm: string;
+  lida: boolean;
+}
+
 

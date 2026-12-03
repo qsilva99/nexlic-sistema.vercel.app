@@ -18,6 +18,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -33,8 +34,13 @@ import type {
   ReceitaCnpjData,
   Supplier,
   SupplierProduct,
+  Tender,
 } from "../types";
 import { SupplyIntelligencePanel } from "./SupplyIntelligencePanel";
+import {
+  SpreadsheetImportModal,
+  type ConfirmedSpreadsheetImportPayload,
+} from "./SpreadsheetImportModal";
 
 export interface SupplierDraftProduct {
   nome: string;
@@ -74,6 +80,12 @@ interface SuppliersViewProps {
   onDeleteProduct: (supplierId: string, productId: string) => void;
   onSaveCatalogMaterial: (payload: CatalogMaterialSavePayload) => void;
   onAddIncident: (supplierId: string, tipo: string, obs: string) => void;
+  tenders?: Tender[];
+  onConfirmSpreadsheetImport?: (
+    payload: ConfirmedSpreadsheetImportPayload,
+    tenderId?: string
+  ) => void;
+  onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
 const NICHE_TAGS: Array<{
@@ -180,8 +192,13 @@ export function SuppliersView({
   onDeleteProduct,
   onSaveCatalogMaterial,
   onAddIncident,
+  tenders = [],
+  onConfirmSpreadsheetImport,
+  onNotifyToast,
 }: SuppliersViewProps) {
   const [activeSubView, setActiveSubView] = useState<"fornecedores" | "materiais">("fornecedores");
+  const [importSheetOpen, setImportSheetOpen] = useState(false);
+  const [selectedImportTenderId, setSelectedImportTenderId] = useState<string>("");
   const [xraySupplier, setXraySupplier] = useState<Supplier | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("TODOS");
@@ -541,6 +558,13 @@ export function SuppliersView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setImportSheetOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold shadow-xs cursor-pointer transition"
+          >
+            <Upload className="w-4 h-4 text-emerald-600" /> Importar planilha de preços
+          </button>
           <button
             type="button"
             onClick={() => openMaterialModal()}
@@ -2227,6 +2251,49 @@ export function SuppliersView({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {importSheetOpen && (
+        <div className="relative">
+          {tenders.length > 0 && (
+            <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[60] bg-white border border-slate-300 shadow-lg rounded-xl px-3 py-1.5 flex items-center gap-2 text-xs">
+              <span className="font-bold text-slate-700">Vincular à licitação (opcional):</span>
+              <select
+                value={selectedImportTenderId}
+                onChange={(e) => setSelectedImportTenderId(e.target.value)}
+                className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+              >
+                <option value="">Somente catálogo do fornecedor</option>
+                {tenders.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.numeroPregao} — {t.orgao}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <SpreadsheetImportModal
+            suppliers={suppliers}
+            tender={tenders.find((t) => t.id === selectedImportTenderId) || null}
+            onClose={() => setImportSheetOpen(false)}
+            onConfirmImport={(payload) => {
+              if (onConfirmSpreadsheetImport) {
+                onConfirmSpreadsheetImport(payload, selectedImportTenderId || undefined);
+              } else {
+                for (const item of payload.catalogEntries) {
+                  onAddProduct(payload.supplier.id, {
+                    nome: item.nome,
+                    sku: item.sku,
+                    unidade: item.unidade,
+                    preco: item.preco,
+                    prazoEntrega: item.prazoEntrega,
+                  });
+                }
+              }
+            }}
+            onNotifyToast={(msg, type) => onNotifyToast?.(msg, type)}
+          />
         </div>
       )}
     </div>

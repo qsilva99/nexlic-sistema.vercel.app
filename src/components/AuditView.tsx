@@ -393,7 +393,7 @@ export function AuditView({ company, auditLogs, onExportCSV }: AuditViewProps) {
                       <span className="font-bold text-slate-900 block">{log.user}</span>
                       <span
                         className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          ROLE_LABELS[log.role]?.color || "bg-slate-200"
+                          ROLE_LABELS[log.role as ActiveRole]?.color || "bg-slate-200"
                         }`}
                       >
                         {log.role}

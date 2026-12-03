@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
   BrainCircuit,
   Building2,
   ChevronLeft,
@@ -58,6 +59,8 @@ interface TopHeaderProps {
   onSignOut: () => void;
   globalSearchItems?: GlobalSearchItem[];
   onSelectSearchItem?: (item: GlobalSearchItem) => void;
+  dailyDigestCount?: number;
+  onOpenDailyDigest?: () => void;
 }
 
 export function TopHeader({
@@ -78,6 +81,8 @@ export function TopHeader({
   onSignOut,
   globalSearchItems = [],
   onSelectSearchItem,
+  dailyDigestCount = 0,
+  onOpenDailyDigest,
 }: TopHeaderProps) {
   const tabMeta = TAB_TITLES[activeTab] || {
     title: "Dashboard Executivo",
@@ -237,6 +242,23 @@ export function TopHeader({
           >
             <Search className="w-4 h-4" />
           </button>
+
+          {onOpenDailyDigest && (
+            <button
+              type="button"
+              onClick={onOpenDailyDigest}
+              title="Abrir Resumo do Dia"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-200 text-slate-700 hover:text-[#0062D6] text-xs font-bold transition whitespace-nowrap cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Resumo</span>
+              {dailyDigestCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#0077FF] text-white text-[10px] tabular-nums">
+                  {dailyDigestCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {pendingCount > 0 && (
             <button

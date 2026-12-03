@@ -202,7 +202,7 @@ export function PurchasesView({
   };
 
   const handleBatchXmlUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const fileList = Array.from(e.target.files || []);
+    const fileList: File[] = Array.from(e.target.files || []);
     e.target.value = "";
     if (fileList.length === 0 || !onImportBatchXmlInvoices) return;
 
