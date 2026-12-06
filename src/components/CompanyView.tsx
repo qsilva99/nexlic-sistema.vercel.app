@@ -42,6 +42,7 @@ import type {
   CompanyProfile,
   ComplianceDoc,
   ComplianceDocCategory,
+  EmpresaOption,
   GlobalParams,
   LegalRepresentative,
   RbacUser,
@@ -92,6 +93,14 @@ interface CompanyViewProps {
   onExportFullBackup?: () => void;
   dailyDigestEnabled?: boolean;
   onToggleDailyDigestEnabled?: (enabled: boolean) => void;
+  empresas?: EmpresaOption[];
+  activeEmpresaId?: string;
+  onSwitchEmpresa?: (empresaId: string) => Promise<void>;
+  onCreateEmpresa?: (draft: {
+    nome: string;
+    razaoSocial?: string;
+    cnpj?: string;
+  }) => Promise<EmpresaOption>;
   onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -188,9 +197,19 @@ export function CompanyView({
   onExportFullBackup,
   dailyDigestEnabled = true,
   onToggleDailyDigestEnabled,
+  empresas = [],
+  activeEmpresaId,
+  onSwitchEmpresa,
+  onCreateEmpresa,
   onNotifyToast,
 }: CompanyViewProps) {
   const [subTab, setSubTab] = useState<CompanySubTab>("dados-representantes");
+  const [switchingEmpresa, setSwitchingEmpresa] = useState(false);
+  const [newEmpresaOpen, setNewEmpresaOpen] = useState(false);
+  const [newEmpresaNome, setNewEmpresaNome] = useState("");
+  const [newEmpresaRazao, setNewEmpresaRazao] = useState("");
+  const [newEmpresaCnpj, setNewEmpresaCnpj] = useState("");
+  const [creatingEmpresa, setCreatingEmpresa] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingRepId, setUploadingRepId] = useState<string | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
@@ -411,6 +430,149 @@ export function CompanyView({
       {/* ABA 1: DADOS DA EMPRESA & REPRESENTANTES */}
       {subTab === "dados-representantes" && (
         <div className="space-y-6">
+          {/* MULTIEMPRESA: SELETOR DE EMPRESA ATIVA & CADASTRO (ADMIN) */}
+          {(empresas.length > 0 || (activeRole === "admin" && onCreateEmpresa)) && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#0077FF]" />
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Ambiente Multiempresa (tenant Supabase)
+                    </h2>
+                    {activeEmpresaId && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                        ID: {activeEmpresaId.slice(0, 8)}...
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Alterne a empresa ativa para isolar licitações, financeiro, estoque, fornecedores
+                    e configurações por <code className="font-mono">empresa_id</code>.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  {empresas.length > 0 && onSwitchEmpresa && (
+                    <select
+                      aria-label="Selecionar empresa ativa"
+                      disabled={switchingEmpresa}
+                      value={activeEmpresaId || empresas[0]?.id || ""}
+                      onChange={async (e) => {
+                        const nextId = e.target.value;
+                        if (!nextId || nextId === activeEmpresaId) return;
+                        setSwitchingEmpresa(true);
+                        try {
+                          await onSwitchEmpresa(nextId);
+                        } finally {
+                          setSwitchingEmpresa(false);
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                    >
+                      {empresas.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.nome}
+                          {emp.cnpj ? ` • ${emp.cnpj}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {activeRole === "admin" && onCreateEmpresa && (
+                    <button
+                      type="button"
+                      onClick={() => setNewEmpresaOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold cursor-pointer transition"
+                    >
+                      {newEmpresaOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                      {newEmpresaOpen ? "Fechar" : "Nova Empresa"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {newEmpresaOpen && activeRole === "admin" && onCreateEmpresa && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newEmpresaNome.trim()) {
+                      onNotifyToast?.("Informe o nome fantasia da nova empresa.", "error");
+                      return;
+                    }
+                    setCreatingEmpresa(true);
+                    try {
+                      const created = await onCreateEmpresa({
+                        nome: newEmpresaNome.trim(),
+                        razaoSocial: newEmpresaRazao.trim() || undefined,
+                        cnpj: newEmpresaCnpj.trim() || undefined,
+                      });
+                      setNewEmpresaNome("");
+                      setNewEmpresaRazao("");
+                      setNewEmpresaCnpj("");
+                      setNewEmpresaOpen(false);
+                      if (onSwitchEmpresa && created?.id) {
+                        await onSwitchEmpresa(created.id);
+                      }
+                    } catch (err) {
+                      onNotifyToast?.(
+                        err instanceof Error ? err.message : "Erro ao cadastrar nova empresa.",
+                        "error"
+                      );
+                    } finally {
+                      setCreatingEmpresa(false);
+                    }
+                  }}
+                  className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3 items-end text-xs"
+                >
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nome Fantasia *</label>
+                    <input
+                      type="text"
+                      required
+                      value={newEmpresaNome}
+                      onChange={(e) => setNewEmpresaNome(e.target.value)}
+                      placeholder="Ex.: Filial Salvador"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Razão Social</label>
+                    <input
+                      type="text"
+                      value={newEmpresaRazao}
+                      onChange={(e) => setNewEmpresaRazao(e.target.value)}
+                      placeholder="Opcional"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">CNPJ</label>
+                    <input
+                      type="text"
+                      value={newEmpresaCnpj}
+                      onChange={(e) => setNewEmpresaCnpj(e.target.value)}
+                      placeholder="00.000.000/0001-00"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={creatingEmpresa}
+                    className="px-4 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] disabled:opacity-60 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {creatingEmpresa ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    {creatingEmpresa ? "Criando..." : "Criar e Ativar"}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* LOGOTIPO DA EMPRESA */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center gap-5">
@@ -1481,10 +1643,11 @@ export function CompanyView({
                       saveSupabaseConfig(sbUrl, sbKey);
                       onNotifyToast?.("Configuração Supabase salva! Faça login para sincronizar.");
                     } catch (err) {
-                      onNotifyToast?.(
-                        err instanceof Error ? err.message : "Erro ao salvar URL/Key.",
-                        "error"
-                      );
+                      const msg = err instanceof Error ? err.message : "Erro ao salvar URL/Key.";
+                      if (msg.includes("chave SECRETA")) {
+                        setSbKey("");
+                      }
+                      onNotifyToast?.(msg, "error");
                     }
                   }}
                   className="flex-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"

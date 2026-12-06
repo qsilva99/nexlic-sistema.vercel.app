@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Database,
   ExternalLink,
   FileArchive,
   FileCheck,
@@ -57,6 +58,7 @@ import {
   simulateBidPrice,
 } from "../lib/pricingEngine";
 import { exportTenderQuoteToExcel } from "../lib/spreadsheetImport";
+import { parseLocalDateEndOfDay, todayLocalISO, toLocalISO } from "../lib/dates";
 import type {
   ActiveRole,
   AnalysisSubTab,
@@ -197,6 +199,7 @@ interface WorkspaceViewProps {
   ) => void;
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onPreviewStorageFile?: (storagePath: string) => Promise<{ url: string; mimeType: string }>;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -249,6 +252,7 @@ export function WorkspaceView({
   onUpdateTenderTeamData,
   onDownloadStorageFile,
   onPreviewStorageFile,
+  onOpenPriceBankLookup,
   onNotifyToast,
 }: WorkspaceViewProps) {
   const activePortalFee = getPortalFeeConfig(selectedTender?.portal, portalFees);
@@ -306,7 +310,7 @@ export function WorkspaceView({
   const [empWarFornecedor, setEmpWarFornecedor] = useState("");
   const [empWarValor, setEmpWarValor] = useState(12);
   const [empWarUnidade, setEmpWarUnidade] = useState<WarrantyUnit>("Meses");
-  const [empWarInicio, setEmpWarInicio] = useState(() => new Date().toISOString().slice(0, 10));
+  const [empWarInicio, setEmpWarInicio] = useState(() => todayLocalISO());
 
   const buildFallbackPiece = (t: Tender, type: LegalDocType, motivoStr: string): string => {
     if (onGenerateLegalDocText) {
@@ -1507,6 +1511,17 @@ export function WorkspaceView({
                         <FileSpreadsheet className="w-3.5 h-3.5" />
                         Exportar cotação em Excel
                       </button>
+
+                      {onOpenPriceBankLookup && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPriceBankLookup(selectedTender.itens?.[0]?.descricao || selectedTender.objeto || "")}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold cursor-pointer"
+                        >
+                          <Database className="w-3.5 h-3.5 text-[#0077FF]" />
+                          Consultar Banco de Preços
+                        </button>
+                      )}
                     </div>
 
                     {overdueRfqs.length > 0 && (
@@ -2666,10 +2681,9 @@ export function WorkspaceView({
                 selectedTender.exigenciasEdital && selectedTender.exigenciasEdital.length > 0
                   ? selectedTender.exigenciasEdital
                   : getDefaultLei14133Requirements();
-              const sessionDateStr = (selectedTender.dataSessao || "").slice(0, 10);
-              const sessionTimeMs = sessionDateStr
-                ? new Date(`${sessionDateStr}T23:59:59`).getTime()
-                : Date.now();
+              const sessionDateStr = toLocalISO(selectedTender.dataSessao);
+              const sessionTimeMs =
+                parseLocalDateEndOfDay(sessionDateStr)?.getTime() ?? Date.now();
 
               const normalizeStr = (s: string) =>
                 s
@@ -2734,7 +2748,7 @@ export function WorkspaceView({
                   };
                 }
                 if (doc.validade) {
-                  const valMs = new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime();
+                  const valMs = parseLocalDateEndOfDay(toLocalISO(doc.validade))?.getTime() ?? NaN;
                   if (Number.isFinite(valMs)) {
                     if (valMs < Date.now() || valMs < sessionTimeMs) {
                       return {

@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Database,
   Edit3,
   ExternalLink,
   Eye,
@@ -85,6 +86,7 @@ interface SuppliersViewProps {
     payload: ConfirmedSpreadsheetImportPayload,
     tenderId?: string
   ) => void;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
   onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -194,6 +196,7 @@ export function SuppliersView({
   onAddIncident,
   tenders = [],
   onConfirmSpreadsheetImport,
+  onOpenPriceBankLookup,
   onNotifyToast,
 }: SuppliersViewProps) {
   const [activeSubView, setActiveSubView] = useState<"fornecedores" | "materiais">("fornecedores");
@@ -558,6 +561,15 @@ export function SuppliersView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenPriceBankLookup && (
+            <button
+              type="button"
+              onClick={() => onOpenPriceBankLookup(searchTerm || "")}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold shadow-xs cursor-pointer transition"
+            >
+              <Database className="w-4 h-4 text-[#0077FF]" /> Consultar Banco de Preços
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setImportSheetOpen(true)}

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
+  Database,
   Download,
   FileSearch,
   FileText,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { formatCurrency } from "../data/seed";
 import { evaluateEditalCrossCheck } from "../lib/editalCrossCheck";
+import { AI_LONG_PROCESSING_HINT, safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
   ActiveRole,
   ComplianceDoc,
@@ -50,6 +52,7 @@ interface OfferAnalyzerViewProps {
   onSaveAnalysis: (record: OfferAnalysisRecord) => Promise<void> | void;
   onDeleteAnalysis: (analysisId: string) => Promise<void> | void;
   onImportOfferAsTender: (analysis: OfferAnalysisRecord) => Promise<string | null> | string | null;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
   onNotifyToast?: (message: string, type: "success" | "error" | "info") => void;
 }
 
@@ -145,6 +148,7 @@ export function OfferAnalyzerView({
   onSaveAnalysis,
   onDeleteAnalysis,
   onImportOfferAsTender,
+  onOpenPriceBankLookup,
   onNotifyToast,
 }: OfferAnalyzerViewProps) {
   const [sourceMode, setSourceMode] = useState<"texto" | "pdf" | "pncp">("texto");
@@ -178,6 +182,7 @@ export function OfferAnalyzerView({
     analyses[0] || null
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [forceReanalyze, setForceReanalyze] = useState(false);
 
   // Filtros do Histórico
   const [historySearch, setHistorySearch] = useState("");
@@ -211,20 +216,10 @@ export function OfferAnalyzerView({
     if (!headers.Authorization) {
       throw new Error("Sessão Supabase expirada. Faça login novamente.");
     }
-    let resp = await fetch(url, {
+    return fetch(url, {
       ...init,
       headers: { ...(init.headers || {}), ...headers },
     });
-    if (resp.status === 401) {
-      const refreshed = await getApiAuthHeaders(true);
-      if (refreshed.Authorization) {
-        resp = await fetch(url, {
-          ...init,
-          headers: { ...(init.headers || {}), ...refreshed },
-        });
-      }
-    }
-    return resp;
   };
 
   const handleFetchPncpSummary = async () => {
@@ -235,11 +230,10 @@ export function OfferAnalyzerView({
       const resp = await doApiFetch(
         `/api/pncp/purchase-summary?q=${encodeURIComponent(pncpInput.trim())}`
       );
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        throw new Error(data?.error || `Falha ao consultar PNCP (HTTP ${resp.status}).`);
-      }
-      setPncpPreview(data);
+      const parsed = await safeParseApiResponse<NonNullable<typeof pncpPreview>>(resp, {
+        defaultError: "Falha ao consultar PNCP.",
+      });
+      setPncpPreview(parsed);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Erro ao consultar PNCP.");
     } finally {
@@ -266,6 +260,39 @@ export function OfferAnalyzerView({
       return;
     }
 
+    // Reutiliza extração/análise já salva no histórico quando disponível (sem chamar a IA novamente)
+    if (!forceReanalyze) {
+      const normalizedControl = (pncpPreview?.numeroControlePNCP || pncpInput).trim().toLowerCase();
+      const reusable = analyses.find((saved) => {
+        const modeCompatible =
+          saved.actionMode === mode ||
+          saved.actionMode === "completa" ||
+          (mode === "checklist" && saved.exigencias.length > 0);
+        if (!modeCompatible) return false;
+        if (sourceMode === "pncp" && normalizedControl) {
+          return (
+            (saved.pncpControl && saved.pncpControl.trim().toLowerCase() === normalizedControl) ||
+            (saved.pncpUrl && saved.pncpUrl.trim().toLowerCase() === normalizedControl)
+          );
+        }
+        if (sourceMode === "texto" && pncpPreview?.objeto) {
+          return saved.objeto.trim().toLowerCase() === pncpPreview.objeto.trim().toLowerCase();
+        }
+        if (sourceMode === "pdf" && pdfFileName) {
+          return saved.numeroPregao === pdfFileName && saved.sourceType === "pdf";
+        }
+        return false;
+      });
+      if (reusable) {
+        setActiveAnalysis(reusable);
+        onNotifyToast?.(
+          "Reutilizando extração/análise já salva anteriormente (sem nova chamada à IA).",
+          "info"
+        );
+        return;
+      }
+    }
+
     setAnalyzingMode(mode);
     try {
       let summary = pncpPreview;
@@ -274,12 +301,11 @@ export function OfferAnalyzerView({
         const sumResp = await doApiFetch(
           `/api/pncp/purchase-summary?q=${encodeURIComponent(pncpInput.trim())}`
         );
-        const sumData = await sumResp.json().catch(() => ({}));
-        if (!sumResp.ok) {
-          throw new Error(sumData?.error || "Não foi possível carregar dados do PNCP.");
-        }
-        summary = sumData;
-        setPncpPreview(sumData);
+        const sumParsed = await safeParseApiResponse<NonNullable<typeof pncpPreview>>(sumResp, {
+          defaultError: "Não foi possível carregar dados do PNCP.",
+        });
+        summary = sumParsed;
+        setPncpPreview(sumParsed);
       }
 
       // Contexto operacional resumido (sem segredos ou dados financeiros sensíveis)
@@ -335,12 +361,18 @@ export function OfferAnalyzerView({
         },
         body: JSON.stringify(payload),
       });
-      const result = await resp.json().catch(() => ({}));
-      if (!resp.ok || !result?.analysis) {
-        throw new Error(result?.error || `Falha na análise (HTTP ${resp.status}).`);
+      const parsedResp = await safeParseApiResponse<{
+        analysis?: Record<string, unknown>;
+        error?: string;
+      }>(resp, {
+        requiredFields: ["analysis"],
+        defaultError: "Falha ao analisar edital no servidor de IA.",
+      });
+      if (!parsedResp.analysis) {
+        throw new Error("A IA devolveu uma resposta incompleta. Tente de novo.");
       }
 
-      const a = result.analysis as Record<string, unknown>;
+      const a = parsedResp.analysis;
       const record: OfferAnalysisRecord = {
         id: `offer-${Date.now()}`,
         createdAt: new Date().toISOString(),
@@ -575,6 +607,16 @@ export function OfferAnalyzerView({
             cruzado com seu Cofre Documental e avalie a viabilidade real com estoque e fornecedores.
           </p>
         </div>
+
+        {onOpenPriceBankLookup && (
+          <button
+            type="button"
+            onClick={() => onOpenPriceBankLookup(activeAnalysis?.objeto || pncpPreview?.objeto || "")}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold shadow-xs cursor-pointer shrink-0"
+          >
+            <Database className="w-4 h-4 text-[#0077FF]" /> Consultar Banco de Preços
+          </button>
+        )}
       </div>
 
       {/* ENTRADA DA OFERTA + 4 AÇÕES EXPLÍCITAS */}
@@ -695,7 +737,24 @@ export function OfferAnalyzerView({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        {analyzing && (
+          <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-[#005FCC] flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>{AI_LONG_PROCESSING_HINT}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={forceReanalyze}
+              onChange={(e) => setForceReanalyze(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Forçar nova análise com IA (ignorar análise já salva)
+          </label>
+          <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             disabled={analyzing}
@@ -750,6 +809,7 @@ export function OfferAnalyzerView({
             )}
             {analyzing ? "Processando Edital..." : "Analisar Edital Completo"}
           </button>
+          </div>
         </div>
       </form>
 

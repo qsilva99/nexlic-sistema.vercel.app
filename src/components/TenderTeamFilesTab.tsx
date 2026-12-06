@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { formatShortDate } from "../data/seed";
 import { appendTeamMentions } from "../lib/dailyDigest";
+import { addLocalDays, todayLocalISO } from "../lib/dates";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import {
   TENDER_ATTACHMENT_MAX_BYTES,
@@ -92,9 +93,7 @@ interface TenderTeamFilesTabProps {
 }
 
 function getDefaultTaskDueDate(daysAhead = 2): string {
-  const dt = new Date();
-  dt.setDate(dt.getDate() + daysAhead);
-  return dt.toISOString().slice(0, 10);
+  return addLocalDays(todayLocalISO(), daysAhead);
 }
 
 function formatBytes(bytes: number): string {
@@ -152,7 +151,7 @@ export function TenderTeamFilesTab({
   const [timelineFilter, setTimelineFilter] = useState<string>("todos");
 
   const operatorName = currentUserName || activeRole;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = todayLocalISO();
 
   const makeTimelineEvent = (
     tipo: TenderTimelineEventType,
@@ -212,14 +211,12 @@ export function TenderTeamFilesTab({
       const added: TenderTask[] = [];
       list.forEach((title, idx) => {
         if (existingLower.has(title.toLowerCase())) return;
-        const dueDt = new Date();
-        dueDt.setDate(dueDt.getDate() + idx + 1);
         added.push({
           id: `task-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
           titulo: title,
           responsavelId: owner?.id || undefined,
           responsavelNome: owner?.nome || operatorName,
-          prazo: dueDt.toISOString().slice(0, 10),
+          prazo: addLocalDays(todayIso, idx + 1),
           status: "a fazer",
           criadoPor: operatorName,
           criadoEm: new Date().toISOString(),

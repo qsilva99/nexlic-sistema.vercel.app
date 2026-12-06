@@ -13,18 +13,30 @@ import {
   X,
 } from "lucide-react";
 import { formatCurrency, formatShortDate, sanitizeHttpUrl } from "../data/seed";
+import type { PriceBankDataset } from "../lib/priceBank";
+import { safeParseApiResponse } from "../lib/safeApiFetch";
+import { addLocalDays, todayLocalISO } from "../lib/dates";
+import type {
+  ImportLocalPriceBankResult,
+  PriceBankCloudStatus,
+} from "../services/priceBankSync";
 import type {
   ActiveRole,
   PncpHomologatedRecord,
   PncpHomologatedSummary,
+  PriceBankState,
   ReceitaCnpjData,
   SavedCompetitor,
   TenderItem,
 } from "../types";
+import { PriceBankLookupModal, PriceBankView } from "./PriceBankView";
+
+export { PriceBankLookupModal };
 
 export const SAVED_COMPETITORS_STORAGE_KEY = "nexlic_saved_competitors_v1";
 const CLIENT_CACHE_KEY = "nexlic_pncp_homologated_cache_v1";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const BRAZIL_UFS = [
   "TODOS",
@@ -70,12 +82,36 @@ interface HomologatedApiResponse {
   error?: string;
 }
 
+const homologatedMemoryCache = new Map<
+  string,
+  { expiresAt: number; data: HomologatedApiResponse }
+>();
+
+function readMemoryPncpCache(key: string): HomologatedApiResponse | null {
+  const hit = homologatedMemoryCache.get(key);
+  if (!hit || hit.expiresAt <= Date.now()) {
+    if (hit) homologatedMemoryCache.delete(key);
+    return null;
+  }
+  return { ...hit.data, cached: true };
+}
+
+function writeMemoryPncpCache(key: string, data: HomologatedApiResponse): void {
+  if (homologatedMemoryCache.size >= 30 && !homologatedMemoryCache.has(key)) {
+    const oldestKey = homologatedMemoryCache.keys().next().value;
+    if (oldestKey !== undefined) homologatedMemoryCache.delete(oldestKey);
+  }
+  homologatedMemoryCache.set(key, {
+    expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
+    data,
+  });
+}
+
 function getDefaultDateRange12Months(): { start: string; end: string } {
-  const end = new Date();
-  const start = new Date(end.getTime() - 365 * 86400000);
+  const end = todayLocalISO();
   return {
-    start: start.toISOString().slice(0, 10),
-    end: end.toISOString().slice(0, 10),
+    start: addLocalDays(end, -365),
+    end,
   };
 }
 
@@ -159,17 +195,21 @@ async function fetchHomologatedFromApi(
     pagina: String(params.pagina),
   });
   const cacheKey = qs.toString();
+  const memCached = readMemoryPncpCache(cacheKey);
+  if (memCached) return memCached;
+
   const cached = readClientPncpCache(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    writeMemoryPncpCache(cacheKey, cached);
+    return cached;
+  }
 
   const resp = await apiFetch(`/api/pncp/homologated-prices?${cacheKey}`);
-  const data = (await resp.json().catch(() => ({}))) as HomologatedApiResponse;
-  if (!resp.ok) {
-    throw new Error(
-      data.error ||
-        "Não foi possível consultar o PNCP neste momento. Tente ajustar o período ou tentar novamente."
-    );
-  }
+  const data = await safeParseApiResponse<HomologatedApiResponse>(resp, {
+    defaultError:
+      "Não foi possível consultar o PNCP neste momento. Tente ajustar o período ou tentar novamente.",
+  });
+  writeMemoryPncpCache(cacheKey, data);
   writeClientPncpCache(cacheKey, data);
   return data;
 }
@@ -178,13 +218,28 @@ interface HomologatedPricesPanelProps {
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
   onLookupCnpj?: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
+  activeRole?: ActiveRole;
+  currentUserName?: string;
+  priceBank?: PriceBankDataset;
+  priceBankState?: PriceBankState;
+  priceBankCloudStatus?: PriceBankCloudStatus;
+  onImportLocalPriceBank?: () => Promise<ImportLocalPriceBankResult>;
+  onUpdatePriceBankState?: (next: PriceBankState) => void;
 }
 
 export function HomologatedPricesPanel({
   apiFetch,
   onLookupCnpj,
   onNotifyToast,
+  activeRole = "admin",
+  currentUserName = "Usuário NEXLIC",
+  priceBank,
+  priceBankState,
+  priceBankCloudStatus,
+  onImportLocalPriceBank,
+  onUpdatePriceBankState,
 }: HomologatedPricesPanelProps) {
+  const [panelTab, setPanelTab] = useState<"banco" | "pncp">(priceBank ? "banco" : "pncp");
   const defaults = useMemo(() => getDefaultDateRange12Months(), []);
   const [keyword, setKeyword] = useState("");
   const [uf, setUf] = useState("TODOS");
@@ -340,6 +395,46 @@ export function HomologatedPricesPanel({
 
   return (
     <div className="space-y-6">
+      {priceBank && priceBankState && onUpdatePriceBankState && (
+        <div className="flex flex-wrap gap-2 print:hidden">
+          <button
+            type="button"
+            onClick={() => setPanelTab("banco")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              panelTab === "banco"
+                ? "bg-[#041128] text-white"
+                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            Banco de Preços Consolidado ({priceBank.records.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelTab("pncp")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              panelTab === "pncp"
+                ? "bg-[#0077FF] text-white"
+                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            Concorrentes &amp; Pesquisa PNCP ao Vivo
+          </button>
+        </div>
+      )}
+
+      {panelTab === "banco" && priceBank && priceBankState && onUpdatePriceBankState ? (
+        <PriceBankView
+          dataset={priceBank}
+          state={priceBankState}
+          activeRole={activeRole}
+          currentUserName={currentUserName}
+          cloudStatus={priceBankCloudStatus}
+          onImportLocalToCloud={onImportLocalPriceBank}
+          onUpdateState={onUpdatePriceBankState}
+          onNotifyToast={onNotifyToast}
+        />
+      ) : (
+        <>
       {/* FILTROS */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -744,6 +839,8 @@ export function HomologatedPricesPanel({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

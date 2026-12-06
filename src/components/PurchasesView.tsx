@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Database,
   Download,
   FileCode2,
   FilePlus2,
@@ -14,6 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
+import { addLocalDays, todayLocalISO } from "../lib/dates";
 import type {
   FinancialRecord,
   InventoryItem,
@@ -101,6 +103,7 @@ interface PurchasesViewProps {
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
 }
 
 export function PurchasesView({
@@ -118,6 +121,7 @@ export function PurchasesView({
   onDownloadStorageFile,
   onLookupCnpj,
   onRegisterWarranty,
+  onOpenPriceBankLookup,
 }: PurchasesViewProps) {
   const [formTab, setFormTab] = useState<"entrada" | "completo">(
     onRegisterEntryInvoice ? "entrada" : "completo"
@@ -142,7 +146,7 @@ export function PurchasesView({
   const [entrySubmitting, setEntrySubmitting] = useState(false);
   const [entryForm, setEntryForm] = useState({
     numeroNf: "",
-    dataEmissao: new Date().toISOString().slice(0, 10),
+    dataEmissao: todayLocalISO(),
     licitacaoId: "",
     fornecedorNome: "",
     fornecedorCnpj: "",
@@ -152,7 +156,7 @@ export function PurchasesView({
     freteTotal: "0",
     formaPagamento: "Boleto Bancário" as "Boleto Bancário" | "Chave Pix" | "Transferência",
     linhaDigitavelOuPix: "",
-    dataVencimento: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+    dataVencimento: addLocalDays(todayLocalISO(), 30),
   });
   const [entryItems, setEntryItems] = useState<EntryInvoiceLineDraft[]>([
     {
@@ -233,8 +237,8 @@ export function PurchasesView({
 
           const nNf = getText(ide, "nNF");
           const serieNf = getText(ide, "serie") || "1";
-          const dhEmi = (getText(ide, "dhEmi") || getText(ide, "dEmi")).slice(0, 10) ||
-            new Date().toISOString().slice(0, 10);
+          const dhEmi =
+            (getText(ide, "dhEmi") || getText(ide, "dEmi")).slice(0, 10) || todayLocalISO();
           const rawCnpj = getText(emit, "CNPJ");
           const formattedCnpj = rawCnpj.replace(
             /^([0-9A-Za-z]{2})([0-9A-Za-z]{3})([0-9A-Za-z]{3})([0-9A-Za-z]{4})([0-9A-Za-z]{2})$/,
@@ -280,8 +284,7 @@ export function PurchasesView({
             .map((d, idx) => ({
               numero: getText(d, "nDup") || String(idx + 1).padStart(3, "0"),
               vencimento:
-                getText(d, "dVenc").slice(0, 10) ||
-                new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+                getText(d, "dVenc").slice(0, 10) || addLocalDays(todayLocalISO(), 30),
               valor: Number(getText(d, "vDup")) || 0,
             }))
             .filter((d) => d.valor > 0);
@@ -432,7 +435,7 @@ export function PurchasesView({
       setEntryBoletoFile(null);
       setEntryForm({
         numeroNf: "",
-        dataEmissao: new Date().toISOString().slice(0, 10),
+        dataEmissao: todayLocalISO(),
         licitacaoId: "",
         fornecedorNome: "",
         fornecedorCnpj: "",
@@ -442,7 +445,7 @@ export function PurchasesView({
         freteTotal: "0",
         formaPagamento: "Boleto Bancário",
         linhaDigitavelOuPix: "",
-        dataVencimento: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+        dataVencimento: addLocalDays(todayLocalISO(), 30),
       });
       setEntryItems([
         {
@@ -482,7 +485,7 @@ export function PurchasesView({
     possuiGarantia: true,
     garantiaPrazoValor: "12",
     garantiaPrazoUnidade: "Meses" as WarrantyUnit,
-    garantiaDataInicio: new Date().toISOString().slice(0, 10),
+    garantiaDataInicio: todayLocalISO(),
   });
 
   const handleLookupSupplierCnpj = async () => {
@@ -579,7 +582,7 @@ export function PurchasesView({
     const linked = tenders.find((t) => t.id === newPurchase.licitacaoId);
     const venda = Number(newPurchase.valorVenda) || 0;
     const impostosValor = venda * (Number(defaultImposto) / 100);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayLocalISO();
 
     const record: FinancialRecord = {
       id: `fin-${Date.now()}`,
@@ -669,7 +672,7 @@ export function PurchasesView({
         possuiGarantia: true,
         garantiaPrazoValor: "12",
         garantiaPrazoUnidade: "Meses",
-        garantiaDataInicio: new Date().toISOString().slice(0, 10),
+        garantiaDataInicio: todayLocalISO(),
       });
     } finally {
       setSubmitting(false);
@@ -678,17 +681,29 @@ export function PurchasesView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-          Financeiro & Fiscal
-        </span>
-        <h1 className="text-2xl font-bold text-slate-900 mt-1">
-          Cofre de Notas Fiscais (Garantia & Faturamento ao Órgão)
-        </h1>
-        <p className="text-sm text-slate-600">
-          Anexe NFs de compra (PDF ou XML de NF-e) para cadastrar o fornecedor automaticamente e
-          registrar o faturamento ao órgão público.
-        </p>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+            Financeiro & Fiscal
+          </span>
+          <h1 className="text-2xl font-bold text-slate-900 mt-1">
+            Cofre de Notas Fiscais (Garantia & Faturamento ao Órgão)
+          </h1>
+          <p className="text-sm text-slate-600">
+            Anexe NFs de compra (PDF ou XML de NF-e) para cadastrar o fornecedor automaticamente e
+            registrar o faturamento ao órgão público.
+          </p>
+        </div>
+
+        {onOpenPriceBankLookup && (
+          <button
+            type="button"
+            onClick={() => onOpenPriceBankLookup(nfWarrantySearch || "")}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold shadow-xs cursor-pointer shrink-0"
+          >
+            <Database className="w-4 h-4 text-[#0077FF]" /> Consultar Banco de Preços
+          </button>
+        )}
       </div>
 
       {/* SELETOR DE MODO DE LANÇAMENTO DE NF + IMPORTAÇÃO EM LOTE DE XML */}

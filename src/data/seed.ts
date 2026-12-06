@@ -23,6 +23,18 @@ import type {
   TenderRequirement,
   WarrantyUnit,
 } from "../types";
+import {
+  addLocalDays,
+  diffLocalDays,
+  formatLocalDateBR,
+  formatLocalDateTimeBR,
+  formatShortDateBR,
+  parseDateSafe,
+  parseLocalDate,
+  parseLocalDateEndOfDay,
+  todayLocalISO,
+  toLocalISO,
+} from "../lib/dates";
 
 export const DEFAULT_BRAND_LOGO =
   "/assets/aistudio/Logo_corporativo_NEXLIC_em_azul_tecnol_gico_05a10c02.png";
@@ -42,7 +54,19 @@ export const TAB_TITLES: Record<TabId, { title: string; group: string }> = {
   "faturamento-nfe": { title: "Faturamento e NF-e", group: "4. Financeiro" },
   "perfil-usuarios": { title: "Empresa & Usuários", group: "5. Administração" },
   auditoria: { title: "Auditoria & Governança", group: "5. Administração" },
+  "tarefas-notificacoes": { title: "Central de Tarefas & Alertas", group: "3. Operações" },
+  "crm-orgaos": { title: "CRM de Órgãos Públicos", group: "2. Licitações" },
+  "recursos-impugnacoes": { title: "Recursos & Impugnações", group: "2. Licitações" },
+  "inteligencia-competitiva": { title: "Inteligência Competitiva", group: "2. Licitações" },
+  "catalogo-produtos": { title: "Catálogo de Produtos & Serviços", group: "3. Operações" },
+  "logistica-entregas": { title: "Logística & Entregas", group: "3. Operações" },
+  "garantias-pos-venda": { title: "Garantias & Pós-Venda", group: "3. Operações" },
+  "documentos-internos": { title: "Documentos & Aprovações Internas", group: "3. Operações" },
+  "desempenho-equipe": { title: "Desempenho da Equipe", group: "5. Administração" },
+  "metas-estrategicas": { title: "Metas & Inteligência Estratégica", group: "Inteligência" },
+  "robo-automacoes": { title: "Robô & Automações NEXLIC", group: "Inteligência" },
   inteligencia: { title: "NEXLIC Inteligência", group: "Inteligência" },
+  "verificacao-sistema": { title: "Verificação do Sistema", group: "5. Administração" },
 };
 
 export interface PortalTheme {
@@ -362,6 +386,7 @@ export const INITIAL_BANK_WEBHOOK_CONFIG: BankWebhookConfig = {
     extratoAutomatico: false,
   },
   ativo: false,
+  toleranciaValor: 0.05,
 };
 
 export const INITIAL_ARP_CONTRACTS: ArpContract[] = [];
@@ -396,37 +421,33 @@ export function formatCurrency(value: number): string {
 
 export function formatDate(dateStr?: string): string {
   if (!dateStr) return "Não informado";
-  try {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString("pt-BR", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return dateStr;
+  const trimmed = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return formatLocalDateBR(trimmed, trimmed);
   }
+  const formatted = formatLocalDateTimeBR(trimmed, "");
+  return formatted || trimmed;
 }
 
 export function formatShortDate(dateStr?: string): string {
   if (!dateStr) return "-";
-  try {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString("pt-BR");
-  } catch {
-    return dateStr;
+  const trimmed = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return formatLocalDateBR(trimmed, trimmed);
   }
+  const parsed = parseDateSafe(trimmed);
+  if (!parsed) return trimmed;
+  return formatLocalDateBR(parsed, trimmed);
 }
 
 export function getDeadlineBadge(dateStr?: string) {
   if (!dateStr) return null;
-  const target = new Date(dateStr).getTime();
-  if (isNaN(target)) return null;
-  const diffHours = (target - Date.now()) / (1000 * 60 * 60);
+  const trimmed = String(dateStr).trim();
+  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? parseLocalDateEndOfDay(trimmed)
+    : parseDateSafe(trimmed);
+  if (!targetDate) return null;
+  const diffHours = (targetDate.getTime() - Date.now()) / (1000 * 60 * 60);
 
   if (diffHours < 0) {
     return { label: "Encerrado", color: "bg-slate-200 text-slate-700", urgent: false };
@@ -612,18 +633,18 @@ export function computeWarrantyEndDate(
   prazoValor: number,
   prazoUnidade: WarrantyUnit
 ): string {
-  const base = dataInicio ? new Date(`${dataInicio.slice(0, 10)}T12:00:00`) : new Date();
-  if (isNaN(base.getTime())) {
-    return new Date().toISOString().slice(0, 10);
+  const baseYmd = dataInicio ? toLocalISO(dataInicio) : todayLocalISO();
+  const base = baseYmd ? parseLocalDate(baseYmd) : null;
+  if (!base) {
+    return todayLocalISO();
   }
   const val = Math.max(1, Math.round(Number(prazoValor) || 1));
-  const target = new Date(base.getTime());
   if (prazoUnidade === "Dias") {
-    target.setDate(target.getDate() + val);
-  } else {
-    target.setMonth(target.getMonth() + val);
+    return addLocalDays(baseYmd, val);
   }
-  return target.toISOString().slice(0, 10);
+  const parts = baseYmd.split("-").map(Number);
+  const probe = new Date(Date.UTC(parts[0], parts[1] - 1 + val, parts[2], 12, 0, 0, 0));
+  return toLocalISO(probe);
 }
 
 export function getWarrantyStatus(dataFim: string): {
@@ -631,15 +652,15 @@ export function getWarrantyStatus(dataFim: string): {
   daysRemaining: number;
   badgeClass: string;
 } {
-  const end = new Date(`${String(dataFim || "").slice(0, 10)}T23:59:59`);
-  if (isNaN(end.getTime())) {
+  const endYmd = toLocalISO(String(dataFim || ""));
+  const diffDays = endYmd ? diffLocalDays(endYmd, todayLocalISO()) : null;
+  if (diffDays === null) {
     return {
       status: "Garantia Ativa",
       daysRemaining: 0,
       badgeClass: "bg-slate-100 text-slate-700 border border-slate-200",
     };
   }
-  const diffDays = Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
   if (diffDays < 0) {
     return {
       status: "Garantia Encerrada",
@@ -692,8 +713,8 @@ export function computeEmpenhoDeadlineInfo(
       isCompleted,
     };
   }
-  const base = new Date(`${cleanDate.slice(0, 10)}T12:00:00`);
-  if (isNaN(base.getTime())) {
+  const baseYmd = toLocalISO(cleanDate);
+  if (!baseYmd || !parseLocalDate(baseYmd)) {
     return {
       hasSchedule: false,
       deadlineDateStr: "-",
@@ -703,9 +724,8 @@ export function computeEmpenhoDeadlineInfo(
       isCompleted,
     };
   }
-  base.setDate(base.getDate() + prazo);
-  const deadlineDateStr = base.toISOString().slice(0, 10);
-  const diffDays = Math.ceil((base.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  const deadlineDateStr = addLocalDays(baseYmd, prazo);
+  const diffDays = diffLocalDays(deadlineDateStr, todayLocalISO()) ?? 0;
   return {
     hasSchedule: true,
     deadlineDateStr,
@@ -910,8 +930,9 @@ export function getComplianceDocSemaphore(doc: ComplianceDoc): {
       isOk: true,
     };
   }
-  const validTime = new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime();
-  if (!Number.isFinite(validTime)) {
+  const validYmd = toLocalISO(doc.validade);
+  const diffDays = validYmd ? diffLocalDays(validYmd, todayLocalISO()) : null;
+  if (diffDays === null) {
     return {
       status: "Válido",
       badgeText: "Válido",
@@ -922,7 +943,6 @@ export function getComplianceDocSemaphore(doc: ComplianceDoc): {
       isOk: true,
     };
   }
-  const diffDays = Math.ceil((validTime - Date.now()) / 86400000);
   if (diffDays < 0) {
     return {
       status: "Vencido",

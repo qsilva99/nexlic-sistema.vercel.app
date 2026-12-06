@@ -21,6 +21,7 @@ import {
   sanitizeHttpUrl,
 } from "../data/seed";
 import { normalizeRadarText } from "../lib/radarCompatibility";
+import { safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
   InventoryItem,
   PncpFileDetail,
@@ -40,6 +41,26 @@ interface PncpDetailModalProps {
 }
 
 type ModalTab = "ficha" | "itens" | "arquivos";
+
+const PNCP_DETAILS_MEMORY_TTL_MS = 5 * 60 * 1000;
+
+const pncpItemsMemoryCache = new Map<
+  string,
+  { expiresAt: number; items: PncpItemDetail[]; unavailable: boolean }
+>();
+
+const pncpFilesMemoryCache = new Map<
+  string,
+  { expiresAt: number; files: PncpFileDetail[]; unavailable: boolean }
+>();
+
+function setBoundedCacheEntry<T>(map: Map<string, T>, key: string, value: T, maxEntries = 60): void {
+  if (map.size >= maxEntries && !map.has(key)) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
 
 async function fetchJsonWithCorsFallbacks(targetUrl: string): Promise<unknown> {
   const candidates = [
@@ -136,6 +157,29 @@ function normalizePncpFilesPayload(
     });
 }
 
+function getCacheKeyForOpportunity(opp: RadarOpportunity): {
+  cacheKey: string;
+  cnpj: string;
+  ano: number;
+  seqNum: number;
+  valid: boolean;
+} {
+  const parsed = parsePncpControlNumber(
+    opp.numeroControlePNCP,
+    opp.cnpjOrgao,
+    opp.anoCompra,
+    opp.sequencialCompra
+  );
+  const seqNum = Math.max(1, Number(parsed.sequencial) || 1);
+  return {
+    cacheKey: `${parsed.cnpj}-${parsed.ano}-${seqNum}`,
+    cnpj: parsed.cnpj,
+    ano: parsed.ano,
+    seqNum,
+    valid: parsed.cnpj.length === 14,
+  };
+}
+
 export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   opportunity,
   onClose,
@@ -148,8 +192,11 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   const [activeTab, setActiveTab] = useState<ModalTab>("ficha");
   const [items, setItems] = useState<PncpItemDetail[]>([]);
   const [files, setFiles] = useState<PncpFileDetail[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
+  const [filesLoaded, setFilesLoaded] = useState(false);
   const [loadingItems, setLoadingItems] = useState(false);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [importingWithItems, setImportingWithItems] = useState(false);
   const [itemsError, setItemsError] = useState("");
   const [filesError, setFilesError] = useState("");
 
@@ -157,122 +204,225 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   getAuthHeadersRef.current = getAuthHeaders;
   const apiFetchRef = useRef(apiFetch);
   apiFetchRef.current = apiFetch;
+  const loadingItemsRef = useRef(false);
+  const loadingFilesRef = useRef(false);
 
-  const loadPncpLiveDetails = useCallback(async (opp: RadarOpportunity) => {
-    const parsed = parsePncpControlNumber(
-      opp.numeroControlePNCP,
-      opp.cnpjOrgao,
-      opp.anoCompra,
-      opp.sequencialCompra
-    );
-    if (parsed.cnpj.length !== 14) {
-      setItemsError(
-        "Itens indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
-      );
-      setFilesError(
-        "Arquivos indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
-      );
-      return;
+  const doServerFetch = useCallback(async (url: string) => {
+    if (apiFetchRef.current) {
+      return apiFetchRef.current(url);
     }
-
     const resolvedHeaders = getAuthHeadersRef.current
       ? await Promise.resolve(getAuthHeadersRef.current(false))
       : {};
-    const doServerFetch = async (url: string) => {
-      if (apiFetchRef.current) {
-        return apiFetchRef.current(url);
+    return fetch(url, { headers: resolvedHeaders });
+  }, []);
+
+  const loadPncpItems = useCallback(
+    async (opp: RadarOpportunity, forceRefresh = false): Promise<PncpItemDetail[]> => {
+      const target = getCacheKeyForOpportunity(opp);
+      if (!target.valid) {
+        setItemsError(
+          "Itens indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
+        );
+        setItems([]);
+        setItemsLoaded(true);
+        return [];
       }
-      return fetch(url, { headers: resolvedHeaders });
-    };
-    setLoadingItems(true);
-    setLoadingFiles(true);
-    setItemsError("");
-    setFilesError("");
 
-    const seqNum = Math.max(1, Number(parsed.sequencial) || 1);
+      if (!forceRefresh) {
+        const cached = pncpItemsMemoryCache.get(target.cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          setItems(cached.items);
+          setItemsError("");
+          setItemsLoaded(true);
+          return cached.items;
+        }
+      }
 
-    // 1) Fetch Items (server proxy -> direct PNCP -> allorigins -> corsproxy)
-    const fetchItems = async () => {
+      if (loadingItemsRef.current) {
+        return items;
+      }
+
+      loadingItemsRef.current = true;
+      setLoadingItems(true);
+      setItemsError("");
+
       try {
         const qs = new URLSearchParams({
-          cnpj: parsed.cnpj,
-          ano: String(parsed.ano),
-          sequencial: String(seqNum),
+          cnpj: target.cnpj,
+          ano: String(target.ano),
+          sequencial: String(target.seqNum),
         });
+
         try {
           const res = await doServerFetch(`/api/pncp/items?${qs.toString()}`);
-          if (res.ok) {
-            const payload = (await res.json()) as { items?: unknown };
-            if (Array.isArray(payload?.items)) {
-              setItems(normalizePncpItemsPayload(payload.items));
-              return;
-            }
+          const parsedRes = await safeParseApiResponse<{ items?: unknown; unavailable?: boolean }>(
+            res,
+            { defaultError: "Itens indisponíveis no servidor." }
+          );
+          if (Array.isArray(parsedRes.items)) {
+            const normalized = normalizePncpItemsPayload(parsedRes.items);
+            setBoundedCacheEntry(pncpItemsMemoryCache, target.cacheKey, {
+              expiresAt: Date.now() + PNCP_DETAILS_MEMORY_TTL_MS,
+              items: normalized,
+              unavailable: Boolean(parsedRes.unavailable),
+            });
+            setItems(normalized);
+            setItemsLoaded(true);
+            return normalized;
           }
         } catch {
-          // Segue para consulta direta / proxy CORS
+          // Segue para consulta direta / proxy CORS apenas quando a API do servidor falha
         }
 
-        const directUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${seqNum}/itens?pagina=1&tamanhoPagina=200`;
+        const directUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${target.cnpj}/compras/${target.ano}/${target.seqNum}/itens?pagina=1&tamanhoPagina=200`;
         const raw = await fetchJsonWithCorsFallbacks(directUrl);
-        setItems(normalizePncpItemsPayload(raw));
+        const normalized = normalizePncpItemsPayload(raw);
+        setBoundedCacheEntry(pncpItemsMemoryCache, target.cacheKey, {
+          expiresAt: Date.now() + PNCP_DETAILS_MEMORY_TTL_MS,
+          items: normalized,
+          unavailable: normalized.length === 0,
+        });
+        setItems(normalized);
+        setItemsLoaded(true);
+        return normalized;
       } catch {
         setItemsError(
           "Itens indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
         );
         setItems([]);
+        setItemsLoaded(true);
+        return [];
       } finally {
+        loadingItemsRef.current = false;
         setLoadingItems(false);
       }
-    };
+    },
+    [doServerFetch, items]
+  );
 
-    // 2) Fetch Files (server proxy -> direct PNCP -> allorigins -> corsproxy)
-    const fetchFiles = async () => {
+  const loadPncpFiles = useCallback(
+    async (opp: RadarOpportunity, forceRefresh = false): Promise<PncpFileDetail[]> => {
+      const target = getCacheKeyForOpportunity(opp);
+      if (!target.valid) {
+        setFilesError(
+          "Arquivos indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
+        );
+        setFiles([]);
+        setFilesLoaded(true);
+        return [];
+      }
+
+      if (!forceRefresh) {
+        const cached = pncpFilesMemoryCache.get(target.cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          setFiles(cached.files);
+          setFilesError("");
+          setFilesLoaded(true);
+          return cached.files;
+        }
+      }
+
+      if (loadingFilesRef.current) {
+        return files;
+      }
+
+      loadingFilesRef.current = true;
+      setLoadingFiles(true);
+      setFilesError("");
+
       try {
         const qs = new URLSearchParams({
-          cnpj: parsed.cnpj,
-          ano: String(parsed.ano),
-          sequencial: String(seqNum),
+          cnpj: target.cnpj,
+          ano: String(target.ano),
+          sequencial: String(target.seqNum),
         });
+
         try {
           const res = await doServerFetch(`/api/pncp/files?${qs.toString()}`);
-          if (res.ok) {
-            const payload = (await res.json()) as { files?: unknown };
-            if (Array.isArray(payload?.files)) {
-              setFiles(normalizePncpFilesPayload(payload.files, parsed.cnpj, parsed.ano, seqNum));
-              return;
-            }
+          const parsedRes = await safeParseApiResponse<{ files?: unknown; unavailable?: boolean }>(
+            res,
+            { defaultError: "Arquivos indisponíveis no servidor." }
+          );
+          if (Array.isArray(parsedRes.files)) {
+            const normalized = normalizePncpFilesPayload(
+              parsedRes.files,
+              target.cnpj,
+              target.ano,
+              target.seqNum
+            );
+            setBoundedCacheEntry(pncpFilesMemoryCache, target.cacheKey, {
+              expiresAt: Date.now() + PNCP_DETAILS_MEMORY_TTL_MS,
+              files: normalized,
+              unavailable: Boolean(parsedRes.unavailable),
+            });
+            setFiles(normalized);
+            setFilesLoaded(true);
+            return normalized;
           }
         } catch {
-          // Segue para consulta direta / proxy CORS
+          // Segue para consulta direta / proxy CORS apenas quando a API do servidor falha
         }
 
-        const directUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${seqNum}/arquivos`;
+        const directUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${target.cnpj}/compras/${target.ano}/${target.seqNum}/arquivos`;
         const raw = await fetchJsonWithCorsFallbacks(directUrl);
-        setFiles(normalizePncpFilesPayload(raw, parsed.cnpj, parsed.ano, seqNum));
+        const normalized = normalizePncpFilesPayload(raw, target.cnpj, target.ano, target.seqNum);
+        setBoundedCacheEntry(pncpFilesMemoryCache, target.cacheKey, {
+          expiresAt: Date.now() + PNCP_DETAILS_MEMORY_TTL_MS,
+          files: normalized,
+          unavailable: normalized.length === 0,
+        });
+        setFiles(normalized);
+        setFilesLoaded(true);
+        return normalized;
       } catch {
         setFilesError(
           "Arquivos indisponíveis na API pública — clique em Abrir Página Oficial do Edital para visualizar diretamente no PNCP."
         );
         setFiles([]);
+        setFilesLoaded(true);
+        return [];
       } finally {
+        loadingFilesRef.current = false;
         setLoadingFiles(false);
       }
-    };
-
-    await Promise.all([fetchItems(), fetchFiles()]);
-  }, []);
+    },
+    [doServerFetch, files]
+  );
 
   const opportunityId = opportunity?.id || "";
   const latestOppRef = useRef(opportunity);
   latestOppRef.current = opportunity;
 
+  // Lazy initialization: on open, restore fresh 5-min in-memory cache if available without firing HTTP bursts
   useEffect(() => {
-    if (!opportunityId || !latestOppRef.current) return;
+    const opp = latestOppRef.current;
+    if (!opportunityId || !opp) return;
     setActiveTab("ficha");
-    setItems([]);
-    setFiles([]);
-    void loadPncpLiveDetails(latestOppRef.current);
-  }, [opportunityId, loadPncpLiveDetails]);
+    setItemsError("");
+    setFilesError("");
+    setImportingWithItems(false);
+
+    const target = getCacheKeyForOpportunity(opp);
+    const now = Date.now();
+    const cachedItems = target.valid ? pncpItemsMemoryCache.get(target.cacheKey) : undefined;
+    if (cachedItems && cachedItems.expiresAt > now) {
+      setItems(cachedItems.items);
+      setItemsLoaded(true);
+    } else {
+      setItems([]);
+      setItemsLoaded(false);
+    }
+
+    const cachedFiles = target.valid ? pncpFilesMemoryCache.get(target.cacheKey) : undefined;
+    if (cachedFiles && cachedFiles.expiresAt > now) {
+      setFiles(cachedFiles.files);
+      setFilesLoaded(true);
+    } else {
+      setFiles([]);
+      setFilesLoaded(false);
+    }
+  }, [opportunityId]);
 
   if (!opportunity) return null;
 
@@ -287,6 +437,30 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   const safeOriginUrl = sanitizeHttpUrl(opportunity.linkSistemaOrigem);
   const safeItems: PncpItemDetail[] = Array.isArray(items) ? items : [];
   const safeFiles: PncpFileDetail[] = Array.isArray(files) ? files : [];
+
+  const handleSelectTab = (tab: ModalTab) => {
+    setActiveTab(tab);
+    if (tab === "itens" && !itemsLoaded && !loadingItems) {
+      void loadPncpItems(opportunity, false);
+    } else if (tab === "arquivos" && !filesLoaded && !loadingFiles) {
+      void loadPncpFiles(opportunity, false);
+    }
+  };
+
+  const handleImportClick = async () => {
+    if (importingWithItems) return;
+    if (itemsLoaded) {
+      onImportWithItems(opportunity, safeItems);
+      return;
+    }
+    setImportingWithItems(true);
+    try {
+      const loaded = await loadPncpItems(opportunity, false);
+      onImportWithItems(opportunity, loaded);
+    } finally {
+      setImportingWithItems(false);
+    }
+  };
 
   return (
     <div
@@ -344,7 +518,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setActiveTab("ficha");
+                handleSelectTab("ficha");
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                 activeTab === "ficha"
@@ -359,7 +533,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setActiveTab("itens");
+                handleSelectTab("itens");
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 activeTab === "itens"
@@ -368,14 +542,18 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
               }`}
             >
               <Package className="w-3.5 h-3.5" />
-              Itens ({loadingItems ? "..." : safeItems.length})
+              {loadingItems
+                ? "Itens (...)"
+                : itemsLoaded
+                  ? `Itens (${safeItems.length})`
+                  : "Itens do Edital"}
             </button>
             <button
               type="button"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setActiveTab("arquivos");
+                handleSelectTab("arquivos");
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 activeTab === "arquivos"
@@ -384,7 +562,11 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
-              Arquivos ({loadingFiles ? "..." : safeFiles.length})
+              {loadingFiles
+                ? "Arquivos (...)"
+                : filesLoaded
+                  ? `Arquivos (${safeFiles.length})`
+                  : "Anexos & Edital"}
             </button>
           </div>
 
@@ -592,7 +774,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    void loadPncpLiveDetails(opportunity);
+                    void loadPncpItems(opportunity, true);
                   }}
                   disabled={loadingItems}
                   className="text-xs font-semibold text-[#005FCC] hover:underline inline-flex items-center gap-1 cursor-pointer"
@@ -736,7 +918,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    void loadPncpLiveDetails(opportunity);
+                    void loadPncpFiles(opportunity, true);
                   }}
                   disabled={loadingFiles}
                   className="text-xs font-semibold text-[#005FCC] hover:underline inline-flex items-center gap-1 cursor-pointer"
@@ -822,16 +1004,20 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
         {/* Sticky Footer CTA */}
         <div className="bg-slate-50 border-t border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-600">
-            {loadingItems ? (
+            {loadingItems || importingWithItems ? (
               <span className="inline-flex items-center gap-1.5 text-slate-500">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Carregando itens do edital...
               </span>
-            ) : (
+            ) : itemsLoaded ? (
               <span>
                 <strong className="text-[#041128]">{safeItems.length}</strong>{" "}
                 {safeItems.length === 1 ? "item carregado" : "itens carregados"} do PNCP prontos para
                 precificação.
+              </span>
+            ) : (
+              <span>
+                Itens carregados sob demanda ao abrir a aba <strong>Itens do Edital</strong> ou ao importar.
               </span>
             )}
           </div>
@@ -849,15 +1035,22 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
             </button>
             <button
               type="button"
+              disabled={importingWithItems}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                onImportWithItems(opportunity, safeItems);
+                void handleImportClick();
               }}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm inline-flex items-center gap-2 cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm inline-flex items-center gap-2 cursor-pointer"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              Importar Edital + Todos os Itens para Minhas Licitações
+              {importingWithItems ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4" />
+              )}
+              {importingWithItems
+                ? "Carregando itens e importando..."
+                : "Importar Edital + Todos os Itens para Minhas Licitações"}
             </button>
           </div>
         </div>

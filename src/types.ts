@@ -6,16 +6,28 @@ export type TabId =
   | "analisador"
   | "analisador-oferta"
   | "sala-lances"
+  | "recursos-impugnacoes"
+  | "inteligencia-competitiva"
+  | "crm-orgaos"
   | "fornecedores"
+  | "catalogo-produtos"
   | "estoque"
   | "documentos"
+  | "documentos-internos"
   | "atas"
+  | "logistica-entregas"
+  | "garantias-pos-venda"
   | "compras-nfs"
   | "faturamento-nfe"
   | "painel-financeiro"
   | "perfil-usuarios"
   | "auditoria"
-  | "inteligencia";
+  | "desempenho-equipe"
+  | "metas-estrategicas"
+  | "tarefas-notificacoes"
+  | "robo-automacoes"
+  | "inteligencia"
+  | "verificacao-sistema";
 
 export type AnalysisSubTab =
   | "cotacao"
@@ -320,12 +332,24 @@ export interface RadarWatchlist {
   niche: string;
   keyword: string;
   orgao: string;
+  uasg?: string;
   minVal: string;
   maxVal: string;
   pubStart?: string;
   pubEnd?: string;
   deadlineFilter?: string;
   criadoEm: string;
+}
+
+export interface UasgInfo {
+  codigo: string;
+  nome: string;
+  orgaoNome: string;
+  cnpj: string;
+  municipio: string;
+  uf: string;
+  ativo: boolean;
+  cached?: boolean;
 }
 
 export interface RadarOpportunity {
@@ -486,6 +510,7 @@ export interface Tender {
   comments?: TenderComment[];
   attachments?: TenderAttachment[];
   timelineEvents?: TenderTimelineEvent[];
+  decisionAssessment?: DecisionAssessment;
 }
 
 export interface InvoiceLineItem {
@@ -608,6 +633,15 @@ export type AuditModule =
   | "Financeiro"
   | "NF-e"
   | "Empresa & Usuários"
+  | "CRM Órgãos"
+  | "Recursos Jurídicos"
+  | "Logística"
+  | "Garantias & Pós-Venda"
+  | "Catálogo de Produtos"
+  | "Documentos Internos"
+  | "Desempenho"
+  | "Inteligência Competitiva"
+  | "Metas & Estratégia"
   | "Sistema";
 
 export type AuditOperation =
@@ -647,6 +681,7 @@ export interface GlobalParams {
   nfeCancelamentoPrazoHoras?: number;
   alertaMargemMinimaPerc?: number;
   alertaDesvioMaximoRefPerc?: number;
+  decisionWeights?: DecisionWeights;
 }
 
 export interface ToastState {
@@ -727,7 +762,11 @@ export interface InventoryItem {
 }
 
 export type FinanceiroLancamentoTipo = "pagar" | "receber";
-export type FinanceiroLancamentoStatus = "Pendente" | "Liquidado" | "Cancelado";
+export type FinanceiroLancamentoStatus =
+  | "Pendente"
+  | "Pendente de conciliação"
+  | "Liquidado"
+  | "Cancelado";
 
 export interface FinanceDeletionApproval {
   userId: string;
@@ -799,6 +838,7 @@ export interface BankWebhookConfig {
     extratoAutomatico: boolean;
   };
   ativo: boolean;
+  toleranciaValor?: number;
 }
 
 export type WarrantyUnit = "Dias" | "Meses";
@@ -1046,5 +1086,1019 @@ export interface TeamMentionNotification {
   criadoEm: string;
   lida: boolean;
 }
+
+export type PriceSourceType =
+  | "cotado"
+  | "estimado"
+  | "homologado"
+  | "comprado"
+  | "contratado";
+
+export interface PriceBankProduct {
+  id: string;
+  nome: string;
+  descricaoDetalhada: string;
+  categoria: string;
+  marca: string;
+  modelo: string;
+  unidade: string;
+  sku: string;
+  ean: string;
+  especificacoesTecnicas: string;
+  needsHumanValidation: boolean;
+  validationReason?: string;
+  validatedBy?: string;
+  validatedAt?: string;
+  criadoEm: string;
+}
+
+export interface PriceBankRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  sourceType: PriceSourceType;
+  fornecedorOuOrgao: string;
+  cnpjParte?: string;
+  precoUnitario: number;
+  quantidade: number;
+  unidade: string;
+  dataColeta: string;
+  uf: string;
+  municipio: string;
+  origemReferencia: string;
+  origemLink?: string;
+  condicoesPagamento: string;
+  prazoEntrega: string;
+  freteUnitario: number;
+  impostoPerc: number;
+  custosExtras: number;
+  status: string;
+  observacao?: string;
+  manualEntry?: boolean;
+  editedBy?: string;
+  editedAt?: string;
+  isOutlier?: boolean;
+  outlierReason?: string;
+}
+
+export interface PriceBankAuditEntry {
+  id: string;
+  timestamp: string;
+  autor: string;
+  autorRole: ActiveRole;
+  acao: "create" | "edit" | "validate" | "delete" | "import";
+  recordId?: string;
+  productId?: string;
+  detalhe: string;
+  antes?: Record<string, unknown> | null;
+  depois?: Record<string, unknown> | null;
+}
+
+export interface PriceBankState {
+  customRecords: PriceBankRecord[];
+  productOverrides: Record<string, Partial<PriceBankProduct>>;
+  validatedProductIds: string[];
+  auditTrail: PriceBankAuditEntry[];
+}
+
+export type DecisionVerdict =
+  | "PARTICIPAÇÃO FAVORÁVEL"
+  | "PARTICIPAÇÃO FAVORÁVEL COM PENDÊNCIAS"
+  | "PARTICIPAÇÃO DE ALTO RISCO"
+  | "PARTICIPAÇÃO NÃO RECOMENDADA";
+
+export interface DecisionWeights {
+  tecnica: number;
+  financeira: number;
+  documentacao: number;
+  fornecimento: number;
+  prazoLogistica: number;
+  riscos: number;
+}
+
+export interface DecisionDimensionScore {
+  key: keyof DecisionWeights;
+  label: string;
+  peso: number;
+  scoreObtido: number;
+  maxPontos: number;
+  dadosDisponiveis: boolean;
+  evidencias: string[];
+  lacunas: string[];
+  impedimentoLegal?: boolean;
+}
+
+export interface DecisionRiskRow {
+  id: string;
+  risco: string;
+  categoria: string;
+  descricao: string;
+  severidade: "baixa" | "media" | "alta" | "critica";
+  probabilidade: "baixa" | "media" | "alta";
+  impacto: "baixo" | "medio" | "alto";
+  evidencia: string;
+  planoAcao: string;
+  responsavel: string;
+  prazo: string;
+}
+
+export interface DecisionChecklistRow {
+  id: string;
+  titulo: string;
+  categoria: string;
+  obrigatorio: boolean;
+  concluido: boolean;
+  pendencia: string;
+  responsavel: string;
+  prazo: string;
+  anexos: string[];
+  observacoes: string;
+}
+
+export interface DecisionScenarioBreakdown {
+  id: "conservador" | "competitivo" | "agressivo";
+  label: string;
+  precoUnitario: number;
+  margemPerc: number;
+  lucroTotal: number;
+  acimaDoEdital: boolean;
+}
+
+export interface DecisionItemFinancialRow {
+  itemId: string;
+  numero: number;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  valorRef: number;
+  custoAquisicaoUnitario: number;
+  freteUnitario: number;
+  impostoPerc: number;
+  impostoEstimado: boolean;
+  despesasExtrasUnitario: number;
+  custoOperacionalPerc: number;
+  precoVendaEstimado: number;
+  lanceMinimoAceitavel: number;
+  cenarios: DecisionScenarioBreakdown[];
+  possuiDadosFinanceiros: boolean;
+  inviavel: boolean;
+}
+
+export type DecisionHumanChoice =
+  | "Participar"
+  | "Não participar"
+  | "Aguardar resolução de pendências";
+
+export interface DecisionHumanHistoryEntry {
+  id: string;
+  decisao: DecisionHumanChoice;
+  usuario: string;
+  role: ActiveRole;
+  dataHora: string;
+  justificativa: string;
+  vereditoCalculado: DecisionVerdict;
+  scoreCalculado: number;
+  confiancaPerc: number;
+}
+
+export interface DecisionAssessment {
+  tenderId: string;
+  calculadoEm: string;
+  veredito: DecisionVerdict;
+  scoreTotal: number;
+  confiancaPerc: number;
+  impedimentosLegais: string[];
+  dimensoes: DecisionDimensionScore[];
+  itensFinanceiros: DecisionItemFinancialRow[];
+  matrizRiscos: DecisionRiskRow[];
+  checklist: DecisionChecklistRow[];
+  resumoEvidencias: string[];
+  lacunasGerais: string[];
+  decisaoHumanaAtual?: DecisionHumanHistoryEntry;
+  historicoDecisoesHumanas: DecisionHumanHistoryEntry[];
+}
+
+// ============================================================================
+// CORE ERP CENTRAL (eventos, tarefas, notificacoes, aprovacoes, jobs)
+// ROBÔ DE ACOMPANHAMENTO & AUTOMAÇÃO EMPRESARIAL NEXLIC
+// ============================================================================
+
+export type EventSeverity = "CRÍTICO" | "IMPORTANTE" | "INFORMATIVO";
+export type EventSeverityDb = "CRITICO" | "IMPORTANTE" | "INFORMATIVO";
+
+export type CoreEventOrigin = "robo" | "workflow" | "manual" | "sistema" | "licitacao";
+
+export interface RobotChangeDiff {
+  campo: string;
+  antes: string;
+  depois: string;
+  trechoAlterado?: string;
+}
+
+export interface CoreEvent {
+  id: string;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  origem: CoreEventOrigin;
+  tipoEvento: string;
+  gravidade: EventSeverityDb;
+  titulo: string;
+  detalhe?: string;
+  hashVersao?: string;
+  diffPayload?: RobotChangeDiff[];
+  metadados?: Record<string, unknown>;
+  usuarioNome: string;
+  usuarioPerfil: ActiveRole | "sistema" | "robo";
+  visivelTecnico: boolean;
+  criadoEm: string;
+}
+
+export type CoreTaskPriority = "baixa" | "media" | "alta" | "critica";
+export type CoreTaskStatus = TenderTaskStatus | "bloqueado";
+
+export interface CoreTaskHistoryEntry {
+  id: string;
+  dataHora: string;
+  usuario: string;
+  acao: string;
+}
+
+export interface CoreTask {
+  id: string;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  titulo: string;
+  descricao?: string;
+  categoria: string;
+  prioridade: CoreTaskPriority;
+  status: CoreTaskStatus;
+  responsavelId?: string;
+  responsavelNome: string;
+  prazo: string;
+  criadoPor: string;
+  origem: "manual" | "template" | "workflow" | "robo" | "legado";
+  workflowExecucaoId?: string;
+  comentarios: TenderComment[];
+  anexos: TenderAttachment[];
+  historico: CoreTaskHistoryEntry[];
+  visivelTecnico: boolean;
+  criadoEm: string;
+  atualizadoEm?: string;
+  concluidoEm?: string;
+}
+
+export interface CoreNotification {
+  id: string;
+  usuarioId?: string;
+  usuarioNome?: string;
+  perfilDestino?: ActiveRole | "todos";
+  licitacaoId?: string;
+  numeroPregao?: string;
+  eventoId?: string;
+  gravidade: EventSeverityDb;
+  categoria: string;
+  titulo: string;
+  mensagem: string;
+  responsavelNome?: string;
+  prazo?: string;
+  lida: boolean;
+  resolvida: boolean;
+  resolvidaPor?: string;
+  resolvidaEm?: string;
+  resolucaoNota?: string;
+  canaisEnvio?: {
+    inApp: boolean;
+    emailOficial?: boolean;
+    whatsappOficial?: boolean;
+    destinoEmail?: string;
+    destinoWhatsapp?: string;
+    statusDespacho?: "pendente" | "preparado_provedor" | "desabilitado";
+  };
+  visivelTecnico: boolean;
+  criadoEm: string;
+}
+
+export interface NotificationChannelPrefs {
+  usuarioId?: string;
+  receberCritico: boolean;
+  receberImportante: boolean;
+  receberInformativo: boolean;
+  canais: {
+    inApp: boolean;
+    emailOficial: boolean;
+    whatsappOficial: boolean;
+    emailProvedor?: "Resend" | "SendGrid" | "SMTP Corporativo";
+    whatsappProvedor?: "WhatsApp Business Cloud API (Meta)" | "Gupshup Oficial";
+    emailDestino?: string;
+    whatsappDestino?: string;
+  };
+  categoriasSilenciadas: string[];
+  licitacoesSilenciadas: string[];
+}
+
+export type CoreApprovalType =
+  | "participacao"
+  | "financeiro"
+  | "cotacao"
+  | "compra"
+  | "faturamento"
+  | "exclusao_financeira"
+  | "contrato"
+  | "lance"
+  | "proposta"
+  | "permissao";
+
+export type CoreApprovalStatus = "pendente" | "aprovado" | "rejeitado" | "cancelado";
+
+export interface CoreApproval {
+  id: string;
+  tipo: CoreApprovalType;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  titulo: string;
+  descricao?: string;
+  status: CoreApprovalStatus;
+  perfisPermitidos: ActiveRole[];
+  exigeAutorizacaoHumana: boolean;
+  solicitadoPorId?: string;
+  solicitadoPorNome: string;
+  decididoPorId?: string;
+  decididoPorNome?: string;
+  decididoEm?: string;
+  justificativa?: string;
+  valorReferencia?: number;
+  payload?: Record<string, unknown>;
+  workflowExecucaoId?: string;
+  criadoEm: string;
+  atualizadoEm?: string;
+}
+
+export type CoreJobType =
+  | "robo_acompanhamento"
+  | "workflow_execucao"
+  | "notificacao_dispatch"
+  | "migracao";
+
+export type CoreJobStatus = "pendente" | "executando" | "concluido" | "falhou" | "pausado";
+
+export interface CoreJob {
+  id: string;
+  tipoJob: CoreJobType;
+  chaveIdempotencia: string;
+  licitacaoId?: string;
+  status: CoreJobStatus;
+  tentativas: number;
+  maxTentativas: number;
+  agendadoPara: string;
+  iniciadoEm?: string;
+  finalizadoEm?: string;
+  duracaoMs?: number;
+  payload?: Record<string, unknown>;
+  resultado?: Record<string, unknown>;
+  erroDetalhe?: string;
+  criadoPor: string;
+  criadoEm: string;
+  atualizadoEm?: string;
+}
+
+export type RobotMonitoredStage =
+  | "Favorita"
+  | "Em Análise"
+  | "Aprovada para Participar"
+  | "Proposta Enviada"
+  | "Em Disputa"
+  | "Aguardando Resultado"
+  | "Homologada"
+  | "Contrato / Ata Vinculada";
+
+export interface RobotSnapshot {
+  situacaoNome: string;
+  situacaoEdital: string;
+  dataSessao?: string;
+  dataAberturaProposta?: string;
+  dataEncerramentoProposta?: string;
+  valorEstimado?: number;
+  arquivosAssinatura?: string;
+  arquivosCount?: number;
+  resultadoHomologado?: string;
+  ataOuContratoRef?: string;
+  objetoResumo?: string;
+  observacaoManual?: string;
+  verificadoEm: string;
+}
+
+export interface RobotMonitoredTender {
+  id: string;
+  licitacaoId?: string;
+  numeroControlePncp?: string;
+  numeroPregao: string;
+  orgao: string;
+  portal: string;
+  estagioMonitorado: RobotMonitoredStage;
+  modoColeta: "api_pncp" | "manual_link_doc";
+  urlManual?: string;
+  ultimoHash?: string;
+  snapshotAtual?: RobotSnapshot;
+  ativo: boolean;
+  ultimaExecucao?: string;
+  proximaExecucao?: string;
+  ultimoErro?: string;
+}
+
+export type AutomationStageKey =
+  | "selecao_oportunidade"
+  | "aprovacao_participacao"
+  | "vitoria_homologacao"
+  | "contratacao_empenho"
+  | "compras_estoque"
+  | "entrega_faturamento";
+
+export interface AutomationRule {
+  id: string;
+  codigo: string;
+  nome: string;
+  estagio: AutomationStageKey;
+  gatilho: string;
+  condicao: string;
+  acoes: string[];
+  responsavelPadrao: string;
+  prazoDias: number;
+  requerAprovacao: boolean;
+  perfilAprovador: ActiveRole;
+  ativa: boolean;
+  execucoesCount: number;
+  falhasCount: number;
+  tempoEconomizadoMin: number;
+  atualizadoPor?: string;
+  atualizadoEm?: string;
+}
+
+export interface AutomationStepResult {
+  step: string;
+  status: "sucesso" | "ignorado" | "bloqueado_aprovacao" | "falhou";
+  detalhe: string;
+}
+
+export interface AutomationWorkflowExecution {
+  id: string;
+  ruleId: string;
+  ruleCodigo: string;
+  ruleNome: string;
+  estagio: AutomationStageKey;
+  chaveIdempotencia: string;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  executadoPor: string;
+  status: "concluido" | "aguardando_aprovacao" | "parcial_com_falha" | "duplicidade_evitada";
+  passos: AutomationStepResult[];
+  tarefasGeradas: number;
+  aprovacoesGeradas: number;
+  notificacoesGeradas: number;
+  tempoEconomizadoMin: number;
+  criadoEm: string;
+}
+
+export interface EmpresaOption {
+  id: string;
+  nome: string;
+  razaoSocial?: string;
+  cnpj?: string;
+  ativo: boolean;
+  criadoEm?: string;
+}
+
+// ============================================================================
+// COMANDO 06 — CRM DE ÓRGÃOS PÚBLICOS
+// ============================================================================
+
+export type PublicOrgEsfera = "Federal" | "Estadual" | "Municipal" | "Autarquia / Fundação" | "Não informada";
+export type PublicOrgRelevance = "Estratégico (A)" | "Recorrente (B)" | "Ocasional (C)" | "Prospecção";
+
+export interface PublicOrgContact {
+  id: string;
+  nome: string;
+  cargoSetor: string;
+  email?: string;
+  telefone?: string;
+  origemRegistro: string;
+  registradoEm: string;
+}
+
+export interface PublicOrgInteraction {
+  id: string;
+  tipo: "Contato" | "Reunião" | "Comunicação" | "Ocorrência" | "Consulta Externa";
+  dataHora: string;
+  titulo: string;
+  descricao: string;
+  responsavel: string;
+  canal?: string;
+  origemDado?: string;
+}
+
+export interface PublicOrgFutureOpportunity {
+  id: string;
+  titulo: string;
+  categoria?: string;
+  valorEstimado?: number;
+  previsaoData?: string;
+  interesse: "Alto" | "Médio" | "Baixo";
+  observacao?: string;
+  criadoPor: string;
+  criadoEm: string;
+}
+
+export interface PublicOrgProfile {
+  id: string;
+  dedupKey: string;
+  razaoSocial: string;
+  nomeFantasia?: string;
+  cnpj: string;
+  esfera: PublicOrgEsfera;
+  endereco: string;
+  municipio: string;
+  uf: string;
+  cep?: string;
+  telefoneInstitucional?: string;
+  emailInstitucional?: string;
+  uasgCodigo?: string;
+  relevancia: PublicOrgRelevance;
+  fonteExterna?: string;
+  consultadoExternaEm?: string;
+  contatos: PublicOrgContact[];
+  interacoes: PublicOrgInteraction[];
+  oportunidadesFuturas: PublicOrgFutureOpportunity[];
+  observacoes?: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+// ============================================================================
+// COMANDO 07 — CENTRAL DE RECURSOS, IMPUGNAÇÕES E ESCLARECIMENTOS
+// ============================================================================
+
+export type LegalProcedureType =
+  | "pedido_esclarecimento"
+  | "impugnacao"
+  | "intencao_recurso"
+  | "recurso_administrativo"
+  | "contrarrazoes";
+
+export type LegalProcedureStatus =
+  | "Rascunho"
+  | "Em Revisão"
+  | "Pronto para Protocolo Manual"
+  | "Protocolado"
+  | "Em Análise pelo Órgão"
+  | "Acolhido / Deferido"
+  | "Parcialmente Acolhido"
+  | "Rejeitado / Indeferido"
+  | "Encerrado";
+
+export interface LegalProcedureCitation {
+  id: string;
+  diploma: string;
+  artigoOuSumula: string;
+  aplicabilidade: string;
+  conferidoPorHumano: boolean;
+  conferidoPor?: string;
+  conferidoEm?: string;
+}
+
+export interface LegalProcedureAttachment {
+  id: string;
+  nome: string;
+  categoria: "Edital" | "Documento Probatório" | "Decisão do Órgão" | "Comprovante de Protocolo";
+  storagePath?: string;
+  mimeType?: string;
+  tamanhoBytes?: number;
+  enviadoPor: string;
+  enviadoEm: string;
+}
+
+export interface LegalProcedureVersion {
+  id: string;
+  versao: number;
+  titulo: string;
+  texto: string;
+  alteradoPor: string;
+  alteradoEm: string;
+  observacao?: string;
+}
+
+export interface LegalProcedure {
+  id: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  portal: string;
+  tipo: LegalProcedureType;
+  status: LegalProcedureStatus;
+  titulo: string;
+  prazoLegalBase: string;
+  prazoEspecificoEdital: string;
+  dataLimite: string;
+  alertaAntecipadoDias: number;
+  fatos: string;
+  argumentos: string;
+  fundamentacao: string;
+  pedidos: string;
+  minutaTexto: string;
+  fundamentosSugeridos: LegalProcedureCitation[];
+  versoes: LegalProcedureVersion[];
+  anexos: LegalProcedureAttachment[];
+  numeroProtocolo?: string;
+  protocoloDataHora?: string;
+  protocoloComprovanteNome?: string;
+  protocoladoPor?: string;
+  decisaoOrgao?: string;
+  efeitosLicitacao?: string;
+  resultadoData?: string;
+  responsavelNome: string;
+  criadoPor: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+// ============================================================================
+// COMANDO 08 — LOGÍSTICA E CONTROLE DE ENTREGAS
+// ============================================================================
+
+export type LogisticsWorkflowStep =
+  | "separacao"
+  | "conferencia"
+  | "embalagem"
+  | "transporte"
+  | "entrega";
+
+export type LogisticsDeliveryStatus =
+  | "Planejada"
+  | "Em Separação"
+  | "Em Conferência"
+  | "Embalada"
+  | "Em Transporte"
+  | "Entrega Parcial"
+  | "Concluída"
+  | "Atrasada"
+  | "Devolvida / Recusada";
+
+export interface LogisticsDeliveryItem {
+  id: string;
+  inventoryItemId?: string;
+  sku?: string;
+  descricao: string;
+  unidade: string;
+  qtdContratada: number;
+  qtdEnviada: number;
+  qtdEntregue: number;
+  qtdDevolvidaRecusada: number;
+  motivoOcorrencia?: string;
+}
+
+export interface LogisticsProofAttachment {
+  id: string;
+  tipo: "Canhoto" | "Foto" | "Recibo" | "Comprovante";
+  nome: string;
+  storagePath?: string;
+  observacao?: string;
+  enviadoPor: string;
+  enviadoEm: string;
+}
+
+export interface LogisticsHistoryEntry {
+  id: string;
+  dataHora: string;
+  usuario: string;
+  acao: string;
+  detalhe?: string;
+}
+
+export interface LogisticsDelivery {
+  id: string;
+  origemTipo: "contrato_ata" | "empenho" | "pedido_nfe";
+  licitacaoId?: string;
+  numeroPregao?: string;
+  arpContractId?: string;
+  numeroAta?: string;
+  numeroEmpenho?: string;
+  nfeId?: string;
+  numeroNfe?: string;
+  orgao: string;
+  cnpjOrgao?: string;
+  enderecoEntrega: string;
+  municipioUf?: string;
+  responsavelRecebimento: string;
+  contatoRecebimento: string;
+  prazoContratual: string;
+  prazoPrevistoEntrega: string;
+  dataEfetivaEntrega?: string;
+  etapaAtual: LogisticsWorkflowStep;
+  status: LogisticsDeliveryStatus;
+  itens: LogisticsDeliveryItem[];
+  transportadora: string;
+  motoristaNome?: string;
+  motoristaDocumentoOuPlaca?: string;
+  codigoRastreamento?: string;
+  fretePrevisto: number;
+  freteRealizado: number;
+  comprovantes: LogisticsProofAttachment[];
+  justificativaConclusaoManual?: string;
+  ocorrenciaDevolucao?: string;
+  historico: LogisticsHistoryEntry[];
+  criadoPor: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+// ============================================================================
+// COMANDO 09 — GARANTIAS E PÓS-VENDA (EXTENSÃO RASTREÁVEL)
+// ============================================================================
+
+export type WarrantyTicketType = "Assistência Técnica" | "Defeito" | "Troca" | "Devolução" | "Reparo";
+export type WarrantyTicketStatus =
+  | "Aberta"
+  | "Em Análise"
+  | "Aguardando Fornecedor"
+  | "Em Reparo / Substituição"
+  | "Resolvida"
+  | "Encerrada Sem Procedência";
+
+export interface WarrantyServiceTicket {
+  id: string;
+  warrantyId: string;
+  itemDescricao: string;
+  numeroSerie?: string;
+  lote?: string;
+  marca?: string;
+  modelo?: string;
+  fornecedor: string;
+  orgao: string;
+  numeroNf?: string;
+  numeroEmpenho?: string;
+  numeroPregao?: string;
+  contratoOuAtaRef?: string;
+  deliveryId?: string;
+  comprovanteEntregaRef?: string;
+  inventoryItemId?: string;
+  tipo: WarrantyTicketType;
+  status: WarrantyTicketStatus;
+  descricaoOcorrencia: string;
+  responsavelInterno: string;
+  contatoFornecedorSolucao?: string;
+  custoManutencao: number;
+  custoSubstituicao: number;
+  solucaoAplicada?: string;
+  dataAbertura: string;
+  dataPrevisaoSolucao?: string;
+  dataConclusao?: string;
+  historico: Array<{ id: string; dataHora: string; usuario: string; acao: string }>;
+}
+
+// ============================================================================
+// COMANDO 10 — CATÁLOGO INTELIGENTE DE PRODUTOS E SERVIÇOS
+// ============================================================================
+
+export type CatalogProductStatus = "Disponível" | "Descontinuado" | "Sob Encomenda";
+
+export interface CatalogProductAttachment {
+  id: string;
+  tipo: "Imagem" | "Ficha Técnica" | "Manual" | "Certificado" | "Catálogo PDF";
+  nome: string;
+  storagePath?: string;
+  urlExterna?: string;
+  enviadoPor: string;
+  enviadoEm: string;
+}
+
+export interface CatalogProductSupplierLink {
+  id: string;
+  supplierId?: string;
+  fornecedorNome: string;
+  cnpj?: string;
+  custoAquisicao: number;
+  prazoEntrega: string;
+  dataCotacao: string;
+  observacao?: string;
+}
+
+export interface CatalogEquivalentSpec {
+  id: string;
+  equivalentProductId?: string;
+  nomeEquivalente: string;
+  marcaModelo: string;
+  especificacoesComparadas: string;
+  diferencasDestacadas: string;
+  validadoPorHumano: boolean;
+  validadoPor?: string;
+  validadoEm?: string;
+}
+
+export interface CatalogProduct {
+  id: string;
+  tipoItem: "Produto" | "Serviço";
+  codigoInterno: string;
+  sku: string;
+  nome: string;
+  descricaoTecnica: string;
+  marca: string;
+  modelo: string;
+  fabricante: string;
+  unidade: string;
+  categoria: string;
+  ncm?: string;
+  catmat?: string;
+  catser?: string;
+  palavrasChave: string[];
+  status: CatalogProductStatus;
+  inventoryItemId?: string;
+  priceBankProductId?: string;
+  custoAquisicaoReferencia: number;
+  precoVendaSugerido: number;
+  fornecedoresVinculados: CatalogProductSupplierLink[];
+  historicoCustosVendas: Array<{
+    id: string;
+    data: string;
+    tipo: "Compra" | "Venda" | "Cotação";
+    valorUnitario: number;
+    referencia: string;
+  }>;
+  anexos: CatalogProductAttachment[];
+  equivalentes: CatalogEquivalentSpec[];
+  observacoes?: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+// ============================================================================
+// COMANDO 11 — CENTRAL DE DOCUMENTOS E APROVAÇÕES INTERNAS
+// ============================================================================
+
+export type CorporateDocCategory =
+  | "Contratos"
+  | "Propostas"
+  | "Declarações"
+  | "Procurações"
+  | "Certidões"
+  | "Documentos Societários"
+  | "Documentos Operacionais";
+
+export type CorporateDocApprovalStatus =
+  | "Rascunho"
+  | "Em Revisão"
+  | "Aprovado Internamente"
+  | "Rejeitado na Revisão"
+  | "Arquivado";
+
+export interface CorporateDocVersion {
+  id: string;
+  versao: number;
+  titulo: string;
+  conteudoTexto: string;
+  arquivoNome?: string;
+  storagePath?: string;
+  alteradoPor: string;
+  alteradoEm: string;
+  resumoAlteracao: string;
+}
+
+export interface CorporateDocument {
+  id: string;
+  pasta: string;
+  categoria: CorporateDocCategory;
+  titulo: string;
+  modeloPadraoId?: string;
+  conteudoTexto: string;
+  validade?: string;
+  semValidade?: boolean;
+  versaoAtual: number;
+  versoes: CorporateDocVersion[];
+  perfisPermitidos: ActiveRole[];
+  usuariosPermitidosIds?: string[];
+  statusAprovacao: CorporateDocApprovalStatus;
+  elaboradoPor: string;
+  elaboradoEm: string;
+  revisadoPor?: string;
+  revisadoEm?: string;
+  aprovadoInternamentePor?: string;
+  aprovadoInternamenteEm?: string;
+  observacaoRevisao?: string;
+  licitacaoId?: string;
+  numeroPregao?: string;
+  supplierId?: string;
+  fornecedorNome?: string;
+  arpContractId?: string;
+  complianceDocIdRef?: string;
+  arquivoNome?: string;
+  storagePath?: string;
+  atualizadoEm: string;
+}
+
+// ============================================================================
+// COMANDO 14 — INTELIGÊNCIA COMPETITIVA
+// ============================================================================
+
+export type CompetitionLossReason =
+  | "Preço"
+  | "Documentação / Habilitação"
+  | "Especificação Técnica / Marca"
+  | "Prazo / Logística"
+  | "Recurso / Decisão Administrativa"
+  | "Outro";
+
+export interface CompetitiveBidOutcome {
+  id: string;
+  licitacaoId?: string;
+  numeroPregao: string;
+  orgao: string;
+  uf: string;
+  modalidade: string;
+  categoria: string;
+  dataDisputa: string;
+  competitorCnpj?: string;
+  competitorNome: string;
+  nossoPreco: number;
+  precoVencedorHomologado: number;
+  venceuEmpresa: boolean;
+  motivoPerda?: CompetitionLossReason;
+  observacao?: string;
+  fonteDado: "Registro Interno NEXLIC" | "PNCP Homologado" | "Ata / Resultado de Pregão";
+  confirmado: boolean;
+  registradoEm: string;
+}
+
+// ============================================================================
+// COMANDO 15 — CENTRO DE INTELIGÊNCIA E METAS EMPRESARIAIS
+// ============================================================================
+
+export type StrategicGoalPeriod = "Mensal" | "Trimestral" | "Anual";
+export type StrategicGoalMetricKey =
+  | "faturamento"
+  | "lucro"
+  | "vendas_qtd"
+  | "participacao_licitacoes"
+  | "contratos_conquistados"
+  | "entregas_no_prazo_perc";
+
+export interface StrategicGoal {
+  id: string;
+  titulo: string;
+  periodo: StrategicGoalPeriod;
+  competencia: string; // Ex: "2026-12", "2026-Q4", "2026"
+  metrica: StrategicGoalMetricKey;
+  area: "Estratégico" | "Financeiro" | "Comercial / Licitações" | "Operações & Logística";
+  valorMeta: number;
+  unidade: "BRL" | "QTD" | "PERC";
+  observacao?: string;
+  criadoPor: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface StrategicAiAnalysisResult {
+  geradoEm: string;
+  resumoExecutivo: string;
+  analiseDesvios: Array<{
+    indicador: string;
+    real: string;
+    meta: string;
+    desvio: string;
+    explicacaoBaseadaEmDados: string;
+  }>;
+  tendencias: string[];
+  recomendacoes: Array<{
+    acao: string;
+    dadosQueFundamentam: string;
+    impactoEsperado: string;
+    area: string;
+  }>;
+}
+
+export interface EnterpriseSuiteState {
+  publicOrgs: PublicOrgProfile[];
+  legalProcedures: LegalProcedure[];
+  logisticsDeliveries: LogisticsDelivery[];
+  warrantyTickets: WarrantyServiceTicket[];
+  warrantySerialMeta: Record<
+    string,
+    {
+      numeroSerie?: string;
+      lote?: string;
+      marca?: string;
+      modelo?: string;
+      numeroEmpenho?: string;
+      contratoOuAtaRef?: string;
+      deliveryId?: string;
+      comprovanteEntregaRef?: string;
+    }
+  >;
+  catalogProducts: CatalogProduct[];
+  corporateDocs: CorporateDocument[];
+  competitiveOutcomes: CompetitiveBidOutcome[];
+  strategicGoals: StrategicGoal[];
+  updatedAt: string;
+}
+
+
+
+
 
 

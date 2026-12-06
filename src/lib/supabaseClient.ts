@@ -1,7 +1,18 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  SUPABASE_SECRET_KEY_ERROR,
+  cleanSecretInput,
+  inspectSupabaseKey,
+  projectRefFromUrl,
+  validateSupabaseConfigShape,
+} from "./supabaseDiagnostics";
+
+export { SUPABASE_SECRET_KEY_ERROR };
 
 const STORAGE_URL_KEY = "nexlic_supabase_url";
 const STORAGE_KEY_KEY = "nexlic_supabase_anon_key";
+
+let lastKeySecurityError: string | null = null;
 
 export interface SupabaseRuntimeConfig {
   url: string;
@@ -9,47 +20,79 @@ export interface SupabaseRuntimeConfig {
   source: "env" | "local" | "none";
 }
 
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw.trim());
-    return (
-      u.protocol === "https:" ||
-      (u.protocol === "http:" &&
-        (u.hostname === "localhost" || u.hostname === "127.0.0.1"))
-    );
-  } catch {
-    return false;
-  }
+export function isForbiddenSupabaseSecretKey(rawKey: string): boolean {
+  return inspectSupabaseKey(rawKey).isSecret;
+}
+
+export function getSupabaseKeySecurityError(): string | null {
+  return lastKeySecurityError;
+}
+
+export function clearSupabaseKeySecurityError(): void {
+  lastKeySecurityError = null;
 }
 
 export function getEnvSupabaseConfig(): { url: string; anonKey: string } {
-  const url = String(import.meta.env.VITE_SUPABASE_URL || "").trim();
-  const anonKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || "").trim();
+  const envObj = (import.meta as { env?: Record<string, unknown> }).env || {};
+  const url = cleanSecretInput(envObj.VITE_SUPABASE_URL).replace(/\/+$/, "");
+  const anonKey = cleanSecretInput(envObj.VITE_SUPABASE_ANON_KEY);
   return { url, anonKey };
 }
 
-export function getSupabaseConfig(): SupabaseRuntimeConfig {
-  const envCfg = getEnvSupabaseConfig();
-  if (isValidHttpUrl(envCfg.url) && envCfg.anonKey.length > 10) {
-    return {
-      url: envCfg.url,
-      anonKey: envCfg.anonKey,
-      source: "env",
-    };
-  }
+export function getEnvSupabaseProjectRef(): string | null {
+  return projectRefFromUrl(getEnvSupabaseConfig().url);
+}
 
+export function getActiveSupabaseProjectRef(): string | null {
+  return projectRefFromUrl(getSupabaseConfig().url);
+}
+
+export function getSupabaseConfig(): SupabaseRuntimeConfig {
+  // 1) Configuração salva manualmente no navegador (localStorage) tem PRIORIDADE sobre VITE_*
   try {
-    const localUrl = String(localStorage.getItem(STORAGE_URL_KEY) || "").trim();
-    const localKey = String(localStorage.getItem(STORAGE_KEY_KEY) || "").trim();
-    if (isValidHttpUrl(localUrl) && localKey.length > 10) {
-      return {
-        url: localUrl,
-        anonKey: localKey,
-        source: "local",
-      };
+    if (typeof localStorage !== "undefined") {
+      const localUrl = cleanSecretInput(localStorage.getItem(STORAGE_URL_KEY)).replace(/\/+$/, "");
+      const localKey = cleanSecretInput(localStorage.getItem(STORAGE_KEY_KEY));
+      if (localKey && isForbiddenSupabaseSecretKey(localKey)) {
+        localStorage.removeItem(STORAGE_KEY_KEY);
+        lastKeySecurityError = SUPABASE_SECRET_KEY_ERROR;
+        cachedClient = null;
+        cachedSignature = "";
+        return { url: "", anonKey: "", source: "none" };
+      }
+      if (localUrl && localKey) {
+        const localShape = validateSupabaseConfigShape(localUrl, localKey);
+        if (localShape.valid) {
+          lastKeySecurityError = null;
+          return {
+            url: localShape.cleanedUrl,
+            anonKey: localShape.cleanedKey,
+            source: "local",
+          };
+        }
+      }
     }
   } catch {
     // ignore storage access issues
+  }
+
+  // 2) Fallback para variáveis VITE_SUPABASE_* configuradas no build/ambiente
+  const envCfg = getEnvSupabaseConfig();
+  if (envCfg.anonKey && isForbiddenSupabaseSecretKey(envCfg.anonKey)) {
+    lastKeySecurityError = SUPABASE_SECRET_KEY_ERROR;
+    return { url: "", anonKey: "", source: "none" };
+  }
+
+  if (envCfg.url && envCfg.anonKey) {
+    const envShape = validateSupabaseConfigShape(envCfg.url, envCfg.anonKey);
+    if (envShape.valid) {
+      lastKeySecurityError = null;
+      return {
+        url: envShape.cleanedUrl,
+        anonKey: envShape.cleanedKey,
+        source: "env",
+      };
+    }
   }
 
   return { url: "", anonKey: "", source: "none" };
@@ -92,31 +135,50 @@ export function isSupabaseConfigured(): boolean {
 }
 
 export function saveSupabaseConfig(url: string, anonKey: string): void {
-  const cleanUrl = url.trim().replace(/\/+$/, "");
-  const cleanKey = anonKey.trim();
+  const cleanUrl = cleanSecretInput(url).replace(/\/+$/, "");
+  const cleanKey = cleanSecretInput(anonKey);
 
-  if (!isValidHttpUrl(cleanUrl)) {
+  if (isForbiddenSupabaseSecretKey(cleanKey)) {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem(STORAGE_KEY_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    lastKeySecurityError = SUPABASE_SECRET_KEY_ERROR;
+    cachedClient = null;
+    cachedSignature = "";
+    throw new Error(SUPABASE_SECRET_KEY_ERROR);
+  }
+
+  const shape = validateSupabaseConfigShape(cleanUrl, cleanKey);
+  if (!shape.valid) {
     throw new Error(
-      "URL do Supabase inválida. Use o endereço https://seu-projeto.supabase.co"
+      shape.problems[0] ||
+        "Configuração do Supabase inválida. Informe URL base válida e chave PUBLICÁVEL."
     );
   }
-  if (cleanKey.length < 20) {
-    throw new Error("Informe a chave pública Anon Key (VITE_SUPABASE_ANON_KEY) válida.");
-  }
 
-  localStorage.setItem(STORAGE_URL_KEY, cleanUrl);
-  localStorage.setItem(STORAGE_KEY_KEY, cleanKey);
+  lastKeySecurityError = null;
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_URL_KEY, shape.cleanedUrl);
+    localStorage.setItem(STORAGE_KEY_KEY, shape.cleanedKey);
+  }
   cachedClient = null;
   cachedSignature = "";
 }
 
 export function clearSupabaseConfig(): void {
   try {
-    localStorage.removeItem(STORAGE_URL_KEY);
-    localStorage.removeItem(STORAGE_KEY_KEY);
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(STORAGE_URL_KEY);
+      localStorage.removeItem(STORAGE_KEY_KEY);
+    }
   } catch {
     // ignore
   }
+  lastKeySecurityError = null;
   cachedClient = null;
   cachedSignature = "";
 }
@@ -426,4 +488,19 @@ create policy "Storage documentos-nfs atualizacao" on storage.objects
 drop policy if exists "Storage documentos-nfs exclusao" on storage.objects;
 create policy "Storage documentos-nfs exclusao" on storage.objects
   for delete to authenticated using (bucket_id = 'documentos-nfs' and public.nexlic_is_active_user());
+
+-- Migration 002 (Multi-empresa + Modulos dedicados + Bootstrap Admin) incluida em supabase/migrations/002_complete_erp_multitenant.sql
+create table if not exists public.empresas (
+  id uuid primary key default gen_random_uuid(),
+  nome text not null,
+  razao_social text,
+  cnpj text,
+  ativo boolean not null default true,
+  criado_em timestamptz not null default now(),
+  atualizado_em timestamptz not null default now()
+);
+insert into public.empresas (id, nome, razao_social, cnpj, ativo)
+values ('00000000-0000-0000-0000-000000000001'::uuid, 'NEXLIC Matriz', 'NEXLIC Licitacoes e Suprimentos Ltda', '', true)
+on conflict (id) do nothing;
 `;
+

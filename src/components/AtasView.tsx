@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { CATALOG_CATEGORIES, CATALOG_UNITS, formatCurrency, formatShortDate } from "../data/seed";
+import { addLocalDays, diffLocalDays, todayLocalISO } from "../lib/dates";
 import type {
   ArpContract,
   ArpContractItem,
@@ -49,12 +50,8 @@ interface AtasViewProps {
 }
 
 function getDaysUntil(dateIso: string): number {
-  const parts = (dateIso || "").slice(0, 10).split("-");
-  if (parts.length !== 3) return 999;
-  const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  return Math.round((target - today) / 86400000);
+  const diff = diffLocalDays(dateIso || "", todayLocalISO());
+  return diff === null ? 999 : diff;
 }
 
 function findMatchingInventory(desc: string, inventory: InventoryItem[]): InventoryItem | null {
@@ -110,8 +107,8 @@ export function AtasView({
     cnpjOrgao: "",
     objeto: "",
     categoria: "Material de Escritório",
-    dataAssinatura: new Date().toISOString().slice(0, 10),
-    dataVigenciaFim: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+    dataAssinatura: todayLocalISO(),
+    dataVigenciaFim: addLocalDays(todayLocalISO(), 365),
   });
   const [newArpItems, setNewArpItems] = useState<
     Array<{
@@ -146,7 +143,7 @@ export function AtasView({
     open: false,
     contract: null,
     numeroEmpenho: "",
-    dataEmpenho: new Date().toISOString().slice(0, 10),
+    dataEmpenho: todayLocalISO(),
     observacao: "",
     baixarEstoque: true,
     quantities: {},
@@ -267,8 +264,8 @@ export function AtasView({
       cnpjOrgao: "",
       objeto: "",
       categoria: "Material de Escritório",
-      dataAssinatura: new Date().toISOString().slice(0, 10),
-      dataVigenciaFim: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
+      dataAssinatura: todayLocalISO(),
+      dataVigenciaFim: addLocalDays(todayLocalISO(), 365),
     });
     setNewArpItems([
       {
@@ -291,7 +288,7 @@ export function AtasView({
       open: true,
       contract,
       numeroEmpenho: "",
-      dataEmpenho: new Date().toISOString().slice(0, 10),
+      dataEmpenho: todayLocalISO(),
       observacao: "",
       baixarEstoque: true,
       quantities: initialQty,

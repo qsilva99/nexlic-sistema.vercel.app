@@ -4,6 +4,7 @@ import {
   Download,
   FileArchive,
   FileText,
+  Loader2,
   MessageSquare,
   Printer,
   Scale,
@@ -11,6 +12,8 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { AI_LONG_PROCESSING_HINT } from "../lib/safeApiFetch";
+import { parseDateSafe, toDatetimeLocalValue } from "../lib/dates";
 import {
   PORTAL_LINKS,
   calcularPrecificacaoItem,
@@ -91,10 +94,9 @@ export function NewEditalModal({
   const [numeroPregao, setNumeroPregao] = useState("");
   const [orgao, setOrgao] = useState("");
   const [linkDisputa, setLinkDisputa] = useState("");
-  const [dataSessao, setDataSessao] = useState(() => {
-    const dt = new Date(Date.now() + 48 * 3600 * 1000);
-    return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  });
+  const [dataSessao, setDataSessao] = useState(() =>
+    toDatetimeLocalValue(new Date(Date.now() + 48 * 3600 * 1000))
+  );
   const [objeto, setObjeto] = useState("");
   const [manualItems, setManualItems] = useState<ManualTenderDraft["itens"]>([
     {
@@ -141,7 +143,7 @@ export function NewEditalModal({
       orgao: orgao.trim() || "Órgão Público Licitante",
       portal,
       linkDisputa: linkDisputa.trim(),
-      dataSessao: dataSessao ? new Date(dataSessao).toISOString() : new Date().toISOString(),
+      dataSessao: (dataSessao ? parseDateSafe(dataSessao) : null)?.toISOString() || new Date().toISOString(),
       objeto: objeto.trim() || validItems[0]?.descricao || "Fornecimento de materiais/serviços",
       itens: validItems,
     });
@@ -547,6 +549,13 @@ export function NewEditalModal({
               className="w-full p-3.5 rounded-xl border border-slate-300 text-xs leading-relaxed"
             />
 
+            {analyzing && (
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-[#005FCC] flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>{AI_LONG_PROCESSING_HINT}</span>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -616,6 +625,12 @@ export function AdAuditorModal({
           placeholder="Cole o título e descrição do anúncio do Mercado Livre ou Google Shopping..."
           className="w-full p-3 rounded-xl border border-slate-300 text-xs"
         />
+        {loading && (
+          <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-[#005FCC] flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>{AI_LONG_PROCESSING_HINT}</span>
+          </div>
+        )}
         {result && (
           <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-xs whitespace-pre-line">
             {result}

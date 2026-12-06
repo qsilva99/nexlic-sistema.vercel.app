@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { formatCurrency, formatShortDate } from "../data/seed";
+import { addLocalDays, todayLocalISO } from "../lib/dates";
 import type {
   CompanyProfile,
   Supplier,
@@ -53,9 +54,7 @@ interface SupplierRfqPanelProps {
 }
 
 function getDefaultDeadlineDate(daysAhead = 3): string {
-  const dt = new Date();
-  dt.setDate(dt.getDate() + daysAhead);
-  return dt.toISOString().slice(0, 10);
+  return addLocalDays(todayLocalISO(), daysAhead);
 }
 
 function normalizePhoneForWa(raw?: string): string {
@@ -105,7 +104,7 @@ function buildDefaultRfqMessage(
 
 export function isRfqOverdue(req: SupplierQuoteRequest, todayIso?: string): boolean {
   if (req.status !== "Aguardando" || !req.prazoResposta) return false;
-  const today = todayIso || new Date().toISOString().slice(0, 10);
+  const today = todayIso || todayLocalISO();
   return req.prazoResposta.slice(0, 10) < today;
 }
 
@@ -144,7 +143,7 @@ export function SupplierRfqPanel({
     [tender.quoteRequests]
   );
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = todayLocalISO();
   const overdueRequests = useMemo(
     () => existingRequests.filter((r) => isRfqOverdue(r, todayIso)),
     [existingRequests, todayIso]

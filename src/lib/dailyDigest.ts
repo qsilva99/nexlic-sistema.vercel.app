@@ -2,6 +2,15 @@ import {
   computeEmpenhoDeadlineInfo,
   getComplianceDocSemaphore,
 } from "../data/seed";
+import {
+  addLocalDays,
+  diffLocalDays,
+  parseDateSafe,
+  parseLocalDate,
+  parseLocalDateEndOfDay,
+  todayLocalISO,
+  toLocalISO,
+} from "./dates";
 import type {
   ActiveRole,
   AnalysisSubTab,
@@ -22,11 +31,7 @@ const DIGEST_ENABLED_KEY_PREFIX = "nexlic_daily_digest_enabled_";
 export const TEAM_MENTIONS_STORAGE_KEY = "nexlic_team_mentions_v1";
 
 export function getTodayIsoLocal(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return todayLocalISO();
 }
 
 export function getDailyDigestLastShown(userId: string): string {
@@ -123,32 +128,32 @@ export function parseFlexibleDate(raw?: string): Date | null {
   const s = String(raw || "").trim();
   if (!s || s === "-" || /a confirmar|a definir|não informado/i.test(s)) return null;
 
-  // DD/MM/YYYY [HH:mm]
+  // DD/MM/YYYY [HH:mm] em America/Bahia (-03:00)
   const brMatch = s.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:[\sT]+(\d{2}):(\d{2}))?/);
   if (brMatch) {
-    const dd = Number(brMatch[1]);
-    const mm = Number(brMatch[2]);
-    const yyyy = Number(brMatch[3]);
-    const hh = Number(brMatch[4] ?? 9);
-    const min = Number(brMatch[5] ?? 0);
-    const dt = new Date(yyyy, mm - 1, dd, hh, min, 0);
-    return Number.isNaN(dt.getTime()) ? null : dt;
+    const dd = brMatch[1];
+    const mm = brMatch[2];
+    const yyyy = brMatch[3];
+    const hh = brMatch[4] ?? "09";
+    const min = brMatch[5] ?? "00";
+    return parseDateSafe(`${yyyy}-${mm}-${dd}T${hh}:${min}:00-03:00`);
   }
 
-  // YYYY-MM-DD[THH:mm]
+  // YYYY-MM-DD[THH:mm] em America/Bahia (-03:00)
   const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[\sT]+(\d{2}):(\d{2}))?/);
   if (isoMatch) {
-    const yyyy = Number(isoMatch[1]);
-    const mm = Number(isoMatch[2]);
-    const dd = Number(isoMatch[3]);
-    const hh = Number(isoMatch[4] ?? 9);
-    const min = Number(isoMatch[5] ?? 0);
-    const dt = new Date(yyyy, mm - 1, dd, hh, min, 0);
-    return Number.isNaN(dt.getTime()) ? null : dt;
+    const yyyy = isoMatch[1];
+    const mm = isoMatch[2];
+    const dd = isoMatch[3];
+    if (!isoMatch[4]) {
+      return parseDateSafe(`${yyyy}-${mm}-${dd}T09:00:00-03:00`);
+    }
+    const hh = isoMatch[4];
+    const min = isoMatch[5] ?? "00";
+    return parseDateSafe(`${yyyy}-${mm}-${dd}T${hh}:${min}:00-03:00`);
   }
 
-  const fallback = new Date(s);
-  return Number.isNaN(fallback.getTime()) ? null : fallback;
+  return parseDateSafe(s);
 }
 
 export interface DigestActionItem {
@@ -195,13 +200,12 @@ export interface BuildDailyDigestInput {
 
 export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPayload {
   const now = input.now || new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-  const tomorrowEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 23, 59, 59);
+  const todayIso = todayLocalISO(now);
+  const tomorrowIso = addLocalDays(todayIso, 1);
+  const todayStart = parseLocalDate(todayIso) || now;
+  const tomorrowEnd = parseLocalDateEndOfDay(tomorrowIso) || new Date(now.getTime() + 48 * 3600 * 1000);
   const in48hMs = now.getTime() + 48 * 3600 * 1000;
-  const in7dEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7, 23, 59, 59);
-  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
-    now.getDate()
-  ).padStart(2, "0")}`;
+  const in7dEnd = parseLocalDateEndOfDay(addLocalDays(todayIso, 7)) || new Date(now.getTime() + 7 * 86400000);
 
   const sessionsAndDeadlines: DigestActionItem[] = [];
   const tendersQueue: DigestActionItem[] = [];
@@ -211,10 +215,7 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
     // 1. Sessions today and tomorrow
     const sessDt = parseFlexibleDate(t.dataSessao);
     if (sessDt && sessDt >= todayStart && sessDt <= tomorrowEnd) {
-      const isToday =
-        sessDt.getFullYear() === now.getFullYear() &&
-        sessDt.getMonth() === now.getMonth() &&
-        sessDt.getDate() === now.getDate();
+      const isToday = toLocalISO(sessDt) === todayIso;
       sessionsAndDeadlines.push({
         id: `sess-${t.id}`,
         title: `${isToday ? "Sessão HOJE" : "Sessão AMANHÃ"} — ${t.numeroPregao}`,
@@ -347,6 +348,16 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
   const financeAndNfe: DigestActionItem[] = [];
   if (input.activeRole !== "tecnico") {
     for (const lanc of input.financeiroLancamentos) {
+      if (lanc.status === "Pendente de conciliação") {
+        financeAndNfe.push({
+          id: `fin-div-${lanc.id}`,
+          title: `Divergência Pix para conciliar: ${lanc.descricao}`,
+          subtitle: `Vencimento ${lanc.dataVencimento} • ${lanc.contraparte}`,
+          severity: "critical",
+          targetTab: "painel-financeiro",
+        });
+        continue;
+      }
       if (lanc.status !== "Pendente") continue;
       const dueDt = parseFlexibleDate(lanc.dataVencimento);
       if (!dueDt) continue;
@@ -399,9 +410,9 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
 
   // 8. Warranties expiring within 15 days or expired
   for (const w of input.warranties) {
-    const endDt = parseFlexibleDate(w.dataFim);
-    if (!endDt) continue;
-    const diffDays = Math.ceil((endDt.getTime() - now.getTime()) / 86400000);
+    const endYmd = toLocalISO(w.dataFim);
+    const diffDays = endYmd ? diffLocalDays(endYmd, todayIso) : null;
+    if (diffDays === null) continue;
     if (diffDays <= 15) {
       warrantiesAndDeliveries.push({
         id: `war-${w.id}`,

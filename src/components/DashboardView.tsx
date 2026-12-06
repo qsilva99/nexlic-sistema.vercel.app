@@ -39,6 +39,14 @@ import {
   getUserBadgeTone,
   getUserInitials,
 } from "../data/seed";
+import {
+  addLocalDays,
+  diffLocalDays,
+  parseDateSafe,
+  parseLocalDate,
+  todayLocalISO,
+  toLocalISO,
+} from "../lib/dates";
 import type {
   ActiveRole,
   ArpContract,
@@ -106,30 +114,24 @@ function parseFlexibleDateMs(raw?: string): number | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    const dt = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
-    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  const ymd = toLocalISO(trimmed);
+  if (ymd) {
+    const dt = parseLocalDate(ymd);
+    return dt ? dt.getTime() : null;
   }
   const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
   if (brMatch) {
-    const dt = new Date(Number(brMatch[3]), Number(brMatch[2]) - 1, Number(brMatch[1]));
-    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+    const dt = parseLocalDate(`${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`);
+    return dt ? dt.getTime() : null;
   }
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
+  const parsed = parseDateSafe(trimmed);
+  if (!parsed) return null;
+  const normalized = parseLocalDate(toLocalISO(parsed));
+  return normalized ? normalized.getTime() : parsed.getTime();
 }
 
 function addDaysIso(baseIso: string, days: number): string {
-  const parts = (baseIso || "").slice(0, 10).split("-");
-  if (parts.length !== 3) return baseIso;
-  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-  if (Number.isNaN(d.getTime())) return baseIso;
-  d.setDate(d.getDate() + days);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
+  return addLocalDays(baseIso, days);
 }
 
 function inferCategory(rec: FinancialRecord, tenders: Tender[]): string {
@@ -206,13 +208,10 @@ export function DashboardView({
   const [ownerFilter, setOwnerFilter] = useState<string>("TODAS");
   const [portalFilter, setPortalFilter] = useState<string>("TODOS");
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>("ALL");
-  const [customStartDate, setCustomStartDate] = useState<string>(() => {
-    const d = new Date(Date.now() - 30 * 86400000);
-    return d.toISOString().slice(0, 10);
-  });
-  const [customEndDate, setCustomEndDate] = useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
+  const [customStartDate, setCustomStartDate] = useState<string>(() =>
+    addLocalDays(todayLocalISO(), -30)
   );
+  const [customEndDate, setCustomEndDate] = useState<string>(() => todayLocalISO());
 
   const canViewFinancial = activeRole !== "tecnico";
 
@@ -222,8 +221,7 @@ export function DashboardView({
   );
 
   const periodRange = useMemo(() => {
-    const now = new Date();
-    const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const todayMs = parseLocalDate(todayLocalISO())?.getTime() ?? Date.now();
     if (periodPreset === "ALL") {
       return { active: false, startMs: -Infinity, endMs: Infinity, tenderEndMs: Infinity, label: "Todo o histórico" };
     }
@@ -434,21 +432,14 @@ export function DashboardView({
       return disponivel <= (Number(item.estoqueMinimo) || 0);
     });
 
-    const today = new Date();
-    const todayMidnight = new Date(
-      today.getFullYear(),
-      today.getMonth(),
-      today.getDate()
-    ).getTime();
+    const todayIso = todayLocalISO();
 
     const activeArps = arpContracts.filter(
       (c) => c.status === "Vigente" || c.status === "Renovada"
     );
     const expiringArps = activeArps.filter((c) => {
-      const ms = parseFlexibleDateMs(c.dataVigenciaFim);
-      if (ms === null) return false;
-      const daysLeft = Math.round((ms - todayMidnight) / 86400000);
-      return daysLeft <= 30;
+      const daysLeft = diffLocalDays(c.dataVigenciaFim, todayIso);
+      return daysLeft !== null && daysLeft <= 30;
     });
 
     return {
@@ -540,7 +531,7 @@ export function DashboardView({
         : 0;
 
     // Cash Balance & Open Payables/Receivables (exact same baseline as FinanceView)
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayLocalISO();
     const baseBankBalance = bankAccounts
       .filter((b) => b.ativo)
       .reduce((acc, b) => acc + (Number(b.saldoInicial) || 0), 0);
@@ -566,7 +557,7 @@ export function DashboardView({
     let titulosVencidosCount = 0;
 
     for (const l of financeiroLancamentos) {
-      if (l.status !== "Pendente") continue;
+      if (l.status !== "Pendente" && l.status !== "Pendente de conciliação") continue;
       const val = Number(l.valor) || 0;
       if (l.tipo === "receber") contasReceberAberto += val;
       else contasPagarAberto += val;
@@ -812,7 +803,7 @@ export function DashboardView({
       });
     }
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayLocalISO();
     const overdueTasks = tenders.flatMap((t) =>
       (t.tasks || [])
         .filter((task) => task.status !== "feito" && Boolean(task.prazo) && task.prazo < todayIso)

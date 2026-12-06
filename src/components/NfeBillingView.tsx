@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
+import { formatLocalDateBR, todayLocalISO } from "../lib/dates";
 import { getNfePrazoInfo, type EmissorNfeStatus } from "../services/emissorAdapter";
 import type {
   ActiveRole,
@@ -324,9 +325,7 @@ export function NfeBillingView({
   const [garantiaFornecedor, setGarantiaFornecedor] = useState("");
   const [garantiaPrazoValor, setGarantiaPrazoValor] = useState("12");
   const [garantiaPrazoUnidade, setGarantiaPrazoUnidade] = useState<WarrantyUnit>("Meses");
-  const [garantiaDataInicio, setGarantiaDataInicio] = useState(
-    new Date().toISOString().slice(0, 10)
-  );
+  const [garantiaDataInicio, setGarantiaDataInicio] = useState(() => todayLocalISO());
 
   const totals = useMemo(() => {
     const valorProdutos = itens.reduce((acc, it) => acc + it.qtd * it.valorUnitario, 0);
@@ -488,7 +487,7 @@ export function NfeBillingView({
     onIssueNfe(issued);
     if (possuiGarantia && onRegisterWarranty) {
       const prazoNum = Math.max(1, Number(garantiaPrazoValor) || 12);
-      const start = garantiaDataInicio || new Date().toISOString().slice(0, 10);
+      const start = garantiaDataInicio || todayLocalISO();
       const resumoItens = issued.itens
         .map((it) => `${it.qtd}x ${it.descricao}`)
         .filter(Boolean)
@@ -574,11 +573,11 @@ export function NfeBillingView({
                 </span>
                 <span>
                   <strong>Válido de:</strong>{" "}
-                  {new Date(certificate.validadeInicio).toLocaleDateString("pt-BR")}
+                  {formatLocalDateBR(certificate.validadeInicio)}
                 </span>
                 <span>
                   <strong>Válido até:</strong>{" "}
-                  {new Date(certificate.validadeFim).toLocaleDateString("pt-BR")}
+                  {formatLocalDateBR(certificate.validadeFim)}
                 </span>
               </div>
               <div className="flex items-center justify-between pt-2 border-t border-slate-200">

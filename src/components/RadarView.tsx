@@ -3,8 +3,11 @@ import {
   AlertCircle,
   BellRing,
   Bookmark,
+  Check,
   ChevronRight,
   Clock,
+  Copy,
+  Database,
   ExternalLink,
   Eye,
   Info,
@@ -38,6 +41,12 @@ import {
   normalizeRadarText,
   type OpportunityCompatibilityResult,
 } from "../lib/radarCompatibility";
+import {
+  addLocalDays,
+  parseDateSafe,
+  parseLocalDateEndOfDay,
+  todayLocalISO,
+} from "../lib/dates";
 import type {
   InventoryItem,
   PortalFee,
@@ -45,6 +54,7 @@ import type {
   RadarOpportunity,
   RadarWatchlist,
   Supplier,
+  UasgInfo,
 } from "../types";
 
 interface RadarViewProps {
@@ -68,6 +78,16 @@ interface RadarViewProps {
   onChangeKeyword: (v: string) => void;
   radarOrgao?: string;
   onChangeOrgao?: (v: string) => void;
+  radarUasg?: string;
+  onChangeUasg?: (v: string) => void;
+  uasgInfo?: UasgInfo | null;
+  uasgLoading?: boolean;
+  uasgLookupError?: string;
+  onMonitorUasg?: (codigo: string) => void;
+  onFilterByUasg?: (codigo: string) => void;
+  onSearchMyUasgs?: () => void;
+  uasgScanSummary?: { pagesScanned: number; daysWindow: number; totalMatches: number } | null;
+  onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
   radarPubStart?: string;
   onChangePubStart?: (v: string) => void;
   radarPubEnd?: string;
@@ -118,6 +138,7 @@ interface RadarViewProps {
   onToggleAlertHighMatchOnly?: (val: boolean) => void;
   apiSourceLabel?: string;
   lastConsultedAt?: string;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
 }
 
 const IBGE_CITY_CACHE = new Map<string, Array<{ nome: string; ibge: string }>>();
@@ -150,6 +171,16 @@ export function RadarView({
   onChangeKeyword,
   radarOrgao = "",
   onChangeOrgao,
+  radarUasg = "",
+  onChangeUasg,
+  uasgInfo = null,
+  uasgLoading = false,
+  uasgLookupError = "",
+  onMonitorUasg,
+  onFilterByUasg,
+  onSearchMyUasgs,
+  uasgScanSummary = null,
+  onNotifyToast,
   radarPubStart = "",
   onChangePubStart,
   radarPubEnd = "",
@@ -197,6 +228,7 @@ export function RadarView({
   onToggleAlertHighMatchOnly,
   apiSourceLabel = "API Oficial PNCP (pncp.gov.br)",
   lastConsultedAt = "",
+  onOpenPriceBankLookup,
 }: RadarViewProps) {
   const [newKwTerm, setNewKwTerm] = useState("");
   const [newKwCat, setNewKwCat] = useState("Geral");
@@ -210,6 +242,8 @@ export function RadarView({
   >("padrao");
   const [watchlistName, setWatchlistName] = useState("");
   const [showWatchlistForm, setShowWatchlistForm] = useState(false);
+  const [copiedUasgId, setCopiedUasgId] = useState<string | null>(null);
+  const [selectedDateWindowDays, setSelectedDateWindowDays] = useState<number | null>(null);
 
   useEffect(() => {
     setJumpPageInput(String(radarPage));
@@ -318,6 +352,7 @@ export function RadarView({
       : deduplicateOpportunities(opportunities);
 
     const orgaoNorm = normalizeRadarText(radarOrgao);
+    const uasgClean = String(radarUasg || "").replace(/\D/g, "").replace(/^0+/, "");
 
     const withMeta: Array<{
       op: RadarOpportunity;
@@ -331,6 +366,13 @@ export function RadarView({
       const detectedPortal = detectarPortalProposta(op);
       if (radarPortalFilter !== "TODOS") {
         if (detectedPortal !== radarPortalFilter && op.portal !== radarPortalFilter) continue;
+      }
+
+      if (uasgClean) {
+        const opUasgClean = String(op.unidadeCodigo || "")
+          .replace(/\D/g, "")
+          .replace(/^0+/, "");
+        if (!opUasgClean || opUasgClean !== uasgClean) continue;
       }
 
       if (orgaoNorm) {
@@ -394,16 +436,24 @@ export function RadarView({
       withMeta.sort((a, b) => b.compat.score - a.compat.score);
     } else if (sortBy === "encerramento") {
       withMeta.sort((a, b) => {
-        const ta = new Date(a.op.dataEncerramento || 0).getTime() || Number.MAX_SAFE_INTEGER;
-        const tb = new Date(b.op.dataEncerramento || 0).getTime() || Number.MAX_SAFE_INTEGER;
+        const ta =
+          (a.op.dataEncerramento
+            ? (parseLocalDateEndOfDay(a.op.dataEncerramento) || parseDateSafe(a.op.dataEncerramento))?.getTime()
+            : undefined) ?? Number.MAX_SAFE_INTEGER;
+        const tb =
+          (b.op.dataEncerramento
+            ? (parseLocalDateEndOfDay(b.op.dataEncerramento) || parseDateSafe(b.op.dataEncerramento))?.getTime()
+            : undefined) ?? Number.MAX_SAFE_INTEGER;
         return ta - tb;
       });
     } else if (sortBy === "maior_valor") {
       withMeta.sort((a, b) => (Number(b.op.valorEstimado) || 0) - (Number(a.op.valorEstimado) || 0));
     } else if (sortBy === "publicacao") {
       withMeta.sort((a, b) => {
-        const ta = new Date(a.op.dataPublicacaoPncp || 0).getTime() || 0;
-        const tb = new Date(b.op.dataPublicacaoPncp || 0).getTime() || 0;
+        const ta =
+          (a.op.dataPublicacaoPncp ? parseDateSafe(a.op.dataPublicacaoPncp)?.getTime() : undefined) ?? 0;
+        const tb =
+          (b.op.dataPublicacaoPncp ? parseDateSafe(b.op.dataPublicacaoPncp)?.getTime() : undefined) ?? 0;
         return tb - ta;
       });
     }
@@ -417,6 +467,7 @@ export function RadarView({
     newIdSet,
     radarPortalFilter,
     radarOrgao,
+    radarUasg,
     radarPubStart,
     radarPubEnd,
     hideExpired,
@@ -474,6 +525,15 @@ export function RadarView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenPriceBankLookup && (
+            <button
+              type="button"
+              onClick={() => onOpenPriceBankLookup(radarKeyword || "")}
+              className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0"
+            >
+              <Database className="w-4 h-4 text-[#0077FF]" /> Consultar Banco de Preços
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenExternalImport}
@@ -596,100 +656,158 @@ export function RadarView({
         </div>
       </div>
 
-      {/* WATCHLISTS PERSONALIZADAS */}
-      {(onSaveWatchlist || watchlists.length > 0) && (
-        <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bookmark className="w-4 h-4 text-[#005FCC]" />
-              <div>
-                <h2 className="text-xs sm:text-sm font-bold text-slate-900">
-                  Watchlists de Monitoramento Salvas
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  Salve combinações de UF, modalidade, órgão, valores e palavras-chave para monitorar com 1 clique.
-                </p>
+      {/* WATCHLISTS PERSONALIZADAS & MINHAS UASGs MONITORADAS */}
+      {(onSaveWatchlist || watchlists.length > 0) && (() => {
+        const monitoredUasgWatchlists = watchlists.filter((w) => Boolean(w.uasg));
+        return (
+          <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bookmark className="w-4 h-4 text-[#005FCC]" />
+                <div>
+                  <h2 className="text-xs sm:text-sm font-bold text-slate-900">
+                    Watchlists &amp; UASGs Monitoradas
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Salve combinações de filtros ou monitore UASGs específicas com sincronização na equipe.
+                  </p>
+                </div>
               </div>
-            </div>
-            {onSaveWatchlist && (
-              <button
-                type="button"
-                onClick={() => setShowWatchlistForm((p) => !p)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5 text-[#005FCC]" />
-                {showWatchlistForm ? "Cancelar" : "Salvar Busca como Watchlist"}
-              </button>
-            )}
-          </div>
-
-          {showWatchlistForm && onSaveWatchlist && (
-            <form onSubmit={handleWatchlistSubmit} className="flex flex-col sm:flex-row gap-2 text-xs pt-1">
-              <input
-                type="text"
-                value={watchlistName}
-                onChange={(e) => setWatchlistName(e.target.value)}
-                placeholder="Nome da Watchlist (ex: Dispensas TI SP até 50k)"
-                className="flex-1 px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
-                required
-              />
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Salvar Watchlist Atual
-              </button>
-            </form>
-          )}
-
-          {watchlists.length === 0 ? (
-            <p className="text-[11px] text-slate-400">
-              Nenhuma watchlist salva ainda. Ajuste os filtros abaixo e clique em &quot;Salvar Busca como Watchlist&quot;.
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {watchlists.map((wl) => (
-                <div
-                  key={wl.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
-                >
+              <div className="flex flex-wrap items-center gap-2">
+                {monitoredUasgWatchlists.length > 0 && onSearchMyUasgs && (
                   <button
                     type="button"
+                    disabled={radarLoading}
                     onClick={() => {
                       setOnlyFavorites(false);
-                      onApplyWatchlist?.(wl);
+                      onSearchMyUasgs();
                     }}
-                    className="font-bold text-[#041128] hover:text-[#005FCC] cursor-pointer text-left"
-                    title="Aplicar filtros e pesquisar no PNCP"
+                    className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
-                    {wl.nome}
-                    <span className="text-[11px] font-normal text-slate-500 ml-1.5">
-                      {[
-                        wl.uf !== "TODOS" ? wl.uf : "BR",
-                        wl.modalidade === "8" ? "Dispensa" : wl.modalidade === "6" ? "Pregão" : "Todas",
-                        wl.keyword || wl.orgao || null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
+                    <Search className="w-3.5 h-3.5" />
+                    Buscar nas minhas UASGs ({monitoredUasgWatchlists.length})
                   </button>
-                  {onDeleteWatchlist && (
+                )}
+                {onSaveWatchlist && (
+                  <button
+                    type="button"
+                    onClick={() => setShowWatchlistForm((p) => !p)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#005FCC]" />
+                    {showWatchlistForm ? "Cancelar" : "Salvar Busca como Watchlist"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showWatchlistForm && onSaveWatchlist && (
+              <form onSubmit={handleWatchlistSubmit} className="flex flex-col sm:flex-row gap-2 text-xs pt-1">
+                <input
+                  type="text"
+                  value={watchlistName}
+                  onChange={(e) => setWatchlistName(e.target.value)}
+                  placeholder="Nome da Watchlist (ex: Dispensas TI SP até 50k)"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                  required
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Salvar Watchlist Atual
+                </button>
+              </form>
+            )}
+
+            {monitoredUasgWatchlists.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Minhas UASGs:
+                </span>
+                {monitoredUasgWatchlists.map((wl) => (
+                  <div
+                    key={`uasg-chip-${wl.id}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-xs text-[#041128]"
+                  >
                     <button
                       type="button"
-                      onClick={() => onDeleteWatchlist(wl.id)}
-                      className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
-                      title="Excluir Watchlist"
-                      aria-label={`Excluir watchlist ${wl.nome}`}
+                      onClick={() => {
+                        setOnlyFavorites(false);
+                        onApplyWatchlist?.(wl);
+                      }}
+                      className="font-bold hover:text-[#005FCC] cursor-pointer"
+                      title={`Filtrar pela UASG ${wl.uasg}`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      UASG {wl.uasg}
+                      {wl.nome && !wl.nome.startsWith("UASG ") ? ` · ${wl.nome}` : ""}
                     </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                    {onDeleteWatchlist && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWatchlist(wl.id)}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        title="Remover UASG monitorada"
+                        aria-label={`Remover UASG ${wl.uasg}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {watchlists.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                Nenhuma watchlist ou UASG monitorada ainda. Informe uma UASG e clique em &quot;Monitorar esta UASG&quot; ou salve sua busca.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {watchlists.map((wl) => (
+                  <div
+                    key={wl.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOnlyFavorites(false);
+                        onApplyWatchlist?.(wl);
+                      }}
+                      className="font-bold text-[#041128] hover:text-[#005FCC] cursor-pointer text-left"
+                      title="Aplicar filtros e pesquisar no PNCP"
+                    >
+                      {wl.nome}
+                      <span className="text-[11px] font-normal text-slate-500 ml-1.5">
+                        {[
+                          wl.uasg ? `UASG ${wl.uasg}` : null,
+                          wl.uf !== "TODOS" ? wl.uf : "BR",
+                          wl.modalidade === "8" ? "Dispensa" : wl.modalidade === "6" ? "Pregão" : "Todas",
+                          wl.keyword || wl.orgao || null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    </button>
+                    {onDeleteWatchlist && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWatchlist(wl.id)}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
+                        title="Excluir Watchlist"
+                        aria-label={`Excluir watchlist ${wl.nome}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* O QUE EU VENDO (PALAVRAS-CHAVE) */}
       {onAddRadarKeyword && (
@@ -955,19 +1073,42 @@ export function RadarView({
           </div>
         </div>
 
-        {/* Linha 2 de Filtros: Órgão, Datas, Prazo, Palavra-chave, Compatibilidade & Ordenação */}
+        {/* Linha 2 de Filtros: UASG (Principal), Datas, Prazo, Palavra-chave (Objeto), Compatibilidade */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
           <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">
-              Órgão / CNPJ / Unidade
+            <label className="block text-xs font-bold text-[#041128] mb-1">
+              UASG (Unidade SIASG)
             </label>
-            <input
-              type="text"
-              placeholder="Ex: Prefeitura, Secretaria..."
-              value={radarOrgao}
-              onChange={(e) => onChangeOrgao?.(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                placeholder="Ex: 160001 ou 080012"
+                value={radarUasg}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, "");
+                  onChangeUasg?.(digitsOnly);
+                  if (digitsOnly.length >= 4 && !radarPubStart && !radarPubEnd && onChangePubStart && onChangePubEnd) {
+                    const endIso = todayLocalISO();
+                    onChangePubStart(addLocalDays(endIso, -30));
+                    onChangePubEnd(endIso);
+                    setSelectedDateWindowDays(30);
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-[#0077FF]/50 focus:border-[#0077FF] text-xs font-bold tabular-nums bg-blue-50/30"
+              />
+              {radarUasg.trim() && onMonitorUasg && (
+                <button
+                  type="button"
+                  onClick={() => onMonitorUasg(radarUasg.trim())}
+                  title="Monitorar esta UASG na sua lista sincronizada"
+                  className="px-2.5 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Monitorar
+                </button>
+              )}
+            </div>
           </div>
 
           <div>
@@ -975,7 +1116,10 @@ export function RadarView({
             <input
               type="date"
               value={radarPubStart}
-              onChange={(e) => onChangePubStart?.(e.target.value)}
+              onChange={(e) => {
+                setSelectedDateWindowDays(null);
+                onChangePubStart?.(e.target.value);
+              }}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs tabular-nums"
             />
           </div>
@@ -985,7 +1129,10 @@ export function RadarView({
             <input
               type="date"
               value={radarPubEnd}
-              onChange={(e) => onChangePubEnd?.(e.target.value)}
+              onChange={(e) => {
+                setSelectedDateWindowDays(null);
+                onChangePubEnd?.(e.target.value);
+              }}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs tabular-nums"
             />
           </div>
@@ -1025,7 +1172,9 @@ export function RadarView({
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">Palavra-chave</label>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              Palavra-chave (apenas Objeto)
+            </label>
             <input
               type="text"
               placeholder="Ex: papel, ssd, limpeza..."
@@ -1034,6 +1183,143 @@ export function RadarView({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
             />
           </div>
+        </div>
+
+        {/* Atalhos de Janela de Datas, Aviso UASG, Chip UASG Resolvida & Opção Secundária de Órgão */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-100 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500 mr-1">Janela de datas:</span>
+              {[7, 30, 60, 90].map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => {
+                    const endIso = todayLocalISO();
+                    onChangePubStart?.(addLocalDays(endIso, -days));
+                    onChangePubEnd?.(endIso);
+                    setSelectedDateWindowDays(days);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                    selectedDateWindowDays === days
+                      ? "bg-[#041128] border-[#041128] text-white"
+                      : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {days} dias
+                </button>
+              ))}
+            </div>
+
+            <details className="text-xs">
+              <summary className="cursor-pointer font-semibold text-slate-600 hover:text-[#005FCC] select-none">
+                Filtro secundário por Órgão / CNPJ (opcional)
+              </summary>
+              <div className="mt-2 min-w-[260px]">
+                <input
+                  type="text"
+                  placeholder="Nome do órgão ou CNPJ..."
+                  value={radarOrgao}
+                  onChange={(e) => onChangeOrgao?.(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs bg-white"
+                />
+              </div>
+            </details>
+          </div>
+
+          <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+            <Info className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+            UASG é o código das unidades que usam o SIASG/Compras.gov.br. Unidades fora desse sistema podem ter outro código no PNCP.
+          </p>
+
+          {(uasgLoading || uasgInfo || uasgLookupError || (radarUasg && radarUasg.trim())) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {uasgLoading && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                  <RefreshCw className="w-3 h-3 animate-spin" /> Consultando UASG {radarUasg}...
+                </span>
+              )}
+              {!uasgLoading && uasgInfo && (
+                <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold">
+                  UASG {uasgInfo.codigo} — {uasgInfo.nome}
+                  {uasgInfo.cnpj ? ` (${uasgInfo.cnpj})` : ""}
+                  {uasgInfo.uf ? ` · ${uasgInfo.municipio ? `${uasgInfo.municipio}/` : ""}${uasgInfo.uf}` : ""}
+                  {onMonitorUasg && (
+                    <button
+                      type="button"
+                      onClick={() => onMonitorUasg(uasgInfo.codigo)}
+                      className="ml-1 px-2 py-0.5 rounded bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer"
+                    >
+                      Monitorar esta UASG
+                    </button>
+                  )}
+                </span>
+              )}
+              {!uasgLoading && uasgLookupError && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  {uasgLookupError}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Chips de filtros ativos */}
+          {(() => {
+            const activeChips: Array<{ key: string; label: string }> = [];
+            if (radarUasg.trim()) activeChips.push({ key: "uasg", label: `UASG: ${radarUasg.trim()}` });
+            if (radarUf !== "TODOS") activeChips.push({ key: "uf", label: `UF: ${radarUf}` });
+            if (radarMunicipio) activeChips.push({ key: "city", label: `Cidade: ${radarMunicipio.nome}` });
+            if (radarModalidade !== "TODOS") {
+              activeChips.push({
+                key: "mod",
+                label: radarModalidade === "8" ? "Dispensa" : radarModalidade === "6" ? "Pregão" : `Mod. ${radarModalidade}`,
+              });
+            }
+            if (radarPortalFilter !== "TODOS") activeChips.push({ key: "portal", label: `Portal: ${radarPortalFilter}` });
+            if (radarKeyword.trim()) activeChips.push({ key: "kw", label: `Objeto: "${radarKeyword.trim()}"` });
+            if (radarOrgao.trim()) activeChips.push({ key: "org", label: `Órgão: ${radarOrgao.trim()}` });
+            if (radarPubStart || radarPubEnd) {
+              activeChips.push({
+                key: "date",
+                label: `Período: ${radarPubStart || "..."} a ${radarPubEnd || "..."}`,
+              });
+            }
+            if (radarMinVal || radarMaxVal) {
+              activeChips.push({
+                key: "val",
+                label: `Valor: ${radarMinVal || "0"} a ${radarMaxVal || "∞"}`,
+              });
+            }
+            if (activeChips.length === 0) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] font-bold text-slate-500">Filtros ativos:</span>
+                {activeChips.map((chip) => (
+                  <span
+                    key={chip.key}
+                    className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                  >
+                    {chip.label}
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDateWindowDays(null);
+                    setOnlyFavorites(false);
+                    setHideExpired(false);
+                    setCompatibilityFilter("TODOS");
+                    setSortBy("padrao");
+                    onClearFilters();
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  Limpar
+                </button>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
@@ -1098,6 +1384,7 @@ export function RadarView({
             <button
               type="button"
               onClick={() => {
+                setSelectedDateWindowDays(null);
                 setOnlyFavorites(false);
                 setHideExpired(false);
                 setCompatibilityFilter("TODOS");
@@ -1125,7 +1412,26 @@ export function RadarView({
         </div>
       </form>
 
-      {/* STATUS DA CONEXÃO PNCP + FONTE & HORÁRIO */}
+      {/* PROGRESSO DA BUSCA EM PÁGINAS COM BOTÃO CANCELAR */}
+      {batchLoadingProgress && (
+        <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50 text-xs flex flex-wrap items-center justify-between gap-3">
+          <span className="font-bold text-[#041128] inline-flex items-center gap-2 tabular-nums">
+            <RefreshCw className="w-4 h-4 animate-spin text-[#0077FF]" />
+            Buscando... página {batchLoadingProgress.current} de {batchLoadingProgress.total}
+          </span>
+          {onCancelBatchLoad && (
+            <button
+              type="button"
+              onClick={onCancelBatchLoad}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+            >
+              Cancelar
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* STATUS DA CONEXÃO PNCP + CONTADOR DE UASG + FONTE & HORÁRIO */}
       <div
         className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
           radarStatusBanner.mode === "fallback"
@@ -1134,7 +1440,12 @@ export function RadarView({
         }`}
       >
         <span className="font-semibold flex items-center gap-2">
-          <Info className="w-4 h-4 shrink-0" /> {radarStatusBanner.text}
+          <Info className="w-4 h-4 shrink-0" />
+          {radarUasg.trim() && uasgScanSummary
+            ? uasgScanSummary.totalMatches > 0
+              ? `${uasgScanSummary.totalMatches} oportunidade(s) da UASG ${radarUasg.trim()} (${uasgScanSummary.pagesScanned} pág. nos últimos ${uasgScanSummary.daysWindow} dias)`
+              : `Nenhum resultado em ${uasgScanSummary.pagesScanned} páginas (últimos ${uasgScanSummary.daysWindow} dias) para a UASG ${radarUasg.trim()}`
+            : radarStatusBanner.text}
         </span>
         <span className="text-[11px] font-semibold opacity-90 tabular-nums">
           Fonte: {apiSourceLabel}
@@ -1150,14 +1461,16 @@ export function RadarView({
               ? "Nenhuma oportunidade favoritada corresponde aos filtros selecionados."
               : onlyNewMatches
                 ? "Nenhuma nova oportunidade aguardando leitura nos filtros atuais."
-                : "Nenhuma oportunidade encontrada para os filtros aplicados."}
+                : radarUasg.trim() && uasgScanSummary
+                  ? `Nenhum resultado em ${uasgScanSummary.pagesScanned} páginas (últimos ${uasgScanSummary.daysWindow} dias) para a UASG ${radarUasg.trim()}.`
+                  : "Nenhuma oportunidade encontrada para os filtros aplicados."}
           </p>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {onlyFavorites
               ? "Clique na estrela de qualquer licitação encontrada para fixá-la nos seus Favoritos."
               : onlyNewMatches
                 ? "Desmarque 'Novos' ou clique em Atualizar Agora para consultar o PNCP."
-                : "Tente ampliar o período de publicação, faixa de valores, ou limpar o filtro de compatibilidade."}
+                : "Tente ampliar o período de publicação (60 ou 90 dias), ajustar a modalidade ou limpar os filtros."}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {onlyFavorites && (
@@ -1298,6 +1611,48 @@ export function RadarView({
                       <span className="font-mono text-[11px]">{op.numeroControlePNCP}</span>
                       {op.dataPublicacaoPncp ? ` · Pub. ${formatDate(op.dataPublicacaoPncp)}` : ""}
                     </p>
+                    {op.unidadeCodigo && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-800 tabular-nums">
+                          UASG {op.unidadeCodigo}
+                          {op.unidadeNome ? ` · ${op.unidadeNome}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(String(op.unidadeCodigo));
+                              setCopiedUasgId(op.id);
+                              onNotifyToast?.(`UASG ${op.unidadeCodigo} copiada!`, "success");
+                              setTimeout(() => setCopiedUasgId((cur) => (cur === op.id ? null : cur)), 2000);
+                            } catch {
+                              onNotifyToast?.("Não foi possível copiar a UASG.", "error");
+                            }
+                          }}
+                          title="Copiar código da UASG"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                        >
+                          {copiedUasgId === op.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" /> Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" /> Copiar
+                            </>
+                          )}
+                        </button>
+                        {onFilterByUasg && (
+                          <button
+                            type="button"
+                            onClick={() => onFilterByUasg(String(op.unidadeCodigo))}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 hover:bg-blue-100 text-[11px] font-bold text-[#005FCC] cursor-pointer"
+                          >
+                            Filtrar por esta UASG
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed line-clamp-3">

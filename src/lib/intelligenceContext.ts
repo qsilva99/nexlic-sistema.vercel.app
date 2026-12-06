@@ -1,3 +1,4 @@
+import { diffLocalDays, parseDateSafe, todayLocalISO, toLocalISO } from "./dates";
 import type {
   ActiveRole,
   ArpContract,
@@ -217,7 +218,7 @@ export function buildIntelligenceContextSnapshot(
   const now = Date.now();
 
   const urgentTenders = tenders.filter((t) => {
-    const dt = new Date(t.dataSessao).getTime();
+    const dt = parseDateSafe(t.dataSessao)?.getTime() ?? NaN;
     if (!Number.isFinite(dt)) return false;
     const diffHours = (dt - now) / 3600000;
     return diffHours >= 0 && diffHours <= 72;
@@ -242,9 +243,10 @@ export function buildIntelligenceContextSnapshot(
       : base;
   });
 
+  const todayIso = todayLocalISO();
   const mappedDocs = complianceDocs.slice(0, 60).map((doc) => {
-    const ms = doc.validade ? new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime() : NaN;
-    const diasRestantes = Number.isFinite(ms) ? Math.ceil((ms - now) / 86400000) : null;
+    const validYmd = doc.validade ? toLocalISO(doc.validade) : "";
+    const diasRestantes = validYmd ? diffLocalDays(validYmd, todayIso) : null;
     const critico = diasRestantes === null || diasRestantes <= 15;
     return {
       id: doc.id,
@@ -318,7 +320,11 @@ export function buildIntelligenceContextSnapshot(
 
   if (canViewFinance) {
     const pendentePagar = financeiroLancamentos
-      .filter((l) => l.tipo === "pagar" && l.status === "Pendente")
+      .filter(
+        (l) =>
+          l.tipo === "pagar" &&
+          (l.status === "Pendente" || l.status === "Pendente de conciliação")
+      )
       .reduce((acc, l) => acc + (Number(l.valor) || 0), 0);
     const totalPago = financeiroLancamentos
       .filter((l) => l.tipo === "pagar" && l.status === "Liquidado")

@@ -1,5 +1,6 @@
 import { ensureMandatoryComplianceDocs, getComplianceDocSemaphore } from "../data/seed";
 import { normalizeRadarText } from "./radarCompatibility";
+import { parseLocalDateEndOfDay, toLocalISO } from "./dates";
 import type {
   ComplianceDoc,
   InventoryItem,
@@ -111,10 +112,9 @@ export function evaluateEditalCrossCheck(
   sessionDateIso?: string
 ): EditalReadinessSummary {
   const vaultDocs = ensureMandatoryComplianceDocs(complianceDocs);
-  const sessionDateStr = (sessionDateIso || "").slice(0, 10);
-  const sessionTimeMs = sessionDateStr
-    ? new Date(`${sessionDateStr}T23:59:59`).getTime()
-    : Date.now();
+  const sessionDateStr = sessionDateIso ? toLocalISO(sessionDateIso) : "";
+  const sessionEndDate = sessionDateStr ? parseLocalDateEndOfDay(sessionDateStr) : null;
+  const sessionTimeMs = sessionEndDate ? sessionEndDate.getTime() : Date.now();
 
   const docsEvaluation: RequirementCrossCheckResult[] = exigencias.map((req) => {
     const doc = matchComplianceDocForRequirement(req, vaultDocs);
@@ -129,7 +129,8 @@ export function evaluateEditalCrossCheck(
     }
 
     if (doc.validade) {
-      const valMs = new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime();
+      const valEnd = parseLocalDateEndOfDay(toLocalISO(doc.validade));
+      const valMs = valEnd ? valEnd.getTime() : NaN;
       if (Number.isFinite(valMs) && (valMs < Date.now() || valMs < sessionTimeMs)) {
         return {
           req,

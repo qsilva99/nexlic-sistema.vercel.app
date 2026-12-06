@@ -40,7 +40,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         path?: string;
       };
       if (parsed && parsed.error) {
-        friendlyDetail = `${parsed.error} (${parsed.operationType || "operação"} em ${parsed.path || "Firestore"})`;
+        friendlyDetail = `${parsed.error} (${parsed.operationType || "operação"} em ${parsed.path || "Supabase"})`;
       }
     } catch {
       // Keep raw message
@@ -58,7 +58,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 Falha de Sincronização ou Permissão
               </h2>
               <p className="text-xs text-slate-600">
-                Não foi possível concluir a operação no banco de dados Firestore.
+                Não foi possível concluir a operação no banco de dados Supabase.
               </p>
             </div>
           </div>

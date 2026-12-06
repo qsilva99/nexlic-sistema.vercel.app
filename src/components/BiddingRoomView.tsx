@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Copy,
+  Database,
   Download,
   ExternalLink,
   FileCheck,
@@ -43,6 +44,7 @@ import {
   buildBidScenarios,
   simulateBidPrice,
 } from "../lib/pricingEngine";
+import { parseDateSafe, toDatetimeLocalValue } from "../lib/dates";
 import type {
   ActiveRole,
   GlobalParams,
@@ -105,14 +107,8 @@ interface BiddingRoomViewProps {
     user: { id: string; nome: string; cargo: string }
   ) => void;
   onAssumeTender?: (tenderId: string) => void;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
-}
-
-function toDatetimeLocalValue(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 export function BiddingRoomView({
@@ -143,6 +139,7 @@ export function BiddingRoomView({
   currentUserName = "",
   onAssignResponsible,
   onAssumeTender,
+  onOpenPriceBankLookup,
   onNotifyToast,
 }: BiddingRoomViewProps) {
   const [step, setStep] = useState<AuctionStep>("cockpit");
@@ -301,13 +298,24 @@ export function BiddingRoomView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenNewTenderModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" /> Novo Pregão / Edital
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenPriceBankLookup && (
+            <button
+              type="button"
+              onClick={() => onOpenPriceBankLookup(activeTender?.itens?.[0]?.descricao || activeTender?.objeto || "")}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+            >
+              <Database className="w-4 h-4 text-[#0077FF]" /> Consultar Banco de Preços
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenNewTenderModal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" /> Novo Pregão / Edital
+          </button>
+        </div>
       </div>
 
       {tenders.length === 0 ? (
@@ -780,7 +788,7 @@ export function BiddingRoomView({
                           onChange={(e) => {
                             if (!e.target.value) return;
                             onUpdateTenderMeta(activeTender.id, {
-                              dataSessao: new Date(e.target.value).toISOString(),
+                              dataSessao: (parseDateSafe(e.target.value) || new Date()).toISOString(),
                             });
                           }}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300"

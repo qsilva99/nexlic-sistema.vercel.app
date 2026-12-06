@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, ArrowUpRight, BarChart3, Layers, PieChart, TrendingUp, Trophy } from "lucide-react";
 import { formatCurrency } from "../data/seed";
+import { addLocalDays, todayLocalISO } from "../lib/dates";
 import type {
   ActiveRole,
   AnalysisSubTab,
@@ -47,10 +48,7 @@ function formatMonthLabel(key: string): string {
 }
 
 function addDaysIso(baseIso: string, days: number): string {
-  const d = new Date(`${baseIso.slice(0, 10)}T12:00:00`);
-  if (isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return addLocalDays(baseIso || todayLocalISO(), days) || todayLocalISO();
 }
 
 export const ExecutiveCharts: React.FC<ExecutiveChartsProps> = ({
@@ -128,7 +126,7 @@ export const ExecutiveCharts: React.FC<ExecutiveChartsProps> = ({
 
   // 2. Projeção de Saldo em Caixa (30 / 60 dias)
   const cashProjection = useMemo(() => {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayLocalISO();
     const endIso = addDaysIso(todayIso, projectionDays);
     const eventsByDate = new Map<string, number>();
 
@@ -139,7 +137,7 @@ export const ExecutiveCharts: React.FC<ExecutiveChartsProps> = ({
     );
 
     for (const l of lancamentos) {
-      if (l.status !== "Pendente") continue;
+      if (l.status !== "Pendente" && l.status !== "Pendente de conciliação") continue;
       const dateStr = (l.dataVencimento || todayIso).slice(0, 10);
       const clampedDate = dateStr < todayIso ? todayIso : dateStr;
       if (clampedDate > endIso) continue;

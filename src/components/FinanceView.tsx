@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
+  Database,
   Edit3,
   FileSpreadsheet,
   FileText,
@@ -35,6 +36,8 @@ import {
   valorPorExtenso,
 } from "../data/seed";
 import { buildEstimatedVsRealizedComparison } from "../lib/pricingEngine";
+import { safeParseApiResponse } from "../lib/safeApiFetch";
+import { addLocalDays, diffLocalDays, todayLocalISO } from "../lib/dates";
 import type {
   ActiveRole,
   BankAccountPJ,
@@ -102,6 +105,7 @@ interface FinanceViewProps {
   onDeleteWarranty?: (id: string) => void;
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
   initialFilter?: {
     key: number;
     subTab?: FinanceSubTab;
@@ -113,30 +117,15 @@ interface FinanceViewProps {
 }
 
 function addDaysIso(baseIso: string, days: number): string {
-  const parts = (baseIso || "").slice(0, 10).split("-");
-  if (parts.length !== 3) return baseIso;
-  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-  if (isNaN(d.getTime())) return baseIso;
-  d.setDate(d.getDate() + days);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return addLocalDays(baseIso, days);
 }
 
 function getTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayLocalISO();
 }
 
 function getDiffDays(targetIso: string): number {
-  const today = new Date();
-  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const parts = (targetIso || "").slice(0, 10).split("-");
-  const targetMidnight =
-    parts.length === 3
-      ? new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime()
-      : todayMidnight;
-  return Math.round((targetMidnight - todayMidnight) / 86400000);
+  return diffLocalDays(targetIso, todayLocalISO()) ?? 0;
 }
 
 function classifyPayableStatus(status: FinanceiroLancamentoStatus, dueIso: string): {
@@ -323,6 +312,7 @@ export function FinanceView({
   onDeleteWarranty,
   onDownloadStorageFile,
   apiFetch,
+  onOpenPriceBankLookup,
   initialFilter,
 }: FinanceViewProps) {
 
@@ -436,7 +426,14 @@ export function FinanceView({
   const [statementItems, setStatementItems] = useState<BankStatementItem[]>([]);
 
   // Webhook/API Bank Config draft
-  const [webhookDraft, setWebhookDraft] = useState<BankWebhookConfig>(bankWebhookConfig);
+  const [webhookDraft, setWebhookDraft] = useState<BankWebhookConfig>(() => ({
+    ...bankWebhookConfig,
+    toleranciaValor:
+      typeof bankWebhookConfig.toleranciaValor === "number" &&
+      Number.isFinite(bankWebhookConfig.toleranciaValor)
+        ? bankWebhookConfig.toleranciaValor
+        : 0.05,
+  }));
   const [webhookSecretConfigured, setWebhookSecretConfigured] = useState<boolean | null>(null);
   const [recentPixEvents, setRecentPixEvents] = useState<
     Array<{
@@ -449,6 +446,10 @@ export function FinanceView({
       documentoRef: string;
       lancamentoId: string;
       supabaseUpdated: boolean;
+      reconciliationStatus?: string;
+      expectedAmount?: number;
+      toleranceBrl?: number;
+      duplicate?: boolean;
       supabaseMessage?: string;
     }>
   >([]);
@@ -459,14 +460,14 @@ export function FinanceView({
     void apiFetch("/api/webhooks/bank-pix/status")
       .then(async (res) => {
         if (!mounted || !res.ok) return;
-        const data = (await res.json()) as {
+        const parsed = await safeParseApiResponse<{
           secretConfigured?: boolean;
           recentEvents?: typeof recentPixEvents;
-        };
+        }>(res, { defaultError: "Status do webhook indisponível." });
         if (mounted) {
-          setWebhookSecretConfigured(Boolean(data.secretConfigured));
-          if (Array.isArray(data.recentEvents)) {
-            setRecentPixEvents(data.recentEvents);
+          setWebhookSecretConfigured(Boolean(parsed.secretConfigured));
+          if (Array.isArray(parsed.recentEvents)) {
+            setRecentPixEvents(parsed.recentEvents);
           }
         }
       })
@@ -613,7 +614,11 @@ export function FinanceView({
         .filter((r) => r.status !== "Recebido" && r.diffDays <= 30)
         .reduce((acc, r) => acc + r.valorLiquidoReceber, 0) +
       standaloneReceivables
-        .filter((l) => l.status === "Pendente" && getDiffDays(l.dataVencimento) <= 30)
+        .filter(
+          (l) =>
+            (l.status === "Pendente" || l.status === "Pendente de conciliação") &&
+            getDiffDays(l.dataVencimento) <= 30
+        )
         .reduce((acc, l) => acc + (Number(l.valor) || 0), 0);
 
     const totalPagar30d = unifiedPayables
@@ -723,10 +728,14 @@ export function FinanceView({
         const val = Number(l.valor) || 0;
         if (l.status !== "Cancelado") {
           if (l.tipo === "pagar") {
-            if (l.status === "Pendente") acc.pagarAberto += val;
+            if (l.status === "Pendente" || l.status === "Pendente de conciliação") {
+              acc.pagarAberto += val;
+            }
             if (l.conciliadoBancario) acc.saldoConciliado -= val;
           } else {
-            if (l.status === "Pendente") acc.receberAberto += val;
+            if (l.status === "Pendente" || l.status === "Pendente de conciliação") {
+              acc.receberAberto += val;
+            }
             if (l.conciliadoBancario) acc.saldoConciliado += val;
           }
           if (l.conciliadoBancario) {
@@ -1103,14 +1112,26 @@ export function FinanceView({
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={onGoToNfeBilling}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs shrink-0 cursor-pointer transition"
-        >
-          <FileText className="w-4 h-4" />
-          Emitir NF-e / Certificado Digital
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenPriceBankLookup && (
+            <button
+              type="button"
+              onClick={() => onOpenPriceBankLookup("")}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold shadow-xs cursor-pointer transition"
+            >
+              <Database className="w-4 h-4 text-[#0077FF]" />
+              Consultar Banco de Preços
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onGoToNfeBilling}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs shrink-0 cursor-pointer transition"
+          >
+            <FileText className="w-4 h-4" />
+            Emitir NF-e / Certificado Digital
+          </button>
+        </div>
       </div>
 
       {/* NAVEGAÇÃO DAS 3 SUB-ABAS */}
@@ -1419,9 +1440,15 @@ export function FinanceView({
                           <td className="p-3.5">
                             <div className="flex flex-col items-start gap-1">
                               <span
-                                className={`inline-block px-2.5 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap ${badgeCls}`}
+                                className={`inline-block px-2.5 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap ${
+                                  entry.status === "Pendente de conciliação"
+                                    ? "bg-amber-100 text-amber-900 border-amber-300"
+                                    : badgeCls
+                                }`}
                               >
-                                {payableStatus}
+                                {entry.status === "Pendente de conciliação"
+                                  ? "Pendente de conciliação"
+                                  : payableStatus}
                               </span>
                               {entry.exclusao_solicitada && (
                                 <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold whitespace-nowrap">
@@ -1724,10 +1751,16 @@ export function FinanceView({
                                 className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold border ${
                                   l.status === "Liquidado"
                                     ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-                                    : "bg-sky-50 text-sky-800 border-sky-200"
+                                    : l.status === "Pendente de conciliação"
+                                      ? "bg-amber-100 text-amber-900 border-amber-300"
+                                      : "bg-sky-50 text-sky-800 border-sky-200"
                                 }`}
                               >
-                                {l.status === "Liquidado" ? "Recebido" : "Aguardando Órgão"}
+                                {l.status === "Liquidado"
+                                  ? "Recebido"
+                                  : l.status === "Pendente de conciliação"
+                                    ? "Pendente de conciliação"
+                                    : "Aguardando Órgão"}
                               </span>
                               {l.exclusao_solicitada && (
                                 <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold whitespace-nowrap">
@@ -1740,7 +1773,8 @@ export function FinanceView({
                           </td>
                           <td className="p-3 text-right">
                             <div className="inline-flex items-center gap-1.5">
-                              {l.status === "Pendente" && (
+                              {(l.status === "Pendente" ||
+                                l.status === "Pendente de conciliação") && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2332,18 +2366,24 @@ export function FinanceView({
                           </strong>
                         </td>
                         <td className="p-3.5">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
-                              l.conciliadoBancario
-                                ? "bg-sky-50 text-sky-800 border-sky-200"
-                                : "bg-slate-100 text-slate-600 border-slate-200"
-                            }`}
-                          >
-                            <Landmark className="w-3 h-3" />
-                            {l.conciliadoBancario
-                              ? `Conciliado${l.extratoRef ? ` (${l.extratoRef})` : ""}`
-                              : "Não conciliado"}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                l.conciliadoBancario
+                                  ? "bg-sky-50 text-sky-800 border-sky-200"
+                                  : l.status === "Pendente de conciliação"
+                                    ? "bg-amber-100 text-amber-900 border-amber-300"
+                                    : "bg-slate-100 text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              <Landmark className="w-3 h-3" />
+                              {l.conciliadoBancario
+                                ? `Conciliado${l.extratoRef ? ` (${l.extratoRef})` : ""}`
+                                : l.status === "Pendente de conciliação"
+                                  ? "Pendente de conciliação (divergência)"
+                                  : "Não conciliado"}
+                            </span>
+                          </div>
                         </td>
                         <td className="p-3.5 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -2522,8 +2562,31 @@ export function FinanceView({
                 </div>
               </div>
 
-              <div className="flex items-end">
-                <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer pb-2">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Tolerância de Conciliação Pix (R$)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={webhookDraft.toleranciaValor ?? 0.05}
+                  onChange={(e) => {
+                    const num = Number(e.target.value);
+                    setWebhookDraft((prev) => ({
+                      ...prev,
+                      toleranciaValor: Number.isFinite(num) && num >= 0 ? num : 0,
+                    }));
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold tabular-nums"
+                />
+                <span className="block text-[10px] text-slate-500 mt-1">
+                  Diferença acima deste valor marca como &quot;Pendente de conciliação&quot;.
+                </span>
+              </div>
+
+              <div className="md:col-span-3 flex items-end">
+                <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer pb-1">
                   <input
                     type="checkbox"
                     checked={webhookDraft.ativo}
@@ -2601,22 +2664,48 @@ export function FinanceView({
                   Últimos Recebimentos via Webhook Pix ({recentPixEvents.length})
                 </span>
                 <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                  {recentPixEvents.slice(0, 8).map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                    >
-                      <span>
-                        <strong>{ev.pagador}</strong> · Ref: {ev.documentoRef || ev.txid || ev.id} ·{" "}
-                        <span className="text-slate-500">
-                          {new Date(ev.receivedAt).toLocaleString("pt-BR")}
+                  {recentPixEvents.slice(0, 8).map((ev) => {
+                    const isDivergent = ev.reconciliationStatus === "Pendente de conciliação";
+                    const statusLabel = ev.duplicate
+                      ? "Duplicado (idempotente)"
+                      : ev.reconciliationStatus
+                        ? ev.reconciliationStatus
+                        : ev.supabaseUpdated
+                          ? "Liquidado"
+                          : "Recebido";
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                          isDivergent
+                            ? "bg-amber-50/80 border-amber-300"
+                            : "bg-emerald-50/60 border-emerald-200"
+                        }`}
+                      >
+                        <div>
+                          <span>
+                            <strong>{ev.pagador}</strong> · Ref: {ev.documentoRef || ev.txid || ev.id}{" "}
+                            ·{" "}
+                            <span className="text-slate-500">
+                              {new Date(ev.receivedAt).toLocaleString("pt-BR")}
+                            </span>
+                          </span>
+                          {ev.supabaseMessage && (
+                            <span className="block text-[10px] text-slate-600 mt-0.5">
+                              {ev.supabaseMessage}
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`font-bold tabular-nums ${
+                            isDivergent ? "text-amber-900" : "text-emerald-800"
+                          }`}
+                        >
+                          {formatCurrency(ev.valor)} · {statusLabel}
                         </span>
-                      </span>
-                      <span className="font-bold text-emerald-800 tabular-nums">
-                        {formatCurrency(ev.valor)} · {ev.supabaseUpdated ? "Liquidado" : "Recebido"}
-                      </span>
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -3422,6 +3511,9 @@ export function FinanceView({
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
                   >
                     <option value="Pendente">A Vencer / Pendente</option>
+                    <option value="Pendente de conciliação">
+                      Pendente de conciliação (Divergência)
+                    </option>
                     <option value="Liquidado">Liquidado (Pago / Recebido)</option>
                     <option value="Cancelado">Cancelado</option>
                   </select>
@@ -3572,7 +3664,10 @@ export function FinanceView({
                 onSaveFinanceiroLancamento(
                   {
                     ...entry,
-                    status: entry.status === "Pendente" ? "Liquidado" : entry.status,
+                    status:
+                      entry.status === "Pendente" || entry.status === "Pendente de conciliação"
+                        ? "Liquidado"
+                        : entry.status,
                     dataLiquidacao: entry.dataLiquidacao || reconcileModal.dataConciliacao,
                     conciliadoBancario: true,
                     dataConciliacao: reconcileModal.dataConciliacao,

@@ -6,6 +6,7 @@ import type {
   Supplier,
 } from "../types";
 import { getPortalFeeConfig } from "../data/seed";
+import { parseDateSafe, parseLocalDateEndOfDay } from "./dates";
 
 export type CompatibilityLevel = "Alto" | "Médio" | "Baixo";
 
@@ -114,8 +115,11 @@ export function computeOpportunityDeadline(
       urgency: "unknown",
     };
   }
-  const dt = new Date(dataEncerramento);
-  if (Number.isNaN(dt.getTime())) {
+  const trimmed = String(dataEncerramento).trim();
+  const dt = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? parseLocalDateEndOfDay(trimmed)
+    : parseDateSafe(trimmed);
+  if (!dt) {
     return {
       isExpired: false,
       hoursLeft: null,

@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import { after, beforeEach, describe, it } from "node:test";
+import {
+  invalidateSupabaseTokenCache,
+  verifySupabaseAccessToken,
+  type SupabaseAuthLikeClient,
+  type SupabaseSettingsProbeFn,
+} from "./auth.ts";
+import { mapUpstreamErrorToProxyResponse, UpstreamHttpError } from "../routes/pncp.ts";
+
+function makeJwtToken(
+  expOffsetSeconds = 3600,
+  uniqueTag = "",
+  extraPayload: Record<string, unknown> = {}
+): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: "user-123",
+      email: "operador@nexlic.test",
+      ref: "exampleproj",
+      exp: Math.floor(Date.now() / 1000) + expOffsetSeconds,
+      tag: uniqueTag,
+      ...extraPayload,
+    })
+  ).toString("base64url");
+  return `${header}.${payload}.sig${uniqueTag}`;
+}
+
+const okSettingsProbe: SupabaseSettingsProbeFn = async () => ({
+  status: "ok",
+  ok: true,
+  httpStatus: 200,
+  latencyMs: 12,
+  message: "OK",
+  problems: [],
+  keyInspection: {
+    kind: "publishable",
+    role: "publishable",
+    ref: "exampleproj",
+    maskedPrefix: "sb_publishable_test...",
+    isSecret: false,
+  },
+  projectRefMatchesUrl: true,
+});
+
+const invalidKeySettingsProbe: SupabaseSettingsProbeFn = async () => ({
+  status: "invalid_key",
+  ok: false,
+  httpStatus: 401,
+  latencyMs: 15,
+  message: "Invalid API key",
+  problems: ["Invalid API key"],
+  keyInspection: {
+    kind: "publishable",
+    role: "publishable",
+    ref: "exampleproj",
+    maskedPrefix: "sb_publishable_bad...",
+    isSecret: false,
+  },
+  projectRefMatchesUrl: true,
+});
+
+describe("verifySupabaseAccessToken & PNCP proxy error mapping", () => {
+  const origUrl = process.env.VITE_SUPABASE_URL;
+  const origAnon = process.env.VITE_SUPABASE_ANON_KEY;
+
+  beforeEach(() => {
+    process.env.VITE_SUPABASE_URL = "https://exampleproj.supabase.co";
+    process.env.VITE_SUPABASE_ANON_KEY = "sb_publishable_test_key_123456";
+    invalidateSupabaseTokenCache();
+  });
+
+  after(() => {
+    if (origUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+    else process.env.VITE_SUPABASE_URL = origUrl;
+    if (origAnon === undefined) delete process.env.VITE_SUPABASE_ANON_KEY;
+    else process.env.VITE_SUPABASE_ANON_KEY = origAnon;
+    invalidateSupabaseTokenCache();
+  });
+
+  it("retorna 503 SERVER_SUPABASE_CONFIG quando getUser falha com Invalid API key ou 404 do projeto", async () => {
+    const configErrors = [
+      { name: "AuthApiError", status: 401, message: "Invalid API key" },
+      { name: "AuthApiError", status: 401, message: "No API key found in request (apikey)" },
+      { name: "AuthApiError", status: 404, message: "Project not found" },
+    ];
+
+    for (let i = 0; i < configErrors.length; i += 1) {
+      const token = makeJwtToken(3600, `cfg-err-${i}`);
+      const mockClient: SupabaseAuthLikeClient = {
+        auth: {
+          getUser: async () => ({ data: { user: null }, error: configErrors[i] }),
+        },
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        }),
+      };
+
+      const res = await verifySupabaseAccessToken(token, false, () => mockClient, okSettingsProbe);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.code, "SERVER_SUPABASE_CONFIG");
+      assert.equal(res.retryable, false);
+    }
+  });
+
+  it("retorna 409 PROJECT_MISMATCH quando o ref ou iss do JWT difere da VITE_SUPABASE_URL do servidor", async () => {
+    const tokenByRef = makeJwtToken(3600, "mismatch-ref", { ref: "outroprojeto123" });
+    const resRef = await verifySupabaseAccessToken(tokenByRef, false);
+    assert.equal(resRef.statusCode, 409);
+    assert.equal(resRef.code, "PROJECT_MISMATCH");
+
+    const tokenByIss = makeJwtToken(3600, "mismatch-iss", {
+      ref: undefined,
+      iss: "https://clientxproj999.supabase.co/auth/v1",
+    });
+    const resIss = await verifySupabaseAccessToken(tokenByIss, false);
+    assert.equal(resIss.statusCode, 409);
+    assert.equal(resIss.code, "PROJECT_MISMATCH");
+  });
+
+  it("retorna 503 SERVER_SUPABASE_CONFIG em vez de 401 se o teste de /auth/v1/settings falhar com chave invalida", async () => {
+    const expiredToken = makeJwtToken(-120, "expired-bad-server-key");
+    const res = await verifySupabaseAccessToken(
+      expiredToken,
+      false,
+      undefined,
+      invalidKeySettingsProbe
+    );
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.code, "SERVER_SUPABASE_CONFIG");
+  });
+
+  it("retorna 503 AUTH_UNAVAILABLE retryable quando Supabase auth responde 429/5xx/AuthRetryableFetchError", async () => {
+    const transientErrors = [
+      { name: "AuthRetryableFetchError", status: 0, message: "fetch failed" },
+      { name: "AuthApiError", status: 429, message: "Too many requests" },
+      { name: "AuthApiError", status: 503, message: "Service unavailable" },
+    ];
+
+    for (let i = 0; i < transientErrors.length; i += 1) {
+      const token = makeJwtToken(3600, `transient-${i}`);
+      const mockClient: SupabaseAuthLikeClient = {
+        auth: {
+          getUser: async () => ({ data: { user: null }, error: transientErrors[i] }),
+        },
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        }),
+      };
+
+      const res = await verifySupabaseAccessToken(token, false, () => mockClient, okSettingsProbe);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.code, "AUTH_UNAVAILABLE");
+      assert.equal(res.retryable, true);
+      assert.ok((res.retryAfterSeconds ?? 0) >= 5);
+      assert.equal(res.user, undefined);
+    }
+  });
+
+  it("retorna 503 AUTH_UNAVAILABLE quando consulta a perfis_usuarios falha por rede ou 5xx", async () => {
+    const token = makeJwtToken(3600, "profile-5xx");
+    const mockClient: SupabaseAuthLikeClient = {
+      auth: {
+        getUser: async () => ({
+          data: { user: { id: "user-123", email: "operador@nexlic.test" } },
+          error: null,
+        }),
+      },
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: null,
+              error: { status: 502, message: "Bad Gateway" },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    const res = await verifySupabaseAccessToken(token, false, () => mockClient, okSettingsProbe);
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.code, "AUTH_UNAVAILABLE");
+    assert.equal(res.retryable, true);
+  });
+
+  it("retorna 403 apenas quando o perfil nao existe ou esta inativo", async () => {
+    const tokenMissing = makeJwtToken(3600, "profile-missing");
+    const missingClient: SupabaseAuthLikeClient = {
+      auth: {
+        getUser: async () => ({
+          data: { user: { id: "user-123", email: "operador@nexlic.test" } },
+          error: null,
+        }),
+      },
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: null, error: null }),
+          }),
+        }),
+      }),
+    };
+    const resMissing = await verifySupabaseAccessToken(
+      tokenMissing,
+      false,
+      () => missingClient,
+      okSettingsProbe
+    );
+    assert.equal(resMissing.statusCode, 403);
+    assert.equal(resMissing.code, "PROFILE_NOT_FOUND");
+
+    const tokenInactive = makeJwtToken(3600, "profile-inactive");
+    const inactiveClient: SupabaseAuthLikeClient = {
+      auth: {
+        getUser: async () => ({
+          data: { user: { id: "user-123", email: "operador@nexlic.test" } },
+          error: null,
+        }),
+      },
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { id: "user-123", role: "admin", ativo: false },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    };
+    const resInactive = await verifySupabaseAccessToken(
+      tokenInactive,
+      false,
+      () => inactiveClient,
+      okSettingsProbe
+    );
+    assert.equal(resInactive.statusCode, 403);
+    assert.equal(resInactive.code, "PROFILE_INACTIVE");
+  });
+
+  it("retorna 401 SESSION_INVALID somente quando token e invalido/expirado E /auth/v1/settings responde 200", async () => {
+    const expiredToken = makeJwtToken(-120, "expired");
+    const resExpired = await verifySupabaseAccessToken(
+      expiredToken,
+      false,
+      undefined,
+      okSettingsProbe
+    );
+    assert.equal(resExpired.statusCode, 401);
+    assert.equal(resExpired.code, "SESSION_INVALID");
+
+    const invalidToken = makeJwtToken(3600, "bad-jwt");
+    const invalidClient: SupabaseAuthLikeClient = {
+      auth: {
+        getUser: async () => ({
+          data: { user: null },
+          error: { name: "AuthApiError", status: 401, message: "invalid JWT: signature is invalid" },
+        }),
+      },
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: null, error: null }),
+          }),
+        }),
+      }),
+    };
+    const resInvalid = await verifySupabaseAccessToken(
+      invalidToken,
+      false,
+      () => invalidClient,
+      okSettingsProbe
+    );
+    assert.equal(resInvalid.statusCode, 401);
+    assert.equal(resInvalid.code, "SESSION_INVALID");
+    assert.equal(resInvalid.retryable, false);
+  });
+
+  it("deduplica 20 validacoes paralelas do mesmo token com apenas 1 chamada a getUser", async () => {
+    const token = makeJwtToken(3600, "parallel-20");
+    let getUserCalls = 0;
+    let profileCalls = 0;
+
+    const mockClient: SupabaseAuthLikeClient = {
+      auth: {
+        getUser: async () => {
+          getUserCalls += 1;
+          await new Promise((r) => setTimeout(r, 15));
+          return {
+            data: { user: { id: "user-123", email: "operador@nexlic.test" } },
+            error: null,
+          };
+        },
+      },
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => {
+              profileCalls += 1;
+              return {
+                data: {
+                  id: "user-123",
+                  email: "operador@nexlic.test",
+                  nome: "Operador Teste",
+                  role: "admin",
+                  ativo: true,
+                },
+                error: null,
+              };
+            },
+          }),
+        }),
+      }),
+    };
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => verifySupabaseAccessToken(token, false, () => mockClient))
+    );
+
+    assert.equal(getUserCalls, 1);
+    assert.equal(profileCalls, 1);
+    for (const r of results) {
+      assert.equal(r.user?.sub, "user-123");
+      assert.equal(r.user?.role, "admin");
+    }
+
+    const cachedResult = await verifySupabaseAccessToken(token, false, () => mockClient);
+    assert.equal(getUserCalls, 1);
+    assert.equal(cachedResult.user?.sub, "user-123");
+  });
+
+  it("mapeia status upstream do PNCP sem nunca repassar 401/403 ao cliente", () => {
+    const mapped401 = mapUpstreamErrorToProxyResponse(new UpstreamHttpError("Unauthorized", 401), "PNCP");
+    assert.equal(mapped401.status, 502);
+    assert.equal(mapped401.code, "UPSTREAM_DENIED");
+
+    const mapped403 = mapUpstreamErrorToProxyResponse(new UpstreamHttpError("Forbidden", 403), "PNCP");
+    assert.equal(mapped403.status, 502);
+    assert.equal(mapped403.code, "UPSTREAM_DENIED");
+
+    const mapped404 = mapUpstreamErrorToProxyResponse(new UpstreamHttpError("Not found", 404), "PNCP");
+    assert.equal(mapped404.status, 404);
+
+    const mapped429 = mapUpstreamErrorToProxyResponse(
+      new UpstreamHttpError("Rate limit", 429, { retryAfterSeconds: 12 }),
+      "PNCP"
+    );
+    assert.equal(mapped429.status, 429);
+    assert.equal(mapped429.code, "UPSTREAM_RATE_LIMITED");
+    assert.equal(mapped429.retryAfterSeconds, 12);
+
+    const mapped500 = mapUpstreamErrorToProxyResponse(new UpstreamHttpError("Server err", 500), "PNCP");
+    assert.equal(mapped500.status, 502);
+    assert.equal(mapped500.code, "UPSTREAM_ERROR");
+
+    const mappedTimeout = mapUpstreamErrorToProxyResponse(
+      Object.assign(new Error("The operation was aborted"), { name: "AbortError" }),
+      "PNCP"
+    );
+    assert.equal(mappedTimeout.status, 504);
+    assert.equal(mappedTimeout.code, "UPSTREAM_TIMEOUT");
+  });
+});

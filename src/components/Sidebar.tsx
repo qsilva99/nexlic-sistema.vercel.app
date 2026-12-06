@@ -1,34 +1,49 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Bell,
+  Bot,
   BrainCircuit,
   Building2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  ClipboardList,
   Cloud,
+  Compass,
   FileCheck,
   FileSearch,
   FileText,
+  FolderOpen,
   Gavel,
   History,
   KeyRound,
+  Landmark,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
   Package,
   Receipt,
+  Scale,
   Search,
   ShieldCheck,
   Sparkles,
+  Swords,
   TrendingUp,
+  Truck,
   Users,
   Warehouse,
   X,
 } from "lucide-react";
 import { ROLE_LABELS, TAB_TITLES } from "../data/seed";
+import {
+  AI_SERVER_UNREACHABLE_MSG,
+  checkAiHealth,
+  type AiHealthStatus,
+} from "../lib/safeApiFetch";
 import type { ActiveRole, CompanyProfile, RbacUser, TabId } from "../types";
 import { BrandLogo } from "./BrandLogo";
 
@@ -61,6 +76,8 @@ interface TopHeaderProps {
   onSelectSearchItem?: (item: GlobalSearchItem) => void;
   dailyDigestCount?: number;
   onOpenDailyDigest?: () => void;
+  unreadNotificationsCount?: number;
+  onOpenNotifications?: () => void;
 }
 
 export function TopHeader({
@@ -83,6 +100,8 @@ export function TopHeader({
   onSelectSearchItem,
   dailyDigestCount = 0,
   onOpenDailyDigest,
+  unreadNotificationsCount = 0,
+  onOpenNotifications,
 }: TopHeaderProps) {
   const tabMeta = TAB_TITLES[activeTab] || {
     title: "Dashboard Executivo",
@@ -98,8 +117,24 @@ export function TopHeader({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const runCheck = () => {
+      void checkAiHealth().then((status) => {
+        if (active) setAiHealth(status);
+      });
+    };
+    runCheck();
+    const timer = window.setInterval(runCheck, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -260,6 +295,62 @@ export function TopHeader({
             </button>
           )}
 
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              title="Central de Tarefas, Notificações & Aprovações"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                unreadNotificationsCount > 0
+                  ? "bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100"
+                  : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">Central</span>
+              {unreadNotificationsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] tabular-nums">
+                  {unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {aiHealth && (
+            <button
+              type="button"
+              onClick={() => {
+                void checkAiHealth().then(setAiHealth);
+              }}
+              title={
+                aiHealth.online
+                  ? `Servidor de IA online${aiHealth.geminiModel ? ` (${aiHealth.geminiModel})` : ""}${!aiHealth.aiConfigured ? " • Chave GEMINI_API_KEY pendente" : ""} • Clique para atualizar`
+                  : AI_SERVER_UNREACHABLE_MSG
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition whitespace-nowrap cursor-pointer ${
+                aiHealth.online
+                  ? aiHealth.aiConfigured
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
+                    : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"
+                  : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  aiHealth.online
+                    ? aiHealth.aiConfigured
+                      ? "bg-emerald-500"
+                      : "bg-amber-500"
+                    : "bg-rose-500 animate-pulse"
+                }`}
+              />
+              <span className="hidden sm:inline">
+                Servidor de IA: {aiHealth.online ? "online" : "offline"}
+              </span>
+              <span className="sm:hidden">IA: {aiHealth.online ? "on" : "off"}</span>
+            </button>
+          )}
+
           {pendingCount > 0 && (
             <button
               type="button"
@@ -380,6 +471,22 @@ export function TopHeader({
           )}
         </div>
       )}
+      {/* AVISO DISCRETO QUANDO SERVIDOR DE IA ESTIVER OFFLINE */}
+      {aiHealth && !aiHealth.online && (
+        <div className="px-4 sm:px-6 lg:px-8 py-1.5 bg-rose-50 border-t border-rose-200 text-rose-900 text-[11px] flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            {AI_SERVER_UNREACHABLE_MSG}
+          </span>
+          <button
+            type="button"
+            onClick={() => void checkAiHealth().then(setAiHealth)}
+            className="text-[11px] font-bold underline text-rose-800 hover:text-rose-950 cursor-pointer"
+          >
+            Testar conexão novamente
+          </button>
+        </div>
+      )}
     </header>
   );
 }
@@ -401,6 +508,8 @@ interface SidebarProps {
   pendingCount: number;
   lowStockCount?: number;
   expiringArpCount?: number;
+  unreadNotificationsCount?: number;
+  robotAlertsCount?: number;
   mobileMenuOpen: boolean;
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -417,6 +526,8 @@ export function Sidebar({
   pendingCount,
   lowStockCount = 0,
   expiringArpCount = 0,
+  unreadNotificationsCount = 0,
+  robotAlertsCount = 0,
   mobileMenuOpen,
   collapsed,
   onToggleCollapse,
@@ -444,10 +555,14 @@ export function Sidebar({
       badge: approvedForBiddingCount > 0 ? approvedForBiddingCount : undefined,
       badgeAccent: "rose",
     },
+    { id: "crm-orgaos", label: "CRM de Órgãos", icon: Landmark },
+    { id: "recursos-impugnacoes", label: "Recursos & Impugnações", icon: Scale },
+    { id: "inteligencia-competitiva", label: "Inteligência Competitiva", icon: Swords },
   ];
 
   const operacoesItems: NavItemConfig[] = [
     { id: "fornecedores", label: "Fornecedores", icon: Package },
+    { id: "catalogo-produtos", label: "Catálogo de Produtos", icon: Layers },
     ...(activeRole !== "tecnico"
       ? [{ id: "compras-nfs" as TabId, label: "Compras", icon: Receipt }]
       : []),
@@ -458,13 +573,23 @@ export function Sidebar({
       badge: lowStockCount > 0 ? lowStockCount : undefined,
       badgeAccent: lowStockCount > 0 ? "amber" : "neutral",
     },
+    { id: "logistica-entregas", label: "Logística & Entregas", icon: Truck },
+    { id: "garantias-pos-venda", label: "Garantias & Pós-Venda", icon: ShieldCheck },
     { id: "documentos", label: "Documentos", icon: FileCheck },
+    { id: "documentos-internos", label: "Docs & Aprovações", icon: FolderOpen },
     {
       id: "atas",
       label: "Atas e Contratos",
       icon: History,
       badge: expiringArpCount > 0 ? expiringArpCount : undefined,
       badgeAccent: expiringArpCount > 0 ? "amber" : "neutral",
+    },
+    {
+      id: "tarefas-notificacoes",
+      label: "Tarefas & Alertas",
+      icon: ClipboardList,
+      badge: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
+      badgeAccent: unreadNotificationsCount > 0 ? "rose" : "neutral",
     },
   ];
 
@@ -480,11 +605,15 @@ export function Sidebar({
   ];
 
   const adminItems: NavItemConfig[] = [
+    { id: "desempenho-equipe", label: "Desempenho da Equipe", icon: Users },
     ...(activeRole !== "tecnico"
-      ? [{ id: "perfil-usuarios" as TabId, label: "Usuários & Empresa", icon: Users }]
+      ? [{ id: "perfil-usuarios" as TabId, label: "Usuários & Empresa", icon: Building2 }]
       : []),
     ...(activeRole === "admin"
-      ? [{ id: "auditoria" as TabId, label: "Auditoria", icon: ClipboardCheck }]
+      ? [
+          { id: "auditoria" as TabId, label: "Auditoria", icon: ClipboardCheck },
+          { id: "verificacao-sistema" as TabId, label: "Verificação do Sistema", icon: Activity },
+        ]
       : []),
   ];
 
@@ -666,8 +795,8 @@ export function Sidebar({
               ) : undefined
             )}
 
-          {/* NEXLIC INTELIGÊNCIA */}
-          <div className="pt-2 border-t border-[#122B59]">
+          {/* NEXLIC INTELIGÊNCIA & AUTOMAÇÃO */}
+          <div className="pt-2 border-t border-[#122B59] space-y-1.5">
             {!collapsed && (
               <div className="px-3 mb-1.5 flex items-center justify-between">
                 <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#00D4AA]">
@@ -699,6 +828,66 @@ export function Sidebar({
                   NEXLIC Inteligência
                 </span>
               </span>
+            </button>
+
+            <button
+              type="button"
+              title={collapsed ? "Metas & Estratégia" : undefined}
+              aria-current={activeTab === "metas-estrategicas" ? "page" : undefined}
+              onClick={() => onSelectTab("metas-estrategicas")}
+              className={`w-full flex items-center ${
+                collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
+              } py-2.5 rounded-xl text-[13px] font-bold transition cursor-pointer ${
+                activeTab === "metas-estrategicas"
+                  ? "bg-gradient-to-r from-[#0077FF] to-[#005FCC] text-white shadow-sm"
+                  : "bg-[#0A2048]/60 border border-[#132D5E] text-slate-200 hover:bg-[#0F2A5B] hover:text-white"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Compass
+                  className={`w-4 h-4 shrink-0 ${
+                    activeTab === "metas-estrategicas" ? "text-white" : "text-[#00D4AA]"
+                  }`}
+                />
+                <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>
+                  Metas & Estratégia
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              title={collapsed ? "Robô & Automações" : undefined}
+              aria-current={activeTab === "robo-automacoes" ? "page" : undefined}
+              onClick={() => onSelectTab("robo-automacoes")}
+              className={`w-full flex items-center ${
+                collapsed ? "lg:justify-center lg:px-2" : "justify-between px-3"
+              } py-2.5 rounded-xl text-[13px] font-bold transition cursor-pointer ${
+                activeTab === "robo-automacoes"
+                  ? "bg-gradient-to-r from-[#0077FF] to-[#005FCC] text-white shadow-sm"
+                  : "bg-[#0A2048]/60 border border-[#132D5E] text-slate-200 hover:bg-[#0F2A5B] hover:text-white"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Bot
+                  className={`w-4 h-4 shrink-0 ${
+                    activeTab === "robo-automacoes" ? "text-white" : "text-[#66B2FF]"
+                  }`}
+                />
+                <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>
+                  Robô & Automações
+                </span>
+              </span>
+              {robotAlertsCount > 0 && !collapsed && (
+                <span
+                  className={`text-[11px] px-2 py-0.5 rounded-md font-bold tabular-nums shrink-0 ${getBadgeStyle(
+                    "amber",
+                    activeTab === "robo-automacoes"
+                  )}`}
+                >
+                  {robotAlertsCount}
+                </span>
+              )}
             </button>
           </div>
         </div>

@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   ArrowUpCircle,
   BookmarkCheck,
+  Database,
   Edit3,
   ExternalLink,
   History,
@@ -25,6 +26,7 @@ import {
   formatShortDate,
   sanitizeHttpUrl,
 } from "../data/seed";
+import { todayLocalISO } from "../lib/dates";
 import type {
   FinancialRecord,
   InventoryItem,
@@ -78,6 +80,7 @@ interface InventoryViewProps {
   onReserveStock: (payload: StockReservePayload) => void;
   onReleaseReservation: (itemId: string, reservationId: string) => void;
   onRegisterWarranty?: (warranty: Omit<SupplierWarranty, "id">) => void;
+  onOpenPriceBankLookup?: (initialQuery?: string) => void;
   initialFilter?: {
     key: number;
     lowStockOnly?: boolean;
@@ -130,6 +133,7 @@ export function InventoryView({
   onReserveStock,
   onReleaseReservation,
   onRegisterWarranty,
+  onOpenPriceBankLookup,
   initialFilter,
 }: InventoryViewProps) {
   const [searchTerm, setSearchTerm] = useState(initialFilter?.searchTerm || "");
@@ -208,7 +212,7 @@ export function InventoryView({
     garantiaFornecedor: "",
     garantiaPrazoValor: "12",
     garantiaPrazoUnidade: "Meses",
-    garantiaDataInicio: new Date().toISOString().slice(0, 10),
+    garantiaDataInicio: todayLocalISO(),
   });
 
   const [reserveModal, setReserveModal] = useState<{
@@ -365,13 +369,24 @@ export function InventoryView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateForm}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" /> Cadastrar Item no Estoque
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenPriceBankLookup && (
+            <button
+              type="button"
+              onClick={() => onOpenPriceBankLookup(searchTerm || "")}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+            >
+              <Database className="w-4 h-4 text-[#0077FF]" /> Consultar Banco de Preços
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" /> Cadastrar Item no Estoque
+          </button>
+        </div>
       </div>
 
       {/* 4 KPI CARDS */}
@@ -923,7 +938,7 @@ export function InventoryView({
                           garantiaFornecedor: item.fornecedorNome || "",
                           garantiaPrazoValor: "12",
                           garantiaPrazoUnidade: "Meses",
-                          garantiaDataInicio: new Date().toISOString().slice(0, 10),
+                          garantiaDataInicio: todayLocalISO(),
                         })
                       }
                       className="px-2 py-2 rounded-lg bg-rose-600 text-white text-[11px] font-bold text-center"
@@ -1155,7 +1170,7 @@ export function InventoryView({
                                   garantiaFornecedor: item.fornecedorNome || "",
                                   garantiaPrazoValor: "12",
                                   garantiaPrazoUnidade: "Meses",
-                                  garantiaDataInicio: new Date().toISOString().slice(0, 10),
+                                  garantiaDataInicio: todayLocalISO(),
                                 })
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
@@ -1395,7 +1410,7 @@ export function InventoryView({
               if (exitModal.possuiGarantia && onRegisterWarranty) {
                 const linkedTender = tenders.find((t) => t.id === exitModal.licitacaoId);
                 const prazoNum = Math.max(1, Number(exitModal.garantiaPrazoValor) || 12);
-                const start = exitModal.garantiaDataInicio || new Date().toISOString().slice(0, 10);
+                const start = exitModal.garantiaDataInicio || todayLocalISO();
                 onRegisterWarranty({
                   itemDescricao: `${qtd}x ${exitModal.item.nome}`,
                   fornecedor:

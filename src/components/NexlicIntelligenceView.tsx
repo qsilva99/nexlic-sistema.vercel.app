@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -28,6 +28,7 @@ import {
   type AssistantMessage,
   type AssistantProposedAction,
 } from "../lib/intelligenceContext";
+import { diffLocalDays, parseDateSafe, todayLocalISO, toLocalISO } from "../lib/dates";
 import type {
   ActiveRole,
   ArpContract,
@@ -48,9 +49,28 @@ import type {
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
 import { HomologatedPricesPanel } from "./HomologatedPricesPanel";
+import { NexlicDecisionPanel } from "./NexlicDecisionPanel";
+import {
+  AI_LONG_PROCESSING_HINT,
+  checkAiHealth,
+  safeParseApiResponse,
+} from "../lib/safeApiFetch";
+import type { PriceBankDataset } from "../lib/priceBank";
+import type {
+  ImportLocalPriceBankResult,
+  PriceBankCloudStatus,
+} from "../services/priceBankSync";
+import type {
+  DecisionAssessment,
+  DecisionHumanHistoryEntry,
+  DecisionWeights,
+  OfferAnalysisRecord,
+  PriceBankState,
+} from "../types";
 
 interface NexlicIntelligenceViewProps {
   activeRole: ActiveRole;
+  currentUserName?: string;
   company: CompanyProfile;
   tenders: Tender[];
   inventory: InventoryItem[];
@@ -64,6 +84,18 @@ interface NexlicIntelligenceViewProps {
   globalParams: GlobalParams;
   portalFees: PortalFee[];
   auditLogs?: AuditLog[];
+  offerAnalyses?: OfferAnalysisRecord[];
+  priceBank?: PriceBankDataset;
+  priceBankState?: PriceBankState;
+  priceBankCloudStatus?: PriceBankCloudStatus;
+  onImportLocalPriceBank?: () => Promise<ImportLocalPriceBankResult>;
+  onUpdatePriceBankState?: (next: PriceBankState) => void;
+  onSaveDecisionWeights?: (weights: DecisionWeights) => void;
+  onSaveTenderDecisionAssessment?: (
+    tenderId: string,
+    assessment: DecisionAssessment,
+    humanEntry?: DecisionHumanHistoryEntry
+  ) => void;
   apiFetch: (input: string, init?: RequestInit) => Promise<Response>;
   onLookupCnpj?: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onNavigate: (tab: TabId, tenderId?: string) => void;
@@ -128,6 +160,7 @@ const SEVERITY_STYLE: Record<"ok" | "atencao" | "critico", string> = {
 
 export function NexlicIntelligenceView({
   activeRole,
+  currentUserName = "Usuário NEXLIC",
   company,
   tenders,
   inventory,
@@ -141,6 +174,14 @@ export function NexlicIntelligenceView({
   globalParams,
   portalFees,
   auditLogs = [],
+  offerAnalyses = [],
+  priceBank,
+  priceBankState,
+  priceBankCloudStatus,
+  onImportLocalPriceBank,
+  onUpdatePriceBankState,
+  onSaveDecisionWeights,
+  onSaveTenderDecisionAssessment,
   apiFetch,
   onLookupCnpj,
   onNavigate,
@@ -150,18 +191,37 @@ export function NexlicIntelligenceView({
   const canViewFinance = activeRole === "admin" || activeRole === "financeiro";
   const isAdmin = activeRole === "admin";
 
-  const [intelSubTab, setIntelSubTab] = useState<"consultor" | "homologados">("consultor");
+  const [intelSubTab, setIntelSubTab] = useState<"consultor" | "homologados" | "decisao">("consultor");
   const [promptInput, setPromptInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [selectedReportId, setSelectedReportId] = useState<string>("resumo-72h");
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [activePrintableReport, setActivePrintableReport] = useState<AssistantMessage | null>(null);
+  const [aiKeyErrorBanner, setAiKeyErrorBanner] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void checkAiHealth().then((health) => {
+      if (!active || !health.online) return;
+      if (!health.aiConfigured || health.geminiReachable === false) {
+        setAiKeyErrorBanner(
+          health.geminiError ||
+            "Chave GEMINI_API_KEY ausente, inválida ou sem permissão no servidor. Verifique Settings > Secrets e reinicie o servidor."
+        );
+      } else {
+        setAiKeyErrorBanner(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const urgentTenders = useMemo(
     () =>
       tenders.filter((t) => {
-        const dt = new Date(t.dataSessao).getTime();
+        const dt = parseDateSafe(t.dataSessao)?.getTime() ?? NaN;
         if (!Number.isFinite(dt)) return false;
         const diffHours = (dt - Date.now()) / 3600000;
         return diffHours >= 0 && diffHours <= 72;
@@ -180,20 +240,23 @@ export function NexlicIntelligenceView({
     [inventory]
   );
 
-  const expiredOrExpiringDocs = useMemo(
-    () =>
-      complianceDocs.filter((doc) => {
-        if (!doc.validade) return true;
-        const ms = new Date(`${doc.validade.slice(0, 10)}T23:59:59`).getTime();
-        if (!Number.isFinite(ms)) return true;
-        return ms - Date.now() <= 15 * 86400000;
-      }),
-    [complianceDocs]
-  );
+  const expiredOrExpiringDocs = useMemo(() => {
+    const todayIso = todayLocalISO();
+    return complianceDocs.filter((doc) => {
+      if (!doc.validade) return true;
+      const days = diffLocalDays(toLocalISO(doc.validade), todayIso);
+      if (days === null) return true;
+      return days <= 15;
+    });
+  }, [complianceDocs]);
 
   const totalPendingPayables = canViewFinance
     ? financeiroLancamentos
-        .filter((l) => l.tipo === "pagar" && l.status === "Pendente")
+        .filter(
+          (l) =>
+            l.tipo === "pagar" &&
+            (l.status === "Pendente" || l.status === "Pendente de conciliação")
+        )
         .reduce((acc, l) => acc + (Number(l.valor) || 0), 0)
     : 0;
 
@@ -278,24 +341,10 @@ export function NexlicIntelligenceView({
         }),
       });
 
-      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!response.ok) {
-        const errorReason = String(payload.error || `HTTP ${response.status}`);
-        const fallback = buildLocalDeterministicDiagnostic(clean, contextSnapshot, errorReason);
-        const assistantMsg: AssistantMessage = {
-          id: `ast-${Date.now()}`,
-          role: "assistant",
-          createdAt: new Date().toISOString(),
-          ...fallback,
-          actionStatus: fallback.proposedAction ? "pending" : undefined,
-        };
-        setMessages((prev) => [...prev, assistantMsg]);
-        if (reportMode || assistantMsg.reportTitle) {
-          setActivePrintableReport(assistantMsg);
-        }
-        onNotifyToast?.("Assistente operou em modo diagnóstico local controlado.", "info");
-        return;
-      }
+      const payload = await safeParseApiResponse<Record<string, unknown>>(response, {
+        requiredFields: ["answer"],
+        defaultError: "Falha no servidor de IA.",
+      });
 
       const assistantMsg: AssistantMessage = {
         id: `ast-${Date.now()}`,
@@ -324,20 +373,31 @@ export function NexlicIntelligenceView({
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
+      setAiKeyErrorBanner(null);
       if (reportMode || assistantMsg.reportTitle) {
         setActivePrintableReport(assistantMsg);
       }
-    } catch {
+    } catch (err) {
+      const errorReason = err instanceof Error ? err.message : "sem conexão com servidor";
+      if (
+        /gemini_api_key|api_key_invalid|permission_denied|inválida|sem permissão|\b401\b|\b403\b/i.test(
+          errorReason
+        )
+      ) {
+        setAiKeyErrorBanner(errorReason);
+      }
+      onNotifyToast?.(`${errorReason} Diagnóstico local gerado com segurança.`, "error");
       const fallback = buildLocalDeterministicDiagnostic(
         clean,
         contextSnapshot,
-        "sem conexão com servidor"
+        errorReason
       );
       const assistantMsg: AssistantMessage = {
         id: `ast-${Date.now()}`,
         role: "assistant",
         createdAt: new Date().toISOString(),
         ...fallback,
+        actionStatus: fallback.proposedAction ? "pending" : undefined,
       };
       setMessages((prev) => [...prev, assistantMsg]);
       if (reportMode || assistantMsg.reportTitle) {
@@ -447,7 +507,18 @@ export function NexlicIntelligenceView({
               : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
           }`}
         >
-          Concorrentes e Preços Homologados
+          Banco de Preços &amp; PNCP
+        </button>
+        <button
+          type="button"
+          onClick={() => setIntelSubTab("decisao")}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            intelSubTab === "decisao"
+              ? "bg-[#041128] text-white"
+              : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
+          }`}
+        >
+          NEXLIC Decisão (Viabilidade)
         </button>
       </div>
 
@@ -456,9 +527,57 @@ export function NexlicIntelligenceView({
           apiFetch={apiFetch}
           onLookupCnpj={onLookupCnpj}
           onNotifyToast={(msg, type) => onNotifyToast?.(msg, type)}
+          activeRole={activeRole}
+          currentUserName={currentUserName}
+          priceBank={priceBank}
+          priceBankState={priceBankState}
+          priceBankCloudStatus={priceBankCloudStatus}
+          onImportLocalPriceBank={onImportLocalPriceBank}
+          onUpdatePriceBankState={onUpdatePriceBankState}
+        />
+      ) : intelSubTab === "decisao" ? (
+        <NexlicDecisionPanel
+          activeRole={activeRole}
+          currentUserName={currentUserName}
+          company={company}
+          tenders={tenders}
+          complianceDocs={complianceDocs}
+          suppliers={suppliers}
+          inventory={inventory}
+          arpContracts={arpContracts}
+          financialRecords={financialRecords}
+          bankAccounts={bankAccounts}
+          globalParams={globalParams}
+          portalFees={portalFees}
+          offerAnalyses={offerAnalyses}
+          priceBank={priceBank}
+          onSaveDecisionWeights={onSaveDecisionWeights}
+          onSaveTenderDecisionAssessment={onSaveTenderDecisionAssessment}
+          onNavigateToTender={(tid) => onNavigate("analisador", tid)}
+          onNotifyToast={onNotifyToast}
         />
       ) : (
         <>
+      {aiKeyErrorBanner && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 flex items-start gap-3 shadow-xs print:hidden"
+        >
+          <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-xs">
+            <strong className="block font-extrabold">
+              Serviço de IA Gemini indisponível neste servidor
+            </strong>
+            <p className="text-rose-900 leading-relaxed">{aiKeyErrorBanner}</p>
+            <p className="text-[11px] text-rose-800">
+              Confira <code className="font-mono font-bold">GEMINI_API_KEY</code> em{" "}
+              <strong>Settings &gt; Secrets</strong>, salve sem espaços/aspas e reinicie o servidor.
+              Enquanto isso, as consultas continuam com diagnóstico determinístico local.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* KPIs Reais Preservados */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 print:hidden">
         <button
@@ -753,7 +872,7 @@ export function NexlicIntelligenceView({
             {loading && (
               <div className="flex items-center gap-2 text-xs font-semibold text-[#0077FF] bg-white border border-slate-200 rounded-xl px-4 py-3 w-fit">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Analisando registros autorizados do NEXLIC...
+                {AI_LONG_PROCESSING_HINT}
               </div>
             )}
             <div ref={chatEndRef} />

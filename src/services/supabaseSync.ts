@@ -1,29 +1,59 @@
 import type { RealtimeChannel, SupabaseClient, User } from "@supabase/supabase-js";
 import { getSupabaseClient } from "../lib/supabaseClient";
+import { friendlyAuthError } from "../lib/supabaseDiagnostics";
 import { enrichAuditLog } from "../lib/auditUtils";
+import { todayLocalISO } from "../lib/dates";
 import type {
   ActiveRole,
+  ArpContract,
   AuditLog,
   BankAccountPJ,
   BankWebhookConfig,
   CompanyProfile,
   ComplianceDoc,
   ComplianceDocCategory,
+  DigitalCertificateInfo,
+  EmpresaOption,
   FinanceiroLancamento,
   FinancialRecord,
   GlobalParams,
   InventoryItem,
+  IssuedNfe,
   OfferAnalysisRecord,
+  PortalFee,
   RadarKeyword,
+  RadarOpportunity,
   RbacUser,
+  Supplier,
   SupplierWarranty,
   Tender,
 } from "../types";
+
+export const DEFAULT_EMPRESA_ID = "00000000-0000-0000-0000-000000000001";
+let activeEmpresaIdState: string = DEFAULT_EMPRESA_ID;
+
+export function getActiveEmpresaId(): string {
+  return activeEmpresaIdState || DEFAULT_EMPRESA_ID;
+}
+
+export function setActiveEmpresaId(empresaId?: string | null): void {
+  const clean = String(empresaId || "").trim();
+  activeEmpresaIdState = clean || DEFAULT_EMPRESA_ID;
+}
 
 export const SUPABASE_STORAGE_BUCKET = "documentos-nfs";
 
 export const BLOCKED_INACTIVE_USER_MESSAGE =
   "Acesso bloqueado: este cargo encontra-se VAGO ou inativo. Solicite liberação ao Administrador.";
+
+export function isMissingColumnError(error: unknown): boolean {
+  if (!error) return false;
+  const errObj = error as { code?: unknown; message?: unknown; details?: unknown };
+  const code = String(errObj.code || "").trim().toUpperCase();
+  if (code === "42703" || code === "PGRST204") return true;
+  const msg = `${String(errObj.message || "")} ${String(errObj.details || "")}`.toLowerCase();
+  return msg.includes("column") && (msg.includes("does not exist") || msg.includes("schema cache"));
+}
 
 export function isMissingTableError(error: unknown): boolean {
   if (!error) return false;
@@ -118,7 +148,9 @@ export async function signInWithSupabasePassword(
   });
 
   if (error || !data.user) {
-    throw new Error(error?.message || "E-mail ou senha inválidos no Supabase.");
+    throw new Error(
+      error ? friendlyAuthError(error) : "E-mail ou senha inválidos no Supabase."
+    );
   }
 
   const profile = await fetchUserProfileFromSupabase(client, data.user);
@@ -168,7 +200,23 @@ export async function sendSupabasePasswordResetEmail(email: string): Promise<voi
     redirectTo: window.location.origin,
   });
   if (error) {
-    throw new Error(`Erro ao enviar e-mail de recuperação: ${error.message}`);
+    throw new Error(friendlyAuthError(error));
+  }
+}
+
+export class ProfileLookupError extends Error {
+  readonly definitive: boolean;
+  readonly reasonCode: "PROFILE_NOT_FOUND" | "PROFILE_INACTIVE" | "PROFILE_TEMP_ERROR";
+
+  constructor(
+    message: string,
+    definitive: boolean,
+    reasonCode: "PROFILE_NOT_FOUND" | "PROFILE_INACTIVE" | "PROFILE_TEMP_ERROR"
+  ) {
+    super(message);
+    this.name = "ProfileLookupError";
+    this.definitive = definitive;
+    this.reasonCode = reasonCode;
   }
 }
 
@@ -183,13 +231,19 @@ export async function fetchUserProfileFromSupabase(
     .maybeSingle();
 
   if (error) {
-    throw new Error(`Erro ao consultar perfis_usuarios: ${error.message}`);
+    throw new ProfileLookupError(
+      `Erro temporário ao consultar perfis_usuarios: ${error.message}`,
+      false,
+      "PROFILE_TEMP_ERROR"
+    );
   }
 
   if (!data) {
     await client.auth.signOut().catch(() => {});
-    throw new Error(
-      "Acesso bloqueado: usuário sem cadastro ativo na tabela perfis_usuarios. Solicite liberação ao Administrador."
+    throw new ProfileLookupError(
+      "Acesso bloqueado: usuário sem cadastro ativo na tabela perfis_usuarios. Solicite liberação ao Administrador.",
+      true,
+      "PROFILE_NOT_FOUND"
     );
   }
 
@@ -206,10 +260,167 @@ export async function fetchUserProfileFromSupabase(
 
   if (profile.ativo !== true) {
     await client.auth.signOut().catch(() => {});
-    throw new Error(BLOCKED_INACTIVE_USER_MESSAGE);
+    throw new ProfileLookupError(BLOCKED_INACTIVE_USER_MESSAGE, true, "PROFILE_INACTIVE");
+  }
+
+  if (rawRow.empresa_id) {
+    setActiveEmpresaId(String(rawRow.empresa_id));
   }
 
   return profile;
+}
+
+export async function checkHasAnyAdminInSupabase(): Promise<{
+  hasAdmin: boolean | null;
+  source: "rpc" | "server" | "unknown";
+}> {
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client.rpc("nexlic_has_any_admin");
+      if (!error && typeof data === "boolean") {
+        return { hasAdmin: data, source: "rpc" };
+      }
+    } catch {
+      // Fallback to server endpoint
+    }
+  }
+  try {
+    const res = await fetch("/api/auth/bootstrap-status");
+    const raw = await res.text();
+    const parsed = raw ? (JSON.parse(raw) as { hasAdmin?: boolean | null }) : {};
+    if (typeof parsed.hasAdmin === "boolean") {
+      return { hasAdmin: parsed.hasAdmin, source: "server" };
+    }
+  } catch {
+    // Ignore
+  }
+  return { hasAdmin: null, source: "unknown" };
+}
+
+export async function bootstrapFirstAdminInSupabase(payload: {
+  nome?: string;
+  cargo?: string;
+  whatsapp?: string;
+}): Promise<RbacUser> {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error("Supabase não configurado.");
+  }
+  const { data: sessionData } = await client.auth.getSession();
+  const token = sessionData.session?.access_token;
+
+  const rpcRes = await client.rpc("nexlic_bootstrap_first_admin", {
+    p_nome: payload.nome?.trim() || null,
+    p_cargo: payload.cargo?.trim() || null,
+    p_whatsapp: payload.whatsapp?.trim() || null,
+  });
+
+  if (!rpcRes.error && rpcRes.data) {
+    const mapped = mapRowToSupabaseProfile(rpcRes.data as Record<string, unknown>);
+    setActiveEmpresaId(
+      String((rpcRes.data as Record<string, unknown>).empresa_id || DEFAULT_EMPRESA_ID)
+    );
+    return mapped;
+  }
+
+  if (token) {
+    const res = await fetch("/api/auth/bootstrap-admin", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const text = await res.text();
+    const parsed = text
+      ? (JSON.parse(text) as { profile?: Record<string, unknown>; error?: string })
+      : {};
+    if (!res.ok || !parsed.profile) {
+      throw new Error(parsed.error || rpcRes.error?.message || "Falha ao ativar administrador inicial.");
+    }
+    return mapRowToSupabaseProfile(parsed.profile);
+  }
+
+  throw new Error(rpcRes.error?.message || "Não foi possível ativar o administrador inicial.");
+}
+
+export async function fetchEmpresasFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<EmpresaOption[]> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return [];
+  try {
+    const { data, error } = await client
+      .from("empresas")
+      .select("*")
+      .order("criado_em", { ascending: true });
+    if (error || !data) return [];
+    return data.map((row) => {
+      const r = row as Record<string, unknown>;
+      return {
+        id: String(r.id || ""),
+        nome: String(r.nome || "Empresa"),
+        razaoSocial: r.razao_social ? String(r.razao_social) : undefined,
+        cnpj: r.cnpj ? String(r.cnpj) : undefined,
+        ativo: r.ativo !== false,
+        criadoEm: r.criado_em ? String(r.criado_em) : undefined,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function createEmpresaInSupabase(draft: {
+  nome: string;
+  razaoSocial?: string;
+  cnpj?: string;
+}): Promise<EmpresaOption> {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error("Conecte-se ao Supabase como Administrador.");
+  }
+  const { data, error } = await client
+    .from("empresas")
+    .insert({
+      nome: draft.nome.trim(),
+      razao_social: draft.razaoSocial?.trim() || draft.nome.trim(),
+      cnpj: draft.cnpj?.trim() || "",
+      ativo: true,
+    })
+    .select("*")
+    .single();
+  if (error || !data) {
+    throw new Error(error?.message || "Erro ao cadastrar empresa no Supabase.");
+  }
+  const r = data as Record<string, unknown>;
+  return {
+    id: String(r.id),
+    nome: String(r.nome),
+    razaoSocial: r.razao_social ? String(r.razao_social) : undefined,
+    cnpj: r.cnpj ? String(r.cnpj) : undefined,
+    ativo: r.ativo !== false,
+    criadoEm: r.criado_em ? String(r.criado_em) : undefined,
+  };
+}
+
+export async function switchActiveEmpresaInSupabase(empresaId: string): Promise<string> {
+  const client = getSupabaseClient();
+  if (!client) {
+    setActiveEmpresaId(empresaId);
+    return empresaId;
+  }
+  const { data, error } = await client.rpc("nexlic_switch_empresa", {
+    p_empresa_id: empresaId,
+  });
+  if (error) {
+    throw new Error(`Erro ao alternar empresa ativa: ${error.message}`);
+  }
+  const resolved = String(data || empresaId);
+  setActiveEmpresaId(resolved);
+  return resolved;
 }
 
 export async function fetchAllSupabaseProfiles(
@@ -575,7 +786,7 @@ export function mapRowToFinancialRecord(row: Record<string, unknown>): Financial
     impostosValor: Number(row.impostos_valor ?? extra.impostosValor ?? 0),
     statusRecebimento: String(row.status_recebimento ?? extra.statusRecebimento ?? "NF Emitida"),
     dataRegistro: String(
-      row.data_registro ?? extra.dataRegistro ?? new Date().toISOString().slice(0, 10)
+      row.data_registro ?? extra.dataRegistro ?? todayLocalISO()
     ),
     dataEmissao: extra.dataEmissao ? String(extra.dataEmissao) : undefined,
     dataEntregaAtesto:
@@ -627,7 +838,7 @@ export function mapFinancialRecordToRow(rec: FinancialRecord, userId?: string) {
     custo_participacao: Number(rec.custoParticipacao) || 0,
     impostos_valor: Number(rec.impostosValor) || 0,
     status_recebimento: rec.statusRecebimento || "NF Emitida",
-    data_registro: rec.dataRegistro || new Date().toISOString().slice(0, 10),
+    data_registro: rec.dataRegistro || todayLocalISO(),
     data_entrega_atesto: rec.dataEntregaAtesto || null,
     prazo_pagamento_dias:
       rec.prazoPagamentoDias !== undefined ? Number(rec.prazoPagamentoDias) : 30,
@@ -688,11 +899,13 @@ export function mapRowToFinanceiroLancamento(
     documentoRef: String(dados.documentoRef || ""),
     licitacaoId: dados.licitacaoId ? String(dados.licitacaoId) : undefined,
     numeroPregao: dados.numeroPregao ? String(dados.numeroPregao) : undefined,
-    dataVencimento: String(dados.dataVencimento || new Date().toISOString().slice(0, 10)),
+    dataVencimento: String(dados.dataVencimento || todayLocalISO()),
     dataLiquidacao: dados.dataLiquidacao ? String(dados.dataLiquidacao) : undefined,
     valor: Number(dados.valor) || 0,
     status:
-      dados.status === "Liquidado" || dados.status === "Cancelado"
+      dados.status === "Liquidado" ||
+      dados.status === "Cancelado" ||
+      dados.status === "Pendente de conciliação"
         ? dados.status
         : "Pendente",
     contaBancaria: String(dados.contaBancaria || "Banco do Brasil (001)"),
@@ -1015,12 +1228,18 @@ export const BANK_ACCOUNTS_CONFIG_ID = "cfg-contas-bancarias-pj";
 export const BANK_WEBHOOK_CONFIG_ID = "cfg-webhook-bancario-pj";
 export const COMPANY_PROFILE_CONFIG_ID = "cfg-company-profile";
 export const RADAR_KEYWORDS_CONFIG_ID = "cfg-radar-keywords";
+export const RADAR_WATCHLISTS_CONFIG_ID = "cfg-radar-watchlists";
+export const PRICE_BANK_CONFIG_ID = "cfg-price-bank-state";
+export const DECISION_WEIGHTS_CONFIG_ID = "cfg-decision-weights";
 
 const CONFIG_FINANCEIRO_IDS = new Set([
   BANK_ACCOUNTS_CONFIG_ID,
   BANK_WEBHOOK_CONFIG_ID,
   COMPANY_PROFILE_CONFIG_ID,
   RADAR_KEYWORDS_CONFIG_ID,
+  RADAR_WATCHLISTS_CONFIG_ID,
+  PRICE_BANK_CONFIG_ID,
+  DECISION_WEIGHTS_CONFIG_ID,
 ]);
 
 export const OFFER_ANALYSIS_PREFIX = "offer-analysis-";
@@ -1030,6 +1249,9 @@ const CONFIG_RECORD_KINDS = new Set([
   "bank_webhook",
   "company_profile",
   "radar_keywords",
+  "radar_watchlists",
+  "price_bank_state",
+  "decision_weights",
   "offer_analysis",
 ]);
 
@@ -1288,6 +1510,129 @@ export async function upsertBankWebhookInSupabase(webhook: BankWebhookConfig): P
   }
 }
 
+export async function fetchRadarWatchlistsFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<import("../types").RadarWatchlist[] | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("financeiro_lancamentos")
+      .select("dados")
+      .eq("id", RADAR_WATCHLISTS_CONFIG_ID)
+      .maybeSingle();
+    if (error || !data) return null;
+    const dados = ((data as Record<string, unknown>).dados as Record<string, unknown>) || {};
+    return Array.isArray(dados.watchlists)
+      ? (dados.watchlists as import("../types").RadarWatchlist[])
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertRadarWatchlistsInSupabase(
+  watchlists: import("../types").RadarWatchlist[]
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("financeiro_lancamentos").upsert({
+      id: RADAR_WATCHLISTS_CONFIG_ID,
+      dados: { recordKind: "radar_watchlists", watchlists },
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar watchlists do Radar no Supabase: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function fetchPriceBankStateFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<import("../types").PriceBankState | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("financeiro_lancamentos")
+      .select("dados")
+      .eq("id", PRICE_BANK_CONFIG_ID)
+      .maybeSingle();
+    if (error || !data) return null;
+    const dados = ((data as Record<string, unknown>).dados as Record<string, unknown>) || {};
+    return dados.priceBankState
+      ? (dados.priceBankState as import("../types").PriceBankState)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertPriceBankStateInSupabase(
+  priceBankState: import("../types").PriceBankState
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("financeiro_lancamentos").upsert({
+      id: PRICE_BANK_CONFIG_ID,
+      dados: { recordKind: "price_bank_state", priceBankState },
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar Banco de Preços no Supabase: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function fetchDecisionWeightsFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<import("../types").DecisionWeights | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("financeiro_lancamentos")
+      .select("dados")
+      .eq("id", DECISION_WEIGHTS_CONFIG_ID)
+      .maybeSingle();
+    if (error || !data) return null;
+    const dados = ((data as Record<string, unknown>).dados as Record<string, unknown>) || {};
+    return dados.decisionWeights
+      ? (dados.decisionWeights as import("../types").DecisionWeights)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertDecisionWeightsInSupabase(
+  decisionWeights: import("../types").DecisionWeights
+): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("financeiro_lancamentos").upsert({
+      id: DECISION_WEIGHTS_CONFIG_ID,
+      dados: { recordKind: "decision_weights", decisionWeights },
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar pesos de decisão no Supabase: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
 export async function upsertFinanceiroLancamentoInSupabase(
   item: FinanceiroLancamento
 ): Promise<void> {
@@ -1341,10 +1686,10 @@ export function mapRowToSupplierWarranty(row: Record<string, unknown>): Supplier
         ? dados.origemTipo
         : "compra",
     origemId: dados.origemId ? String(dados.origemId) : undefined,
-    dataInicio: String(dados.dataInicio || new Date().toISOString().slice(0, 10)),
+    dataInicio: String(dados.dataInicio || todayLocalISO()),
     prazoValor: Number(dados.prazoValor) || 12,
     prazoUnidade: dados.prazoUnidade === "Dias" ? "Dias" : "Meses",
-    dataFim: String(dados.dataFim || new Date().toISOString().slice(0, 10)),
+    dataFim: String(dados.dataFim || todayLocalISO()),
     observacao: dados.observacao ? String(dados.observacao) : undefined,
     criadoEm: row.atualizado_em ? String(row.atualizado_em) : dados.criadoEm,
   };
@@ -1506,6 +1851,410 @@ export async function deleteCertidaoInSupabase(docId: string): Promise<void> {
   }
 }
 
+// ============================================================================
+// MODULOS DEDICADOS MIGRADOS DO ANTIGO FIRESTORE (com empresa_id)
+// ============================================================================
+
+export function mapRowToSupplier(row: Record<string, unknown>): Supplier {
+  const dados = ((row.dados as Record<string, unknown>) || {}) as Partial<Supplier>;
+  return {
+    id: String(row.id || dados.id || ""),
+    razaoSocial: String(row.razao_social ?? dados.razaoSocial ?? ""),
+    nomeFantasia: String(row.nome_fantasia ?? dados.nomeFantasia ?? row.razao_social ?? ""),
+    cnpj: String(row.cnpj ?? dados.cnpj ?? ""),
+    categoria: String(row.categoria ?? dados.categoria ?? "Geral / Suprimentos"),
+    whatsapp: String(row.whatsapp ?? dados.whatsapp ?? ""),
+    cidadeUf: String(row.cidade_uf ?? dados.cidadeUf ?? "Brasil"),
+    prazoEntrega: String(row.prazo_entrega ?? dados.prazoEntrega ?? "A combinar"),
+    avaliacao: Number(row.avaliacao ?? dados.avaliacao ?? 5),
+    produtos: Array.isArray(row.produtos)
+      ? (row.produtos as Supplier["produtos"])
+      : Array.isArray(dados.produtos)
+        ? dados.produtos
+        : [],
+    ocorrencias: Array.isArray(row.ocorrencias)
+      ? (row.ocorrencias as Supplier["ocorrencias"])
+      : Array.isArray(dados.ocorrencias)
+        ? dados.ocorrencias
+        : [],
+  };
+}
+
+export async function fetchSuppliersFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<Supplier[] | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("fornecedores")
+      .select("*")
+      .eq("empresa_id", getActiveEmpresaId())
+      .order("nome_fantasia", { ascending: true });
+    if (error) {
+      if (isMissingTableError(error)) return null;
+      return null;
+    }
+    return (data || []).map((r) => mapRowToSupplier(r as Record<string, unknown>));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertSupplierInSupabase(supplier: Supplier): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("fornecedores").upsert({
+      id: supplier.id,
+      empresa_id: getActiveEmpresaId(),
+      razao_social: supplier.razaoSocial,
+      nome_fantasia: supplier.nomeFantasia,
+      cnpj: supplier.cnpj || "",
+      categoria: supplier.categoria || "",
+      whatsapp: supplier.whatsapp || "",
+      cidade_uf: supplier.cidadeUf || "",
+      prazo_entrega: supplier.prazoEntrega || "",
+      avaliacao: Number(supplier.avaliacao) || 5,
+      produtos: supplier.produtos || [],
+      ocorrencias: supplier.ocorrencias || [],
+      dados: supplier,
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar fornecedor em fornecedores: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function deleteSupplierInSupabase(supplierId: string): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("fornecedores").delete().eq("id", supplierId);
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao excluir fornecedor em fornecedores: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export function mapRowToPortalFee(row: Record<string, unknown>): PortalFee {
+  const dados = ((row.dados as Record<string, unknown>) || {}) as Partial<PortalFee>;
+  return {
+    id: String(row.id || dados.id || ""),
+    portal: String(row.portal ?? dados.portal ?? "Portal"),
+    tipo: row.tipo === "percentual" || dados.tipo === "percentual" ? "percentual" : "fixo",
+    valor: Number(row.valor ?? dados.valor ?? 0),
+    observacao: String(row.observacao ?? dados.observacao ?? ""),
+  };
+}
+
+export async function fetchPortalFeesFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<PortalFee[] | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("portal_fees")
+      .select("*")
+      .eq("empresa_id", getActiveEmpresaId())
+      .order("portal", { ascending: true });
+    if (error) return null;
+    return (data || []).map((r) => mapRowToPortalFee(r as Record<string, unknown>));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertPortalFeeInSupabase(fee: PortalFee): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("portal_fees").upsert({
+      id: fee.id,
+      empresa_id: getActiveEmpresaId(),
+      portal: fee.portal,
+      tipo: fee.tipo,
+      valor: Number(fee.valor) || 0,
+      observacao: fee.observacao || "",
+      dados: fee,
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar taxa em portal_fees: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export function mapRowToArpContract(row: Record<string, unknown>): ArpContract {
+  const dados = ((row.dados as Record<string, unknown>) || {}) as Partial<ArpContract>;
+  return {
+    id: String(row.id || dados.id || ""),
+    licitacaoId: row.licitacao_id ? String(row.licitacao_id) : dados.licitacaoId,
+    numeroAta: String(row.numero_ata ?? dados.numeroAta ?? ""),
+    numeroPregao: String(row.numero_pregao ?? dados.numeroPregao ?? ""),
+    orgao: String(row.orgao ?? dados.orgao ?? ""),
+    cnpjOrgao: row.cnpj_orgao ? String(row.cnpj_orgao) : dados.cnpjOrgao,
+    objeto: String(row.objeto ?? dados.objeto ?? ""),
+    categoria: row.categoria ? String(row.categoria) : dados.categoria,
+    dataAssinatura: String(row.data_assinatura ?? dados.dataAssinatura ?? ""),
+    dataVigenciaFim: String(row.data_vigencia_fim ?? dados.dataVigenciaFim ?? ""),
+    status: (row.status ?? dados.status ?? "Vigente") as ArpContract["status"],
+    itens: Array.isArray(row.itens)
+      ? (row.itens as ArpContract["itens"])
+      : Array.isArray(dados.itens)
+        ? dados.itens
+        : [],
+    empenhosParciais: Array.isArray(row.empenhos_parciais)
+      ? (row.empenhos_parciais as ArpContract["empenhosParciais"])
+      : Array.isArray(dados.empenhosParciais)
+        ? dados.empenhosParciais
+        : [],
+  };
+}
+
+export async function fetchArpContractsFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<ArpContract[] | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("atas_contratos")
+      .select("*")
+      .eq("empresa_id", getActiveEmpresaId())
+      .order("atualizado_em", { ascending: false });
+    if (error) return null;
+    return (data || []).map((r) => mapRowToArpContract(r as Record<string, unknown>));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertArpContractInSupabase(contract: ArpContract): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("atas_contratos").upsert({
+      id: contract.id,
+      empresa_id: getActiveEmpresaId(),
+      licitacao_id: contract.licitacaoId || null,
+      numero_ata: contract.numeroAta,
+      numero_pregao: contract.numeroPregao || "",
+      orgao: contract.orgao,
+      cnpj_orgao: contract.cnpjOrgao || null,
+      objeto: contract.objeto || "",
+      categoria: contract.categoria || null,
+      data_assinatura: contract.dataAssinatura || "",
+      data_vigencia_fim: contract.dataVigenciaFim || "",
+      status: contract.status,
+      itens: contract.itens || [],
+      empenhos_parciais: contract.empenhosParciais || [],
+      dados: contract,
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar Ata ARP em atas_contratos: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function deleteArpContractInSupabase(contractId: string): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("atas_contratos").delete().eq("id", contractId);
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao excluir Ata ARP: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export function mapRowToIssuedNfe(row: Record<string, unknown>): IssuedNfe {
+  const dados = ((row.dados as Record<string, unknown>) || {}) as Partial<IssuedNfe>;
+  return {
+    ...(dados as IssuedNfe),
+    id: String(row.id || dados.id || ""),
+    numero: String(row.numero ?? dados.numero ?? ""),
+    serie: String(row.serie ?? dados.serie ?? "1"),
+    status: (row.status ?? dados.status ?? "Emitida (Pronta p/ SEFAZ)") as IssuedNfe["status"],
+    licitacaoId: String(row.licitacao_id ?? dados.licitacaoId ?? ""),
+    valorTotal: Number(row.valor_total ?? dados.valorTotal ?? 0),
+  };
+}
+
+export async function fetchIssuedNfesFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<IssuedNfe[] | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("nfes_emitidas")
+      .select("*")
+      .eq("empresa_id", getActiveEmpresaId())
+      .order("atualizado_em", { ascending: false });
+    if (error) return null;
+    return (data || []).map((r) => mapRowToIssuedNfe(r as Record<string, unknown>));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertIssuedNfeInSupabase(nfe: IssuedNfe): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("nfes_emitidas").upsert({
+      id: nfe.id,
+      empresa_id: getActiveEmpresaId(),
+      numero: nfe.numero,
+      serie: nfe.serie || "1",
+      status: nfe.status,
+      licitacao_id: nfe.licitacaoId || null,
+      valor_total: Number(nfe.valorTotal) || 0,
+      dados: nfe,
+      atualizado_em: new Date().toISOString(),
+    });
+    if (error && !isMissingTableError(error)) {
+      throw new Error(`Erro ao salvar NF-e emitida no Supabase: ${error.message}`);
+    }
+  } catch (err) {
+    if (isMissingTableError(err)) return;
+    throw err;
+  }
+}
+
+export async function fetchEmpresaConfigRecordFromSupabase(
+  providedClient?: SupabaseClient
+): Promise<{
+  company?: CompanyProfile;
+  globalParams?: GlobalParams;
+  monthlyBillingGoal?: number;
+  monthlyProfitGoal?: number;
+  radarKeywords?: RadarKeyword[];
+  radarWatchlists?: import("../types").RadarWatchlist[];
+  radarFavorites?: RadarOpportunity[];
+  priceBankState?: import("../types").PriceBankState;
+  decisionWeights?: import("../types").DecisionWeights;
+  bankWebhookConfig?: BankWebhookConfig;
+  certificateMeta?: DigitalCertificateInfo | null;
+} | null> {
+  const client = providedClient || getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from("empresa_configs_seguras")
+      .select("*")
+      .eq("empresa_id", getActiveEmpresaId())
+      .maybeSingle();
+
+    const row = (!error && data ? data : null) as Record<string, unknown> | null;
+    if (!row) {
+      const direct = await client
+        .from("empresa_configs")
+        .select("*")
+        .eq("empresa_id", getActiveEmpresaId())
+        .maybeSingle();
+      if (direct.error || !direct.data) return null;
+      return mapRowToEmpresaConfig(direct.data as Record<string, unknown>);
+    }
+    return mapRowToEmpresaConfig(row);
+  } catch {
+    return null;
+  }
+}
+
+function mapRowToEmpresaConfig(row: Record<string, unknown>) {
+  return {
+    company:
+      row.company_profile && Object.keys(row.company_profile as object).length > 0
+        ? (row.company_profile as CompanyProfile)
+        : undefined,
+    globalParams:
+      row.global_params && Object.keys(row.global_params as object).length > 0
+        ? (row.global_params as GlobalParams)
+        : undefined,
+    monthlyBillingGoal:
+      row.monthly_billing_goal != null ? Number(row.monthly_billing_goal) : undefined,
+    monthlyProfitGoal:
+      row.monthly_profit_goal != null ? Number(row.monthly_profit_goal) : undefined,
+    radarKeywords: Array.isArray(row.radar_keywords)
+      ? (row.radar_keywords as RadarKeyword[])
+      : undefined,
+    radarWatchlists: Array.isArray(row.radar_watchlists)
+      ? (row.radar_watchlists as import("../types").RadarWatchlist[])
+      : undefined,
+    radarFavorites: Array.isArray(row.radar_favorites)
+      ? (row.radar_favorites as RadarOpportunity[])
+      : undefined,
+    priceBankState:
+      row.price_bank_state && Object.keys(row.price_bank_state as object).length > 0
+        ? (row.price_bank_state as import("../types").PriceBankState)
+        : undefined,
+    decisionWeights:
+      row.decision_weights && Object.keys(row.decision_weights as object).length > 0
+        ? (row.decision_weights as import("../types").DecisionWeights)
+        : undefined,
+    bankWebhookConfig:
+      row.bank_webhook_config && Object.keys(row.bank_webhook_config as object).length > 0
+        ? (row.bank_webhook_config as BankWebhookConfig)
+        : undefined,
+    certificateMeta:
+      row.certificado_digital_meta !== undefined
+        ? (row.certificado_digital_meta as DigitalCertificateInfo | null)
+        : undefined,
+  };
+}
+
+export async function upsertEmpresaConfigPatchInSupabase(patch: {
+  company_profile?: CompanyProfile;
+  global_params?: GlobalParams;
+  monthly_billing_goal?: number;
+  monthly_profit_goal?: number;
+  radar_keywords?: RadarKeyword[];
+  radar_watchlists?: import("../types").RadarWatchlist[];
+  radar_favorites?: RadarOpportunity[];
+  price_bank_state?: import("../types").PriceBankState;
+  decision_weights?: import("../types").DecisionWeights;
+  bank_webhook_config?: BankWebhookConfig;
+  certificado_digital_meta?: DigitalCertificateInfo | null;
+}): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    const { error } = await client.from("empresa_configs").upsert(
+      {
+        empresa_id: getActiveEmpresaId(),
+        ...patch,
+        atualizado_em: new Date().toISOString(),
+      },
+      { onConflict: "empresa_id" }
+    );
+    if (error && !isMissingTableError(error)) {
+      console.warn("[Supabase] upsertEmpresaConfigPatchInSupabase:", error.message);
+    }
+  } catch {
+    // Non-blocking fallback when 002 migration not yet executed
+  }
+}
+
 export async function seedLocalWorkspaceToSupabase(payload: {
   tenders: Tender[];
   inventory: InventoryItem[];
@@ -1588,6 +2337,32 @@ export interface SupabaseRealtimeHandlers {
   onBankWebhookSync?: (webhook: BankWebhookConfig) => void;
   onCompanyProfileSync?: (company: CompanyProfile, globalParams?: GlobalParams) => void;
   onRadarKeywordsSync?: (keywords: RadarKeyword[]) => void;
+  onRadarWatchlistsSync?: (watchlists: import("../types").RadarWatchlist[]) => void;
+  onRadarFavoritesSync?: (favorites: RadarOpportunity[]) => void;
+  onGoalsSync?: (billingGoal?: number, profitGoal?: number) => void;
+  onCertificateMetaSync?: (meta: DigitalCertificateInfo | null) => void;
+  onPriceBankSync?: (state: import("../types").PriceBankState) => void;
+  onDecisionWeightsSync?: (weights: import("../types").DecisionWeights) => void;
+  onSupplierChange?: (
+    eventType: "INSERT" | "UPDATE" | "DELETE",
+    row?: Supplier,
+    deletedId?: string
+  ) => void;
+  onPortalFeeChange?: (
+    eventType: "INSERT" | "UPDATE" | "DELETE",
+    row?: PortalFee,
+    deletedId?: string
+  ) => void;
+  onArpContractChange?: (
+    eventType: "INSERT" | "UPDATE" | "DELETE",
+    row?: ArpContract,
+    deletedId?: string
+  ) => void;
+  onIssuedNfeChange?: (
+    eventType: "INSERT" | "UPDATE" | "DELETE",
+    row?: IssuedNfe,
+    deletedId?: string
+  ) => void;
   onWarrantyChange?: (
     eventType: "INSERT" | "UPDATE" | "DELETE",
     row?: SupplierWarranty,
@@ -1757,6 +2532,28 @@ export function subscribeSupabaseRealtime(
           }
           return;
         }
+        if (rec.id === RADAR_WATCHLISTS_CONFIG_ID || dados.recordKind === "radar_watchlists") {
+          if (Array.isArray(dados.watchlists) && handlers.onRadarWatchlistsSync) {
+            handlers.onRadarWatchlistsSync(
+              dados.watchlists as import("../types").RadarWatchlist[]
+            );
+          }
+          return;
+        }
+        if (rec.id === PRICE_BANK_CONFIG_ID || dados.recordKind === "price_bank_state") {
+          if (dados.priceBankState && handlers.onPriceBankSync) {
+            handlers.onPriceBankSync(dados.priceBankState as import("../types").PriceBankState);
+          }
+          return;
+        }
+        if (rec.id === DECISION_WEIGHTS_CONFIG_ID || dados.recordKind === "decision_weights") {
+          if (dados.decisionWeights && handlers.onDecisionWeightsSync) {
+            handlers.onDecisionWeightsSync(
+              dados.decisionWeights as import("../types").DecisionWeights
+            );
+          }
+          return;
+        }
         if (!handlers.onFinanceiroLancamentoChange) return;
         const row = mapRowToFinanceiroLancamento(rec);
         if (row.id) handlers.onFinanceiroLancamentoChange(payload.eventType, row);
@@ -1788,6 +2585,97 @@ export function subscribeSupabaseRealtime(
         }
         const row = mapRowToComplianceDoc((payload.new || {}) as Record<string, unknown>);
         if (row.id) handlers.onCertidaoChange(payload.eventType, row);
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "fornecedores" },
+      (payload) => {
+        if (!handlers.onSupplierChange) return;
+        if (payload.eventType === "DELETE") {
+          const oldId = String((payload.old as Record<string, unknown>)?.id || "");
+          if (oldId) handlers.onSupplierChange("DELETE", undefined, oldId);
+          return;
+        }
+        const row = mapRowToSupplier((payload.new || {}) as Record<string, unknown>);
+        if (row.id) handlers.onSupplierChange(payload.eventType, row);
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "portal_fees" },
+      (payload) => {
+        if (!handlers.onPortalFeeChange) return;
+        if (payload.eventType === "DELETE") {
+          const oldId = String((payload.old as Record<string, unknown>)?.id || "");
+          if (oldId) handlers.onPortalFeeChange("DELETE", undefined, oldId);
+          return;
+        }
+        const row = mapRowToPortalFee((payload.new || {}) as Record<string, unknown>);
+        if (row.id) handlers.onPortalFeeChange(payload.eventType, row);
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "atas_contratos" },
+      (payload) => {
+        if (!handlers.onArpContractChange) return;
+        if (payload.eventType === "DELETE") {
+          const oldId = String((payload.old as Record<string, unknown>)?.id || "");
+          if (oldId) handlers.onArpContractChange("DELETE", undefined, oldId);
+          return;
+        }
+        const row = mapRowToArpContract((payload.new || {}) as Record<string, unknown>);
+        if (row.id) handlers.onArpContractChange(payload.eventType, row);
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "nfes_emitidas" },
+      (payload) => {
+        if (!handlers.onIssuedNfeChange) return;
+        if (payload.eventType === "DELETE") {
+          const oldId = String((payload.old as Record<string, unknown>)?.id || "");
+          if (oldId) handlers.onIssuedNfeChange("DELETE", undefined, oldId);
+          return;
+        }
+        const row = mapRowToIssuedNfe((payload.new || {}) as Record<string, unknown>);
+        if (row.id) handlers.onIssuedNfeChange(payload.eventType, row);
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "empresa_configs" },
+      (payload) => {
+        if (payload.eventType === "DELETE") return;
+        const parsed = mapRowToEmpresaConfig((payload.new || {}) as Record<string, unknown>);
+        if (parsed.company && handlers.onCompanyProfileSync) {
+          handlers.onCompanyProfileSync(parsed.company, parsed.globalParams);
+        }
+        if (parsed.radarKeywords && handlers.onRadarKeywordsSync) {
+          handlers.onRadarKeywordsSync(parsed.radarKeywords);
+        }
+        if (parsed.radarWatchlists && handlers.onRadarWatchlistsSync) {
+          handlers.onRadarWatchlistsSync(parsed.radarWatchlists);
+        }
+        if (parsed.radarFavorites && handlers.onRadarFavoritesSync) {
+          handlers.onRadarFavoritesSync(parsed.radarFavorites);
+        }
+        if (
+          (parsed.monthlyBillingGoal !== undefined || parsed.monthlyProfitGoal !== undefined) &&
+          handlers.onGoalsSync
+        ) {
+          handlers.onGoalsSync(parsed.monthlyBillingGoal, parsed.monthlyProfitGoal);
+        }
+        if (parsed.certificateMeta !== undefined && handlers.onCertificateMetaSync) {
+          handlers.onCertificateMetaSync(parsed.certificateMeta);
+        }
+        if (parsed.priceBankState && handlers.onPriceBankSync) {
+          handlers.onPriceBankSync(parsed.priceBankState);
+        }
+        if (parsed.decisionWeights && handlers.onDecisionWeightsSync) {
+          handlers.onDecisionWeightsSync(parsed.decisionWeights);
+        }
       }
     )
     .subscribe((status) => {
