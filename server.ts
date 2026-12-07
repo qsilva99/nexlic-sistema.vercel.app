@@ -25,6 +25,8 @@ import { createPncpRouter } from "./server/routes/pncp.ts";
 import { createReceitaRouter } from "./server/routes/receita.ts";
 import { createRobotRouter } from "./server/routes/robot.ts";
 import { createSystemCheckRouter } from "./server/routes/systemCheck.ts";
+import { createConnectorsRouter } from "./server/routes/connectors.ts";
+import { createNotificationsRouter } from "./server/routes/notifications.ts";
 import { createWebhooksRouter } from "./server/routes/webhooks.ts";
 import type { AuthenticatedRequest } from "./server/types.ts";
 
@@ -111,6 +113,8 @@ async function startServer() {
   app.use("/api", createRobotRouter());
   app.use("/api", createCertificateRouter());
   app.use("/api", createReceitaRouter());
+  app.use("/api", createConnectorsRouter());
+  app.use("/api", createNotificationsRouter());
   app.use("/api", createSystemCheckRouter());
 
   // Qualquer /api ou /api/* não atendido acima sempre retorna 404 JSON (nunca cai no fallback HTML/SPA)

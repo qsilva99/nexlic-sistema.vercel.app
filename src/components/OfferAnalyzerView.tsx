@@ -23,6 +23,7 @@ import {
   Upload,
 } from "lucide-react";
 import { formatCurrency } from "../data/seed";
+import { extractReadableTextFromUploadFile } from "../lib/docxTextReader";
 import { evaluateEditalCrossCheck } from "../lib/editalCrossCheck";
 import { AI_LONG_PROCESSING_HINT, safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
@@ -193,16 +194,35 @@ export function OfferAnalyzerView({
   const canViewFinancial = activeRole !== "tecnico";
   const analyzing = analyzingMode !== null;
 
-  const handlePdfUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handlePdfUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg("O PDF do edital deve ter no máximo 10 MB.");
+      setErrorMsg("O arquivo do edital deve ter no máximo 10 MB.");
       return;
     }
-    setPdfFileName(file.name);
     setErrorMsg(null);
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".docx") || lower.endsWith(".txt") || file.type === "text/plain") {
+      try {
+        const extracted = await extractReadableTextFromUploadFile(file);
+        if (!extracted || extracted.trim().length < 25) {
+          setErrorMsg("Não foi possível extrair texto suficiente deste arquivo DOCX/TXT.");
+          return;
+        }
+        setRawText(extracted);
+        setPdfFileName(file.name);
+        setPdfBase64("");
+        setSourceMode("texto");
+        onNotifyToast?.(`Texto extraído de "${file.name}" e carregado para análise.`, "success");
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Falha ao ler arquivo DOCX/TXT.");
+      }
+      return;
+    }
+
+    setPdfFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
       setPdfBase64(String(reader.result || ""));
@@ -409,6 +429,25 @@ export function OfferAnalyzerView({
           : "",
         exclusividadeMeEpp: a.exclusividadeMeEpp ? String(a.exclusividadeMeEpp) : "",
         riscos: Array.isArray(a.riscos) ? a.riscos.map(String) : [],
+        clausulasRestritivas: Array.isArray(a.clausulasRestritivas)
+          ? a.clausulasRestritivas.map(String)
+          : [],
+        multasPenalidades: Array.isArray(a.multasPenalidades)
+          ? a.multasPenalidades.map(String)
+          : [],
+        camposIncertos: Array.isArray(a.camposIncertos)
+          ? a.camposIncertos.map((item) =>
+              typeof item === "string"
+                ? { campo: "Conferência", motivo: item }
+                : {
+                    campo: String((item as { campo?: unknown }).campo || "Campo"),
+                    motivo: String((item as { motivo?: unknown }).motivo || ""),
+                    trecho: (item as { trecho?: unknown }).trecho
+                      ? String((item as { trecho?: unknown }).trecho)
+                      : undefined,
+                  }
+            )
+          : [],
         citacoesFonte: Array.isArray(a.citacoesFonte)
           ? (a.citacoesFonte as OfferAnalysisRecord["citacoesFonte"])
           : [],
@@ -645,7 +684,7 @@ export function OfferAnalyzerView({
                 : "bg-slate-50 text-slate-700 border-slate-300"
             }`}
           >
-            <Upload className="w-3.5 h-3.5" /> Enviar PDF do Edital
+            <Upload className="w-3.5 h-3.5" /> Enviar PDF / DOCX / TXT
           </button>
           <button
             type="button"
@@ -680,12 +719,12 @@ export function OfferAnalyzerView({
             <label className="block p-5 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-center cursor-pointer space-y-1">
               <Upload className="w-6 h-6 text-[#005FCC] mx-auto" />
               <span className="block text-xs font-bold text-slate-800">
-                {pdfFileName || "Clique para enviar o PDF oficial do Edital (máx. 10 MB)"}
+                {pdfFileName || "Clique para enviar o PDF, DOCX ou TXT do Edital (máx. 10 MB)"}
               </span>
               <input
                 type="file"
-                accept="application/pdf,.pdf"
-                onChange={handlePdfUpload}
+                accept="application/pdf,.pdf,.docx,.txt,text/plain"
+                onChange={(e) => void handlePdfUpload(e)}
                 className="hidden"
               />
             </label>
@@ -1084,6 +1123,68 @@ export function OfferAnalyzerView({
               </ul>
             )}
           </div>
+
+          {/* CLÁUSULAS RESTRITIVAS, MULTAS/PENALIDADES & CAMPOS INCERTOS */}
+          {((activeAnalysis.clausulasRestritivas && activeAnalysis.clausulasRestritivas.length > 0) ||
+            (activeAnalysis.multasPenalidades && activeAnalysis.multasPenalidades.length > 0) ||
+            (activeAnalysis.camposIncertos && activeAnalysis.camposIncertos.length > 0)) && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+              <div className="bg-white p-4 rounded-2xl border border-rose-200 space-y-2">
+                <h4 className="font-bold text-rose-900 flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 text-rose-600" />
+                  Cláusulas Restritivas / Impugnáveis ({activeAnalysis.clausulasRestritivas?.length || 0})
+                </h4>
+                {activeAnalysis.clausulasRestritivas && activeAnalysis.clausulasRestritivas.length > 0 ? (
+                  <ul className="space-y-1.5 list-disc pl-4 text-rose-950">
+                    {activeAnalysis.clausulasRestritivas.map((c, idx) => (
+                      <li key={idx}>{c}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">Nenhuma cláusula restritiva destacada.</p>
+                )}
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-amber-200 space-y-2">
+                <h4 className="font-bold text-amber-950 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600" />
+                  Multas e Penalidades ({activeAnalysis.multasPenalidades?.length || 0})
+                </h4>
+                {activeAnalysis.multasPenalidades && activeAnalysis.multasPenalidades.length > 0 ? (
+                  <ul className="space-y-1.5 list-disc pl-4 text-amber-950">
+                    {activeAnalysis.multasPenalidades.map((m, idx) => (
+                      <li key={idx}>{m}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">Nenhuma penalidade específica isolada.</p>
+                )}
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-blue-200 space-y-2">
+                <h4 className="font-bold text-[#041128] flex items-center gap-1.5">
+                  <FileSearch className="w-4 h-4 text-[#005FCC]" />
+                  Campos Incertos (Conferência Humana) ({activeAnalysis.camposIncertos?.length || 0})
+                </h4>
+                {activeAnalysis.camposIncertos && activeAnalysis.camposIncertos.length > 0 ? (
+                  <ul className="space-y-1.5 list-disc pl-4 text-slate-700">
+                    {activeAnalysis.camposIncertos.map((ci, idx) => (
+                      <li key={idx}>
+                        <strong className="text-slate-900">{ci.campo}:</strong> {ci.motivo}
+                        {ci.trecho ? (
+                          <span className="block text-[11px] text-slate-500">
+                            Trecho: &ldquo;{ci.trecho}&rdquo;
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">Sem campos sinalizados como incertos.</p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* ITENS EXTRAÍDOS COM CRUZAMENTO DE ESTOQUE & FORNECEDORES */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">

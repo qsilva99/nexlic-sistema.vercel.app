@@ -6,4 +6,5 @@ export {
   type SupplierAutoRegisterInfo,
 } from "../../components/PurchasesView";
 export { NfeBillingView } from "../../components/NfeBillingView";
+export { ExecutiveBiView } from "../../components/ExecutiveBiView";
 export { PendingFinancialDeletionsPanel } from "../../components/PendingFinancialDeletionsPanel";

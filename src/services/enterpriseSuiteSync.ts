@@ -53,6 +53,23 @@ export function normalizeEnterpriseSuiteState(
     corporateDocs: Array.isArray(raw.corporateDocs) ? raw.corporateDocs : [],
     competitiveOutcomes: Array.isArray(raw.competitiveOutcomes) ? raw.competitiveOutcomes : [],
     strategicGoals: Array.isArray(raw.strategicGoals) ? raw.strategicGoals : [],
+    riskAssessments: Array.isArray(raw.riskAssessments) ? raw.riskAssessments : [],
+    marginSimulations: Array.isArray(raw.marginSimulations) ? raw.marginSimulations : [],
+    commercialProposals: Array.isArray(raw.commercialProposals) ? raw.commercialProposals : [],
+    radarHistory: Array.isArray(raw.radarHistory) ? raw.radarHistory : [],
+    sanctionsChecks: Array.isArray(raw.sanctionsChecks) ? raw.sanctionsChecks : [],
+    lgpdConfig:
+      raw.lgpdConfig && typeof raw.lgpdConfig === "object"
+        ? {
+            encarregadoDpo: String(raw.lgpdConfig.encarregadoDpo || ""),
+            emailDpo: String(raw.lgpdConfig.emailDpo || ""),
+            retencaoDiasLogs: Number(raw.lgpdConfig.retencaoDiasLogs) || 1825,
+            retencaoDiasPropostas: Number(raw.lgpdConfig.retencaoDiasPropostas) || 1825,
+            anonimizarDadosPessoaisExport: raw.lgpdConfig.anonimizarDadosPessoaisExport !== false,
+            ultimoChecklistEm: raw.lgpdConfig.ultimoChecklistEm,
+            observacoesPolitica: raw.lgpdConfig.observacoesPolitica,
+          }
+        : base.lgpdConfig,
     updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : base.updatedAt,
   };
 }
@@ -80,7 +97,7 @@ export async function fetchEnterpriseSuiteFromSupabase(
       }
     }
 
-    // 2) Tenta enriquecer com as tabelas dedicadas da migration 006 caso já tenham sido criadas
+    // 2) Tenta enriquecer com as tabelas dedicadas das migrations 006 e 007 caso já tenham sido criadas
     const safeFetchDados = async <T>(table: string): Promise<T[] | null> => {
       try {
         const res = await client
@@ -99,7 +116,22 @@ export async function fetchEnterpriseSuiteFromSupabase(
       }
     };
 
-    const [orgs, procs, deliveries, tickets, products, docs, comps, goals] = await Promise.all([
+    const [
+      orgs,
+      procs,
+      deliveries,
+      tickets,
+      products,
+      docs,
+      comps,
+      goals,
+      risks,
+      margins,
+      proposals,
+      radarHist,
+      sanctions,
+      lgpdRows,
+    ] = await Promise.all([
       safeFetchDados<EnterpriseSuiteState["publicOrgs"][number]>("orgaos_publicos_crm"),
       safeFetchDados<EnterpriseSuiteState["legalProcedures"][number]>("recursos_juridicos"),
       safeFetchDados<EnterpriseSuiteState["logisticsDeliveries"][number]>("logistica_entregas"),
@@ -108,6 +140,12 @@ export async function fetchEnterpriseSuiteFromSupabase(
       safeFetchDados<EnterpriseSuiteState["corporateDocs"][number]>("documentos_corporativos"),
       safeFetchDados<EnterpriseSuiteState["competitiveOutcomes"][number]>("inteligencia_competitiva"),
       safeFetchDados<EnterpriseSuiteState["strategicGoals"][number]>("metas_estrategicas"),
+      safeFetchDados<NonNullable<EnterpriseSuiteState["riskAssessments"]>[number]>("analises_risco_editais"),
+      safeFetchDados<NonNullable<EnterpriseSuiteState["marginSimulations"]>[number]>("simulacoes_margem"),
+      safeFetchDados<NonNullable<EnterpriseSuiteState["commercialProposals"]>[number]>("propostas_comerciais"),
+      safeFetchDados<NonNullable<EnterpriseSuiteState["radarHistory"]>[number]>("radar_historico_buscas"),
+      safeFetchDados<NonNullable<EnterpriseSuiteState["sanctionsChecks"]>[number]>("compliance_sanctions_logs"),
+      safeFetchDados<NonNullable<EnterpriseSuiteState["lgpdConfig"]>>("lgpd_politicas_empresa"),
     ]);
 
     const base = snapshotState || createEmptyEnterpriseSuiteState();
@@ -121,6 +159,12 @@ export async function fetchEnterpriseSuiteFromSupabase(
       corporateDocs: docs && docs.length > 0 ? docs : base.corporateDocs,
       competitiveOutcomes: comps && comps.length > 0 ? comps : base.competitiveOutcomes,
       strategicGoals: goals && goals.length > 0 ? goals : base.strategicGoals,
+      riskAssessments: risks && risks.length > 0 ? risks : base.riskAssessments || [],
+      marginSimulations: margins && margins.length > 0 ? margins : base.marginSimulations || [],
+      commercialProposals: proposals && proposals.length > 0 ? proposals : base.commercialProposals || [],
+      radarHistory: radarHist && radarHist.length > 0 ? radarHist : base.radarHistory || [],
+      sanctionsChecks: sanctions && sanctions.length > 0 ? sanctions : base.sanctionsChecks || [],
+      lgpdConfig: lgpdRows && lgpdRows.length > 0 ? lgpdRows[0] : base.lgpdConfig,
     };
   } catch {
     return null;
@@ -137,7 +181,6 @@ export async function persistEnterpriseSuiteToSupabase(
   const nowIso = new Date().toISOString();
 
   try {
-    // Persiste snapshot em empresa_configs quando coluna existir
     await client
       .from("empresa_configs")
       .upsert(
@@ -150,16 +193,14 @@ export async function persistEnterpriseSuiteToSupabase(
       )
       .then(({ error }) => {
         if (error && !isMissingTableError(error)) {
-          // Ignora silenciosamente se a coluna enterprise_suite_state ainda não foi aplicada na migration 006
+          // Non-fatal
         }
       });
 
-    // Sincroniza tabelas dedicadas (não falha se migration 006 ainda não tiver sido aplicada)
     const upsertRows = async (table: string, rows: Array<Record<string, unknown>>) => {
       if (rows.length === 0) return;
       const { error } = await client.from(table).upsert(rows);
       if (error && !isMissingTableError(error)) {
-        // Non-blocking warning only
         console.warn(`[Supabase] ${table}:`, error.message);
       }
     };
@@ -278,8 +319,95 @@ export async function persistEnterpriseSuiteToSupabase(
           atualizado_em: nowIso,
         }))
       ),
+      upsertRows(
+        "analises_risco_editais",
+        (state.riskAssessments || []).map((r) => ({
+          id: r.id,
+          empresa_id: targetEmpresaId,
+          licitacao_id: r.licitacaoId,
+          numero_pregao: r.numeroPregao,
+          score_global: Number(r.scoreGlobal) || 0,
+          nivel_geral: r.nivelGeral,
+          dados: r,
+          atualizado_em: nowIso,
+        }))
+      ),
+      upsertRows(
+        "simulacoes_margem",
+        (state.marginSimulations || []).map((m) => ({
+          id: m.id,
+          empresa_id: targetEmpresaId,
+          licitacao_id: m.licitacaoId,
+          numero_pregao: m.numeroPregao,
+          cenario_nome: m.cenarioNome,
+          margem_contribuicao_perc: Number(m.margemContribuicaoPerc) || 0,
+          lucro_liquido: Number(m.lucroLiquidoEstimado) || 0,
+          alerta_deficit: Boolean(m.alertaDeficit),
+          dados: m,
+          atualizado_em: nowIso,
+        }))
+      ),
+      upsertRows(
+        "propostas_comerciais",
+        (state.commercialProposals || []).map((p) => ({
+          id: p.id,
+          empresa_id: targetEmpresaId,
+          licitacao_id: p.licitacaoId,
+          numero_pregao: p.numeroPregao,
+          titulo: p.titulo,
+          versao_atual: Number(p.versaoAtual) || 1,
+          valor_global: Number(p.valorGlobal) || 0,
+          status: p.status,
+          dados: p,
+          atualizado_em: nowIso,
+        }))
+      ),
+      upsertRows(
+        "radar_historico_buscas",
+        (state.radarHistory || []).slice(0, 60).map((h) => ({
+          id: h.id,
+          empresa_id: targetEmpresaId,
+          fonte: h.fonte,
+          termo_busca: h.termoBusca,
+          cnae_filtro: h.cnaeFiltro || "",
+          uf: h.uf,
+          total_encontrados: Number(h.totalEncontrado) || 0,
+          dados: h,
+          executado_em: h.executadoEm || nowIso,
+        }))
+      ),
+      upsertRows(
+        "compliance_sanctions_logs",
+        (state.sanctionsChecks || []).slice(0, 50).map((s) => ({
+          id: s.id,
+          empresa_id: targetEmpresaId,
+          cnpj_consultado: s.cnpj,
+          razao_social: s.razaoSocial,
+          status_consulta: s.status,
+          possui_impedimento: s.impedimentoEncontrado,
+          dados: s,
+          consultado_em: s.consultadoEm || nowIso,
+        }))
+      ),
+      ...(state.lgpdConfig
+        ? [
+            upsertRows("lgpd_politicas_empresa", [
+              {
+                empresa_id: targetEmpresaId,
+                encarregado_dpo: state.lgpdConfig.encarregadoDpo,
+                email_dpo: state.lgpdConfig.emailDpo,
+                retencao_dias_logs: Number(state.lgpdConfig.retencaoDiasLogs) || 1825,
+                retencao_dias_propostas: Number(state.lgpdConfig.retencaoDiasPropostas) || 1825,
+                anonimizar_dados_pessoais_export: state.lgpdConfig.anonimizarDadosPessoaisExport,
+                dados: state.lgpdConfig,
+                atualizado_em: nowIso,
+              },
+            ]),
+          ]
+        : []),
     ]);
   } catch {
     // Non-blocking cloud fallback
   }
 }
+

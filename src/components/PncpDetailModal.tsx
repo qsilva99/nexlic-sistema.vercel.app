@@ -34,6 +34,7 @@ interface PncpDetailModalProps {
   opportunity: RadarOpportunity | null;
   onClose: () => void;
   onImportWithItems: (opp: RadarOpportunity, items: PncpItemDetail[]) => void;
+  onPrepareRfqPipeline?: (opp: RadarOpportunity, items: PncpItemDetail[]) => void;
   getAuthHeaders?: (forceRefresh?: boolean) => Record<string, string> | Promise<Record<string, string>>;
   apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   inventory?: InventoryItem[];
@@ -184,6 +185,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   opportunity,
   onClose,
   onImportWithItems,
+  onPrepareRfqPipeline,
   getAuthHeaders,
   apiFetch,
   inventory = [],
@@ -457,6 +459,21 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
     try {
       const loaded = await loadPncpItems(opportunity, false);
       onImportWithItems(opportunity, loaded);
+    } finally {
+      setImportingWithItems(false);
+    }
+  };
+
+  const handlePrepareRfqClick = async () => {
+    if (importingWithItems || !onPrepareRfqPipeline) return;
+    if (itemsLoaded) {
+      onPrepareRfqPipeline(opportunity, safeItems);
+      return;
+    }
+    setImportingWithItems(true);
+    try {
+      const loaded = await loadPncpItems(opportunity, false);
+      onPrepareRfqPipeline(opportunity, loaded);
     } finally {
       setImportingWithItems(false);
     }
@@ -1021,7 +1038,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={(e) => {
@@ -1033,6 +1050,25 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
             >
               Fechar
             </button>
+            {onPrepareRfqPipeline && (
+              <button
+                type="button"
+                disabled={importingWithItems}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handlePrepareRfqClick();
+                }}
+                className="px-4 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] disabled:opacity-60 text-white text-xs font-bold shadow-sm inline-flex items-center gap-2 cursor-pointer"
+              >
+                {importingWithItems ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Package className="w-4 h-4" />
+                )}
+                Preparar Cotação do Edital
+              </button>
+            )}
             <button
               type="button"
               disabled={importingWithItems}

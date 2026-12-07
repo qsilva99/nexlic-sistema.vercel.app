@@ -1,7 +1,8 @@
 // Supabase Edge Function: nexlic-robot-runner
 // Scheduled externally by Supabase pg_cron + pg_net (see supabase/migrations/004_etapa3_fixes_and_price_bank.sql).
 // Read-only monitor: fetches public PNCP state, compares deterministic snapshot hashes,
-// logs real diffs in `eventos`, `notificacoes` and `jobs`, and NEVER executes restricted actions.
+// logs real diffs in `eventos`, `notificacoes` and `jobs`, checks expiring `certidoes` (< 7d),
+// and dispatches idempotent external alerts when ALERT_WEBHOOK_URL or RESEND_API_KEY + ALERT_EMAIL_TO are configured.
 
 // @ts-expect-error Deno global runtime import inside Supabase Edge Functions
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -80,6 +81,134 @@ function computeSnapshotHash(snap: Omit<RobotSnapshot, "verificadoEm">): string 
     .padStart(8, "0")}`;
 }
 
+function sanitizeAlertText(raw: string): string {
+  return String(raw || "")
+    .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, "[CPF_OCULTO]")
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [OCULTO]")
+    .trim();
+}
+
+async function dispatchExternalEdgeAlertIdempotent(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  params: {
+    empresaId: string;
+    dedupKey: string;
+    severity: "CRITICO" | "IMPORTANTE";
+    modulo: string;
+    numeroPregao?: string;
+    title: string;
+    message: string;
+  }
+): Promise<boolean> {
+  const webhookUrl = String(Deno.env.get("ALERT_WEBHOOK_URL") || "").trim();
+  const resendKey = String(Deno.env.get("RESEND_API_KEY") || "").trim();
+  const emailToRaw = String(Deno.env.get("ALERT_EMAIL_TO") || "").trim();
+  const recipients = emailToRaw
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
+
+  if (!webhookUrl && (!resendKey || recipients.length === 0)) {
+    return false;
+  }
+
+  const idempotencyKey = `ext:${params.empresaId}:${params.dedupKey}`.slice(0, 180);
+  const { data: existingJob } = await supabase
+    .from("jobs")
+    .select("id, status")
+    .eq("chave_idempotencia", idempotencyKey)
+    .maybeSingle();
+
+  if (existingJob && existingJob.status === "concluido") {
+    return false;
+  }
+
+  const safeTitle = sanitizeAlertText(params.title).slice(0, 180);
+  const safeMessage = sanitizeAlertText(params.message).slice(0, 1800);
+  let sentAny = false;
+  const deliveryErrors: string[] = [];
+
+  if (webhookUrl) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6500);
+      const res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "NEXLIC_ROBOT",
+          severity: params.severity,
+          modulo: params.modulo,
+          numeroPregao: params.numeroPregao || undefined,
+          title: safeTitle,
+          message: safeMessage,
+          text: `[NEXLIC • ${params.severity}] ${safeTitle}\n${safeMessage}`,
+          sentAt: new Date().toISOString(),
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) sentAny = true;
+      else deliveryErrors.push(`Webhook HTTP ${res.status}`);
+    } catch (e) {
+      deliveryErrors.push(e instanceof Error ? e.message : "Webhook timeout/network");
+    }
+  }
+
+  if (resendKey && recipients.length > 0) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6500);
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: String(Deno.env.get("ALERT_EMAIL_FROM") || "NEXLIC Alertas <alertas@nexlic.com.br>"),
+          to: recipients,
+          subject: `[NEXLIC • ${params.severity}] ${safeTitle}`,
+          text: `${safeTitle}\n\nMódulo: ${params.modulo}${
+            params.numeroPregao ? `\nProcesso: ${params.numeroPregao}` : ""
+          }\n\n${safeMessage}`,
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) sentAny = true;
+      else deliveryErrors.push(`Resend HTTP ${res.status}`);
+    } catch (e) {
+      deliveryErrors.push(e instanceof Error ? e.message : "Resend timeout/network");
+    }
+  }
+
+  const tsIso = new Date().toISOString();
+  await supabase.from("jobs").upsert(
+    {
+      id: `job-edge-ext-${crypto.randomUUID().slice(0, 12)}`,
+      empresa_id: params.empresaId,
+      tipo_job: "notificacao_dispatch",
+      chave_idempotencia: idempotencyKey,
+      status: sentAny ? "concluido" : "falhou",
+      tentativas: 1,
+      max_tentativas: 3,
+      agendado_para: tsIso,
+      iniciado_em: tsIso,
+      finalizado_em: tsIso,
+      duracao_ms: 0,
+      payload: { dedupKey: params.dedupKey, modulo: params.modulo, severity: params.severity },
+      resultado: { sentAny },
+      erro_detalhe: deliveryErrors.length > 0 ? deliveryErrors.join("; ") : null,
+      criado_por: "pg_cron",
+    },
+    { onConflict: "chave_idempotencia" }
+  );
+
+  return sentAny;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
@@ -120,6 +249,20 @@ Deno.serve(async (req: Request) => {
   const supabase = createClient(supabaseUrl, serviceRoleKey);
   const startedAt = Date.now();
   const nowIso = new Date().toISOString();
+  const runJobId = `job-edge-${crypto.randomUUID().slice(0, 12)}`;
+
+  // Registra job inicial 'executando' para prevenir concorrência simultânea
+  await supabase.from("jobs").insert({
+    id: runJobId,
+    tipo_job: "robo_acompanhamento",
+    chave_idempotencia: `edge:${nowIso.slice(0, 16)}:${runJobId.slice(-6)}`,
+    status: "executando",
+    tentativas: 1,
+    max_tentativas: 3,
+    agendado_para: nowIso,
+    iniciado_em: nowIso,
+    criado_por: "pg_cron",
+  });
 
   const { data: monitors, error: monErr } = await supabase
     .from("robo_monitoramentos")
@@ -129,6 +272,16 @@ Deno.serve(async (req: Request) => {
     .limit(50);
 
   if (monErr) {
+    await supabase
+      .from("jobs")
+      .update({
+        status: "falhou",
+        finalizado_em: new Date().toISOString(),
+        duracao_ms: Date.now() - startedAt,
+        erro_detalhe: monErr.message,
+      })
+      .eq("id", runJobId);
+
     return new Response(JSON.stringify({ error: monErr.message }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
@@ -138,6 +291,7 @@ Deno.serve(async (req: Request) => {
   let checked = 0;
   let changed = 0;
   let failed = 0;
+  let externalAlertsSent = 0;
 
   for (const mon of monitors || []) {
     const pncp = parsePncpControl(String(mon.numero_controle_pncp || ""));
@@ -198,6 +352,8 @@ Deno.serve(async (req: Request) => {
 
       const nextHash = computeSnapshotHash(nextSnapshot);
       const hashChanged = Boolean(mon.ultimo_hash && mon.ultimo_hash !== nextHash);
+      const prevSession = String((mon.snapshot_atual as Record<string, unknown> | null)?.dataSessao || "");
+      const sessionChanged = Boolean(prevSession && nextSnapshot.dataSessao && prevSession !== nextSnapshot.dataSessao);
 
       await supabase
         .from("robo_monitoramentos")
@@ -213,9 +369,16 @@ Deno.serve(async (req: Request) => {
       if (hashChanged) {
         changed++;
         const eventId = `evt-edge-${crypto.randomUUID().slice(0, 12)}`;
-        const isCritical = /suspens|revog|anul|cancel|convoc/i.test(
-          `${nextSnapshot.situacaoNome} ${nextSnapshot.resultadoHomologado}`
-        );
+        const isCritical =
+          sessionChanged ||
+          /suspens|revog|anul|cancel|convoc/i.test(
+            `${nextSnapshot.situacaoNome} ${nextSnapshot.resultadoHomologado}`
+          );
+        const dedupKey = `robo:pncp:${mon.id}:${nextHash}`;
+        const notifTitle = `Mudança detectada pelo Robô (${mon.numero_pregao})`;
+        const notifMsg = `${mon.orgao} — Situação atual: ${nextSnapshot.situacaoNome}${
+          sessionChanged ? ` · Data sessão alterada para ${nextSnapshot.dataSessao}` : ""
+        }.`;
 
         await supabase.from("eventos").insert({
           id: eventId,
@@ -233,19 +396,40 @@ Deno.serve(async (req: Request) => {
           visivel_tecnico: true,
         });
 
-        await supabase.from("notificacoes").insert({
-          id: `ntf-edge-${crypto.randomUUID().slice(0, 12)}`,
-          empresa_id: empresaId,
-          perfil_destino: "todos",
-          licitacao_id: mon.licitacao_id || null,
-          numero_pregao: mon.numero_pregao,
-          evento_id: eventId,
-          gravidade: isCritical ? "CRITICO" : "IMPORTANTE",
-          categoria: "Robô PNCP",
-          titulo: `Mudança detectada pelo Robô (${mon.numero_pregao})`,
-          mensagem: `${mon.orgao} — Situação atual: ${nextSnapshot.situacaoNome}.`,
-          visivel_tecnico: true,
-        });
+        await supabase.from("notificacoes").upsert(
+          {
+            id: `ntf-edge-${crypto.randomUUID().slice(0, 12)}`,
+            empresa_id: empresaId,
+            dedup_key: dedupKey,
+            modulo: "robo",
+            severidade: isCritical ? "critical" : "warning",
+            canal: "in_app",
+            perfil_destino: "todos",
+            licitacao_id: mon.licitacao_id || null,
+            numero_pregao: mon.numero_pregao,
+            evento_id: eventId,
+            gravidade: isCritical ? "CRITICO" : "IMPORTANTE",
+            categoria: "Robô PNCP",
+            titulo: notifTitle,
+            mensagem: notifMsg,
+            visivel_tecnico: true,
+            dados: { hash: nextHash, situacaoNome: nextSnapshot.situacaoNome },
+          },
+          { onConflict: "empresa_id,dedup_key", ignoreDuplicates: true }
+        );
+
+        if (isCritical) {
+          const sent = await dispatchExternalEdgeAlertIdempotent(supabase, {
+            empresaId,
+            dedupKey,
+            severity: "CRITICO",
+            modulo: "Robô PNCP",
+            numeroPregao: String(mon.numero_pregao || ""),
+            title: notifTitle,
+            message: notifMsg,
+          });
+          if (sent) externalAlertsSent++;
+        }
       }
     } catch (err) {
       failed++;
@@ -259,23 +443,74 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  await supabase.from("jobs").insert({
-    id: `job-edge-${crypto.randomUUID().slice(0, 12)}`,
-    tipo_job: "robo_acompanhamento",
-    chave_idempotencia: `edge:${nowIso.slice(0, 16)}`,
-    status: failed > 0 && checked === failed ? "falhou" : "concluido",
-    tentativas: 1,
-    max_tentativas: 3,
-    agendado_para: nowIso,
-    iniciado_em: nowIso,
-    finalizado_em: new Date().toISOString(),
-    duracao_ms: Date.now() - startedAt,
-    resultado: { checked, changed, failed },
-    criado_por: "pg_cron",
-  });
+  // Varredura idempotente de certidões próximas do vencimento (< 7 dias) para alerta externo único por faixa
+  try {
+    const { data: certs } = await supabase.from("certidoes").select("id, empresa_id, dados").limit(200);
+    const todayMs = Date.now();
+    for (const row of certs || []) {
+      const dados = (row.dados as Record<string, unknown>) || {};
+      const validade = String(dados.dataValidade || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}/.test(validade)) continue;
+      const expMs = new Date(`${validade.slice(0, 10)}T23:59:59-03:00`).getTime();
+      if (Number.isNaN(expMs)) continue;
+      const daysLeft = Math.ceil((expMs - todayMs) / 86_400_000);
+      if (daysLeft >= 7) continue;
+
+      const band = daysLeft <= 0 ? "vencida" : daysLeft <= 3 ? "d3" : "d7";
+      const empresaId = String(row.empresa_id || DEFAULT_EMPRESA_ID);
+      const certNome = String(dados.nome || "Certidão / Documento de Habilitação");
+      const dedupKey = `cert:vencendo:${row.id}:${band}`;
+      const certTitle =
+        daysLeft <= 0
+          ? `Certidão vencida: ${certNome}`
+          : `Certidão vencendo em ${daysLeft} dia(s): ${certNome}`;
+      const certMsg = `Documento "${certNome}" com validade em ${validade.slice(0, 10)}. Regularize antes da sessão de disputa.`;
+
+      await supabase.from("notificacoes").upsert(
+        {
+          id: `ntf-cert-${crypto.randomUUID().slice(0, 12)}`,
+          empresa_id: empresaId,
+          dedup_key: dedupKey,
+          modulo: "habilitacao",
+          severidade: "critical",
+          canal: "in_app",
+          perfil_destino: "todos",
+          gravidade: "CRITICO",
+          categoria: "Certidões & Compliance",
+          titulo: certTitle,
+          mensagem: certMsg,
+          visivel_tecnico: true,
+          dados: { certId: row.id, band, dataValidade: validade.slice(0, 10) },
+        },
+        { onConflict: "empresa_id,dedup_key", ignoreDuplicates: true }
+      );
+
+      const sent = await dispatchExternalEdgeAlertIdempotent(supabase, {
+        empresaId,
+        dedupKey,
+        severity: "CRITICO",
+        modulo: "Certidões & Compliance",
+        title: certTitle,
+        message: certMsg,
+      });
+      if (sent) externalAlertsSent++;
+    }
+  } catch {
+    // non-fatal if certidoes check fails
+  }
+
+  await supabase
+    .from("jobs")
+    .update({
+      status: failed > 0 && checked === failed ? "falhou" : "concluido",
+      finalizado_em: new Date().toISOString(),
+      duracao_ms: Date.now() - startedAt,
+      resultado: { checked, changed, failed, externalAlertsSent },
+    })
+    .eq("id", runJobId);
 
   return new Response(
-    JSON.stringify({ ok: true, checked, changed, failed }),
+    JSON.stringify({ ok: true, checked, changed, failed, externalAlertsSent }),
     { status: 200, headers: { "Content-Type": "application/json" } }
   );
 });

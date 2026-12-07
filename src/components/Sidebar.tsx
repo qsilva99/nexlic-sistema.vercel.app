@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Bell,
   Bot,
   BrainCircuit,
   Building2,
+  Calculator,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -17,6 +19,7 @@ import {
   FileText,
   FolderOpen,
   Gavel,
+  GitBranch,
   History,
   KeyRound,
   Landmark,
@@ -29,6 +32,7 @@ import {
   Receipt,
   Scale,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Swords,
@@ -44,7 +48,7 @@ import {
   checkAiHealth,
   type AiHealthStatus,
 } from "../lib/safeApiFetch";
-import type { ActiveRole, CompanyProfile, RbacUser, TabId } from "../types";
+import type { ActiveRole, CompanyProfile, EmpresaOption, RbacUser, TabId } from "../types";
 import { BrandLogo } from "./BrandLogo";
 
 export interface GlobalSearchItem {
@@ -78,6 +82,9 @@ interface TopHeaderProps {
   onOpenDailyDigest?: () => void;
   unreadNotificationsCount?: number;
   onOpenNotifications?: () => void;
+  empresas?: EmpresaOption[];
+  activeEmpresaId?: string;
+  onSwitchEmpresa?: (empresaId: string) => void;
 }
 
 export function TopHeader({
@@ -102,6 +109,9 @@ export function TopHeader({
   onOpenDailyDigest,
   unreadNotificationsCount = 0,
   onOpenNotifications,
+  empresas = [],
+  activeEmpresaId,
+  onSwitchEmpresa,
 }: TopHeaderProps) {
   const tabMeta = TAB_TITLES[activeTab] || {
     title: "Dashboard Executivo",
@@ -269,6 +279,24 @@ export function TopHeader({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          {empresas.length > 1 && onSwitchEmpresa && activeEmpresaId && (
+            <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-slate-200 bg-slate-50">
+              <Building2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+              <select
+                aria-label="Selecionar empresa ativa"
+                value={activeEmpresaId}
+                onChange={(e) => onSwitchEmpresa(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-800 max-w-[160px] truncate focus:outline-none cursor-pointer"
+              >
+                {empresas.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => setMobileSearchOpen((prev) => !prev)}
@@ -542,12 +570,19 @@ export function Sidebar({
       badge: tendersCount,
       badgeAccent: "neutral",
     },
+    {
+      id: "esteira-integrada",
+      label: "Esteira 360°",
+      icon: GitBranch,
+    },
   ];
 
   const licitacoesItems: NavItemConfig[] = [
     { id: "radar", label: "Radar", icon: Search },
     { id: "analisador", label: "Analisador de Editais", icon: Sparkles },
     { id: "analisador-oferta", label: "Analisador de Ofertas", icon: FileSearch },
+    { id: "gestao-risco", label: "Gestão de Riscos", icon: ShieldAlert },
+    { id: "propostas-margem", label: "Propostas & Margem", icon: Calculator },
     {
       id: "sala-lances",
       label: "Sala de Disputa",
@@ -602,15 +637,18 @@ export function Sidebar({
       badgeAccent: "amber",
     },
     { id: "faturamento-nfe", label: "Faturamento e NF-e", icon: FileText },
+    { id: "bi-executivo", label: "BI Executivo", icon: BarChart3 },
   ];
 
   const adminItems: NavItemConfig[] = [
     { id: "desempenho-equipe", label: "Desempenho da Equipe", icon: Users },
+    { id: "compliance-lgpd", label: "Compliance & LGPD", icon: ShieldCheck },
     ...(activeRole !== "tecnico"
       ? [{ id: "perfil-usuarios" as TabId, label: "Usuários & Empresa", icon: Building2 }]
       : []),
     ...(activeRole === "admin"
       ? [
+          { id: "consolidado-grupo" as TabId, label: "Consolidado Grupo", icon: Building2 },
           { id: "auditoria" as TabId, label: "Auditoria", icon: ClipboardCheck },
           { id: "verificacao-sistema" as TabId, label: "Verificação do Sistema", icon: Activity },
         ]
@@ -903,3 +941,54 @@ export function Sidebar({
     </>
   );
 }
+
+export function MobileBottomNav({
+  activeTab,
+  onSelectTab,
+  onOpenMenu,
+}: {
+  activeTab: TabId;
+  onSelectTab: (tab: TabId) => void;
+  onOpenMenu: () => void;
+}) {
+  const items: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }> = [
+    { id: "dashboard", label: "Início", icon: LayoutDashboard },
+    { id: "radar", label: "Radar", icon: Search },
+    { id: "esteira-integrada", label: "Esteira", icon: GitBranch },
+    { id: "sala-lances", label: "Disputa", icon: Gavel },
+  ];
+
+  return (
+    <nav
+      aria-label="Navegação rápida móvel"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#041128] text-slate-200 border-t border-[#122B59] px-2 py-1 flex items-center justify-around no-print"
+    >
+      {items.map((item) => {
+        const Icon = item.icon;
+        const active = activeTab === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelectTab(item.id)}
+            className={`min-h-[44px] min-w-[56px] px-2 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition cursor-pointer ${
+              active ? "text-[#00D4AA] bg-white/10" : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <Icon className="w-4 h-4" />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        onClick={onOpenMenu}
+        className="min-h-[44px] min-w-[56px] px-2 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-slate-300 hover:text-white transition cursor-pointer"
+      >
+        <Menu className="w-4 h-4" />
+        <span>Mais</span>
+      </button>
+    </nav>
+  );
+}
+

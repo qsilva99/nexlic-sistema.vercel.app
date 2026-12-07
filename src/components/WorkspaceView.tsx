@@ -59,6 +59,12 @@ import {
 } from "../lib/pricingEngine";
 import { exportTenderQuoteToExcel } from "../lib/spreadsheetImport";
 import { parseLocalDateEndOfDay, todayLocalISO, toLocalISO } from "../lib/dates";
+import {
+  exportConsolidatedHabilitacaoZip,
+  fetchComplianceSanctionsViaApi,
+  type SanctionsCheckClientResult,
+} from "../lib/habilitacaoDossier";
+import type { PriceBankDataset } from "../lib/priceBank";
 import type {
   ActiveRole,
   AnalysisSubTab,
@@ -200,6 +206,9 @@ interface WorkspaceViewProps {
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   onPreviewStorageFile?: (storagePath: string) => Promise<{ url: string; mimeType: string }>;
   onOpenPriceBankLookup?: (initialQuery?: string) => void;
+  priceBank?: PriceBankDataset | null;
+  autoOpenRfqTenderId?: string | null;
+  onConsumeAutoOpenRfq?: () => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -253,6 +262,9 @@ export function WorkspaceView({
   onDownloadStorageFile,
   onPreviewStorageFile,
   onOpenPriceBankLookup,
+  priceBank,
+  autoOpenRfqTenderId,
+  onConsumeAutoOpenRfq,
   onNotifyToast,
 }: WorkspaceViewProps) {
   const activePortalFee = getPortalFeeConfig(selectedTender?.portal, portalFees);
@@ -269,6 +281,9 @@ export function WorkspaceView({
   const [extractingReqs, setExtractingReqs] = useState(false);
   const [reqSourceText, setReqSourceText] = useState("");
   const [uploadingReqDocId, setUploadingReqDocId] = useState<string | null>(null);
+  const [exportingDossierZip, setExportingDossierZip] = useState(false);
+  const [checkingSanctions, setCheckingSanctions] = useState(false);
+  const [sanctionsResult, setSanctionsResult] = useState<SanctionsCheckClientResult | null>(null);
   const [newReqCategory, setNewReqCategory] = useState<TenderRequirementCategory>(
     "Qualificação Técnica"
   );
@@ -280,7 +295,15 @@ export function WorkspaceView({
   const [rfqModalState, setRfqModalState] = useState<{
     open: boolean;
     view: "request" | "responses";
+    autoSelectCompatible?: boolean;
   }>({ open: false, view: "request" });
+
+  useEffect(() => {
+    if (selectedTender && autoOpenRfqTenderId && selectedTender.id === autoOpenRfqTenderId) {
+      setRfqModalState({ open: true, view: "request", autoSelectCompatible: true });
+      onConsumeAutoOpenRfq?.();
+    }
+  }, [selectedTender, autoOpenRfqTenderId, onConsumeAutoOpenRfq]);
   const [importSheetOpen, setImportSheetOpen] = useState(false);
   const [homologatedItemModal, setHomologatedItemModal] = useState<TenderItem | null>(null);
   const [attachmentPreview, setAttachmentPreview] = useState<{
@@ -1459,11 +1482,17 @@ export function WorkspaceView({
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setRfqModalState({ open: true, view: "request" })}
+                          onClick={() =>
+                            setRfqModalState({
+                              open: true,
+                              view: "request",
+                              autoSelectCompatible: true,
+                            })
+                          }
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#041128] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
                         >
                           <Send className="w-3.5 h-3.5 text-[#00A3FF]" />
-                          Pedir cotação aos fornecedores
+                          Preparar Cotação do Edital (Banco + Lote)
                         </button>
                         <button
                           type="button"
@@ -2830,6 +2859,75 @@ export function WorkspaceView({
                           {extractingReqs ? "Extraindo..." : "Extrair Exigências via IA"}
                         </button>
                       )}
+                      {apiFetch && (
+                        <button
+                          type="button"
+                          disabled={checkingSanctions}
+                          onClick={async () => {
+                            setCheckingSanctions(true);
+                            try {
+                              const res = await fetchComplianceSanctionsViaApi(apiFetch, company.cnpj);
+                              setSanctionsResult(res);
+                              onNotifyToast(
+                                res.mensagem,
+                                res.status === "ok" && !res.impedimentoEncontrado
+                                  ? "success"
+                                  : res.status === "needs_credentials"
+                                    ? "info"
+                                    : "error"
+                              );
+                            } finally {
+                              setCheckingSanctions(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-800 font-bold cursor-pointer"
+                        >
+                          {checkingSanctions ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
+                          ) : (
+                            <ShieldCheck className="w-4 h-4 text-[#0077FF]" />
+                          )}
+                          Consultar CEIS/CNEP (CGU)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={exportingDossierZip}
+                        onClick={async () => {
+                          setExportingDossierZip(true);
+                          try {
+                            const res = await exportConsolidatedHabilitacaoZip({
+                              tender: selectedTender,
+                              company,
+                              complianceDocs,
+                              sanctionsCheck: sanctionsResult,
+                            });
+                            onNotifyToast(
+                              `Dossiê ${res.fileName} gerado com ${res.includedCount} arquivo(s) (${res.missingDocs.length} pendência(s) no checklist).`,
+                              res.skippedDownloads.length > 0 ? "info" : "success"
+                            );
+                          } catch (err) {
+                            onNotifyToast(
+                              err instanceof Error
+                                ? `Falha ao gerar ZIP: ${err.message}`
+                                : "Não foi possível gerar o Dossiê Consolidado (.ZIP).",
+                              "error"
+                            );
+                          } finally {
+                            setExportingDossierZip(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold cursor-pointer"
+                      >
+                        {exportingDossierZip ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <FileArchive className="w-4 h-4" />
+                        )}
+                        {exportingDossierZip
+                          ? "Compactando ZIP..."
+                          : "Baixar Dossiê Consolidado (.ZIP)"}
+                      </button>
                       {onGoToComplianceDocs && (
                         <button
                           type="button"
@@ -2841,6 +2939,35 @@ export function WorkspaceView({
                       )}
                     </div>
                   </div>
+
+                  {sanctionsResult && (
+                    <div
+                      className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 ${
+                        sanctionsResult.status === "ok" && !sanctionsResult.impedimentoEncontrado
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                          : sanctionsResult.status === "needs_credentials"
+                            ? "bg-amber-50 border-amber-300 text-amber-950"
+                            : "bg-rose-50 border-rose-300 text-rose-950"
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <strong className="block font-bold">
+                          {sanctionsResult.fonte} — CNPJ {sanctionsResult.cnpj || "-"}
+                        </strong>
+                        <p className="text-[11px] leading-relaxed">{sanctionsResult.mensagem}</p>
+                      </div>
+                      {sanctionsResult.status === "needs_credentials" && (
+                        <a
+                          href="https://portaldatransparencia.gov.br/sancoes/consulta?cadastro=1%2C2"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" /> Portal CGU
+                        </a>
+                      )}
+                    </div>
+                  )}
 
                   {criticalRisks.length > 0 && (
                     <div className="p-4 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 flex items-start gap-2.5">
@@ -3198,6 +3325,9 @@ export function WorkspaceView({
           tender={selectedTender}
           suppliers={suppliers}
           company={company}
+          priceBank={priceBank}
+          inventory={inventory}
+          autoSelectCompatible={rfqModalState.autoSelectCompatible}
           currentUserName={currentUserName}
           initialView={rfqModalState.view}
           onClose={() => setRfqModalState((prev) => ({ ...prev, open: false }))}

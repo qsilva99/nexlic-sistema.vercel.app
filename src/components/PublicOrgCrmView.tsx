@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  BarChart3,
   Building2,
   Calendar,
   ExternalLink,
@@ -7,6 +8,7 @@ import {
   Filter,
   History,
   Landmark,
+  Loader2,
   Mail,
   MapPin,
   MessageSquarePlus,
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 import { formatCurrency, formatDate } from "../data/seed";
 import { todayLocalISO } from "../lib/dates";
+import { safeParseApiResponse } from "../lib/safeApiFetch";
 import {
   buildConsolidatedPublicOrgs,
   inferOrgEsfera,
@@ -56,6 +59,7 @@ interface PublicOrgCrmViewProps {
   onDeleteOrg: (id: string) => void;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onNavigateTab: (tab: TabId, tenderId?: string) => void;
+  apiFetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
 const ESFERAS: PublicOrgEsfera[] = [
@@ -86,8 +90,18 @@ export function PublicOrgCrmView({
   onDeleteOrg,
   onLookupCnpj,
   onNavigateTab,
+  apiFetch,
 }: PublicOrgCrmViewProps) {
   const canSeeFinance = activeRole === "admin" || activeRole === "financeiro";
+  const [orgIntelLoading, setOrgIntelLoading] = useState(false);
+  const [orgIntelResult, setOrgIntelResult] = useState<{
+    dedupKey: string;
+    sampleSize: number;
+    smallSampleWarning: boolean;
+    avgDiscountPerc: number;
+    topWinners: Array<{ nome: string; wins: number; avgDiscountPerc: number; totalHomologado: number }>;
+    error?: string;
+  } | null>(null);
 
   const consolidated = useMemo(
     () =>
@@ -754,7 +768,99 @@ export function PublicOrgCrmView({
                       </button>
                     </>
                   )}
+                  {apiFetch && (
+                    <button
+                      type="button"
+                      disabled={orgIntelLoading}
+                      onClick={async () => {
+                        setOrgIntelLoading(true);
+                        try {
+                          const qs = new URLSearchParams();
+                          if (activeItem.profile.cnpj) qs.set("cnpjOrgao", activeItem.profile.cnpj);
+                          if (activeItem.profile.uasgCodigo) qs.set("uasg", activeItem.profile.uasgCodigo);
+                          if (activeItem.profile.razaoSocial) qs.set("orgao", activeItem.profile.razaoSocial);
+                          if (activeItem.profile.uf) qs.set("uf", activeItem.profile.uf);
+                          const resp = await apiFetch(`/api/pncp/organ-intelligence?${qs.toString()}`);
+                          try {
+                            const data = await safeParseApiResponse<{
+                              sampleSize: number;
+                              smallSampleWarning: boolean;
+                              avgDiscountPerc: number;
+                              topWinners: Array<{
+                                nome: string;
+                                wins: number;
+                                avgDiscountPerc: number;
+                                totalHomologado: number;
+                              }>;
+                            }>(resp, { defaultError: "Falha ao consultar PNCP." });
+                            setOrgIntelResult({
+                              dedupKey: activeItem.profile.dedupKey,
+                              ...data,
+                            });
+                          } catch (err) {
+                            setOrgIntelResult({
+                              dedupKey: activeItem.profile.dedupKey,
+                              sampleSize: 0,
+                              smallSampleWarning: true,
+                              avgDiscountPerc: 0,
+                              topWinners: [],
+                              error:
+                                err instanceof Error
+                                  ? err.message
+                                  : "Erro temporário no PNCP.",
+                            });
+                          }
+                        } finally {
+                          setOrgIntelLoading(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] disabled:opacity-60 text-[11px] font-bold text-white cursor-pointer whitespace-nowrap"
+                    >
+                      {orgIntelLoading ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <BarChart3 className="w-3 h-3 text-[#00D4AA]" />
+                      )}
+                      Inteligência PNCP
+                    </button>
+                  )}
                 </div>
+
+                {orgIntelResult && orgIntelResult.dedupKey === activeItem.profile.dedupKey && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+                    {orgIntelResult.error ? (
+                      <p className="text-amber-800 font-semibold">{orgIntelResult.error}</p>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">
+                            Referência PNCP ({orgIntelResult.sampleSize} processo(s)) · Desconto médio{" "}
+                            {orgIntelResult.avgDiscountPerc > 0
+                              ? `${orgIntelResult.avgDiscountPerc.toFixed(1)}%`
+                              : "N/D"}
+                          </span>
+                          {orgIntelResult.smallSampleWarning && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                              Amostra pequena (&lt; 5)
+                            </span>
+                          )}
+                        </div>
+                        {orgIntelResult.topWinners.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[11px]">
+                            {orgIntelResult.topWinners.slice(0, 3).map((w, i) => (
+                              <span
+                                key={i}
+                                className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700"
+                              >
+                                {w.nome} ({w.wins}x)
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* SUB-TABS */}

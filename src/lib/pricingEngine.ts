@@ -1,19 +1,29 @@
 import type {
   ActiveRole,
+  CompanyTaxConfig,
   FinancialRecord,
   IssuedNfe,
+  ItemTaxBreakdown,
   PortalFee,
   PortalFeeConfig,
   PricingCalculation,
   Supplier,
+  TaxOperationType,
   Tender,
   TenderItem,
   ViabilitySemaphore,
 } from "../types";
+import { calculateTaxBreakdownAndNetMargin } from "./taxEngine";
 
 export interface PricingAlertOptions {
   alertaMargemMinimaPerc?: number;
   alertaDesvioMaximoRefPerc?: number;
+  taxConfig?: CompanyTaxConfig;
+  ufDestino?: string;
+  tipoOperacao?: TaxOperationType;
+  possuiIcmsSt?: boolean;
+  comissaoPerc?: number;
+  useTaxEngine?: boolean;
 }
 
 export interface BidSimulationResult {
@@ -34,6 +44,7 @@ export interface BidSimulationResult {
   riscoInexequibilidade: boolean;
   viabilitySemaphore: ViabilitySemaphore;
   viabilityReason: string;
+  taxBreakdown?: ItemTaxBreakdown;
 }
 
 export interface BidScenarioOption {
@@ -142,12 +153,82 @@ export function calculateItemPricing(
   const qtd = Number(item.qtd) || 1;
   const valorRef = Number(item.valorRef) || 0;
 
-  const impostoPerc =
-    role === "tecnico" ? Number(defaultImposto) : Number(item.impostoPerc ?? defaultImposto);
   const margemPerc =
     role === "tecnico" ? Number(defaultMargem) : Number(item.margemPerc ?? defaultMargem);
   const despesaOperacionalPerc =
     role === "tecnico" ? 0 : Math.max(0, Number(item.despesaOperacionalPerc) || 0);
+
+  if (options?.taxConfig && (options.useTaxEngine || item.impostoPerc === undefined)) {
+    const tb = calculateTaxBreakdownAndNetMargin({
+      custoUnitario: custo,
+      freteUnitario: frete,
+      seguroUnitario,
+      custoEntregaAdicional,
+      qtd,
+      tipoOperacao: options.tipoOperacao,
+      ufDestino: options.ufDestino,
+      possuiIcmsSt: options.possuiIcmsSt,
+      impostoFixoOverridePerc:
+        !options.useTaxEngine && item.impostoPerc !== undefined ? Number(item.impostoPerc) : undefined,
+      margemLiquidaAlvoPerc: margemPerc,
+      despesaOperacionalPerc,
+      comissaoPerc: role === "tecnico" ? 0 : options.comissaoPerc,
+      portalFeeConfig,
+      totalItemsCount,
+      taxConfig: options.taxConfig,
+    });
+
+    const acimaDoEdital = valorRef > 0 && tb.precoMinimoMargemAlvoUnitario > valorRef;
+    const riscoInexequibilidade = valorRef > 0 && tb.precoMinimoMargemAlvoUnitario < valorRef * 0.5;
+    const minAlertMargem = Math.max(0, Number(options?.alertaMargemMinimaPerc ?? 8));
+
+    let viabilitySemaphore: ViabilitySemaphore = "verde";
+    let viabilityReason = `Margem líquida real de ${tb.margemLiquidaRealPerc.toFixed(1)}% (${tb.regime}) dentro da meta.`;
+
+    if (tb.custoDiretoTotalUnitario <= 0) {
+      viabilitySemaphore = "amarelo";
+      viabilityReason = "Informe o custo do fornecedor/estoque para validar a viabilidade.";
+    } else if (tb.isPrejuizo || tb.lucroLiquidoUnitario <= 0) {
+      viabilitySemaphore = "vermelho";
+      viabilityReason = tb.alertaTexto || "Este lance gera prejuízo";
+    } else if (acimaDoEdital) {
+      viabilitySemaphore = "vermelho";
+      viabilityReason = `Preço mínimo (${tb.precoMinimoMargemAlvoUnitario.toFixed(2)}) ultrapassa a referência do edital (${valorRef.toFixed(2)}).`;
+    } else if (riscoInexequibilidade) {
+      viabilitySemaphore = "amarelo";
+      viabilityReason =
+        "Preço abaixo de 50% do valor de referência do edital — risco de diligência por inexequibilidade.";
+    } else if (tb.margemLiquidaRealPerc < minAlertMargem) {
+      viabilitySemaphore = "amarelo";
+      viabilityReason = `Margem líquida (${tb.margemLiquidaRealPerc.toFixed(1)}%) abaixo do piso mínimo recomendado (${minAlertMargem.toFixed(1)}%).`;
+    }
+
+    return {
+      custoBaseUnitario: tb.custoDiretoTotalUnitario,
+      precoMinimoUnitario: tb.precoMinimoMargemAlvoUnitario,
+      precoMinimoTotal: tb.precoMinimoMargemAlvoUnitario * qtd,
+      lucroUnitario: tb.lucroLiquidoUnitario,
+      lucroTotal: tb.lucroLiquidoTotal,
+      impostoPerc: tb.cargaTributariaEfetivaPerc,
+      margemPerc,
+      portalPerc: portalFeeConfig?.tipo === "percentual" ? Number(portalFeeConfig.valor) : 0,
+      acimaDoEdital,
+      riscoInexequibilidade,
+      seguroUnitario,
+      custoEntregaAdicional,
+      despesaOperacionalPerc,
+      impostoValorUnitario: tb.cargaTributariaUnitario,
+      portalValorUnitario: tb.taxaPortalUnitario,
+      despesaOperacionalValorUnitario: tb.despesaOperacionalUnitario,
+      breakEvenUnitario: tb.precoZeroAZeroUnitario,
+      viabilitySemaphore,
+      viabilityReason,
+      taxBreakdown: tb,
+    };
+  }
+
+  const impostoPerc =
+    role === "tecnico" ? Number(defaultImposto) : Number(item.impostoPerc ?? defaultImposto);
   const portalPerc = portalFeeConfig?.tipo === "percentual" ? Number(portalFeeConfig.valor) : 0;
   const portalFixoUnit =
     portalFeeConfig?.tipo === "fixo"
@@ -247,6 +328,79 @@ export function simulateBidPrice(
   const lanceUnitario = Math.max(0, Number(lanceUnitarioRaw) || 0);
   const lanceTotal = lanceUnitario * qtd;
 
+  if (options?.taxConfig && (options.useTaxEngine || item.impostoPerc === undefined)) {
+    const tb = calculateTaxBreakdownAndNetMargin({
+      custoUnitario: Number(item.custoFornecedor) || 0,
+      freteUnitario: Number(item.frete) || 0,
+      seguroUnitario: Math.max(0, Number(item.seguroUnitario) || 0),
+      custoEntregaAdicional: Math.max(0, Number(item.custoEntregaAdicional) || 0),
+      qtd,
+      tipoOperacao: options.tipoOperacao,
+      ufDestino: options.ufDestino,
+      possuiIcmsSt: options.possuiIcmsSt,
+      impostoFixoOverridePerc:
+        !options.useTaxEngine && item.impostoPerc !== undefined ? Number(item.impostoPerc) : undefined,
+      margemLiquidaAlvoPerc: calc.margemPerc,
+      despesaOperacionalPerc: calc.despesaOperacionalPerc || 0,
+      comissaoPerc: role === "tecnico" ? 0 : options.comissaoPerc,
+      portalFeeConfig,
+      totalItemsCount,
+      lanceUnitario,
+      taxConfig: options.taxConfig,
+    });
+
+    const descontoSobreEditalPerc =
+      valorRef > 0 && lanceUnitario > 0 ? ((valorRef - lanceUnitario) / valorRef) * 100 : null;
+    const abaixoDoMinimo = lanceUnitario > 0 && lanceUnitario < tb.precoMinimoMargemAlvoUnitario;
+    const abaixoDoBreakEven = tb.isPrejuizo;
+    const acimaDoEdital = valorRef > 0 && lanceUnitario > valorRef;
+    const riscoInexequibilidade =
+      valorRef > 0 && lanceUnitario > 0 && lanceUnitario < valorRef * 0.5;
+    const minAlertMargem = Math.max(0, Number(options?.alertaMargemMinimaPerc ?? 8));
+
+    let viabilitySemaphore: ViabilitySemaphore = "verde";
+    let viabilityReason = "Lance seguro dentro ou acima da meta de rentabilidade líquida.";
+
+    if (lanceUnitario <= 0) {
+      viabilitySemaphore = "amarelo";
+      viabilityReason = "Informe um valor de lance para simular.";
+    } else if (abaixoDoBreakEven) {
+      viabilitySemaphore = "vermelho";
+      viabilityReason = "Este lance gera prejuízo";
+    } else if (acimaDoEdital) {
+      viabilitySemaphore = "vermelho";
+      viabilityReason = "Lance acima do valor de referência do edital (risco de desclassificação).";
+    } else if (riscoInexequibilidade) {
+      viabilitySemaphore = "amarelo";
+      viabilityReason =
+        "Desconto superior a 50% do edital: atenção para comprovação de exequibilidade.";
+    } else if (abaixoDoMinimo || tb.margemLiquidaRealPerc < minAlertMargem) {
+      viabilitySemaphore = "amarelo";
+      viabilityReason = `Margem líquida real (${tb.margemLiquidaRealPerc.toFixed(1)}%) abaixo da meta desejada (${calc.margemPerc.toFixed(1)}%).`;
+    }
+
+    return {
+      lanceUnitario,
+      lanceTotal,
+      custoBaseUnitario: tb.custoDiretoTotalUnitario,
+      breakEvenUnitario: tb.precoZeroAZeroUnitario,
+      impostoValorUnitario: tb.cargaTributariaUnitario,
+      portalValorUnitario: tb.taxaPortalUnitario,
+      despesaOperacionalValorUnitario: tb.despesaOperacionalUnitario,
+      lucroUnitario: tb.lucroLiquidoUnitario,
+      lucroTotal: tb.lucroLiquidoTotal,
+      margemEfetivaPerc: tb.margemLiquidaRealPerc,
+      descontoSobreEditalPerc,
+      abaixoDoMinimo,
+      abaixoDoBreakEven,
+      acimaDoEdital,
+      riscoInexequibilidade,
+      viabilitySemaphore,
+      viabilityReason,
+      taxBreakdown: tb,
+    };
+  }
+
   const impostoValorUnitario = lanceUnitario * (calc.impostoPerc / 100);
   const despesaOperacionalValorUnitario =
     lanceUnitario * ((calc.despesaOperacionalPerc || 0) / 100);
@@ -289,7 +443,7 @@ export function simulateBidPrice(
     viabilityReason = "Informe um valor de lance para simular.";
   } else if (abaixoDoBreakEven) {
     viabilitySemaphore = "vermelho";
-    viabilityReason = "Prejuízo operacional: o lance não cobre custo + impostos + taxas.";
+    viabilityReason = "Este lance gera prejuízo";
   } else if (acimaDoEdital) {
     viabilitySemaphore = "vermelho";
     viabilityReason = "Lance acima do valor de referência do edital (risco de desclassificação).";
@@ -652,3 +806,175 @@ export function buildEstimatedVsRealizedComparison(
     },
   };
 }
+
+export interface ItemProfitabilityDetail {
+  itemId: string;
+  numero: number;
+  descricao: string;
+  qtd: number;
+  valorRefUnitario: number;
+  precoOfertadoUnitario: number;
+  receitaTotal: number;
+  custoDiretoVariavelTotal: number;
+  impostoETaxasTotal: number;
+  margemContribuicaoValor: number;
+  margemContribuicaoPerc: number;
+  lucroLiquidoTotal: number;
+  margemLiquidaPerc: number;
+  deficitario: boolean;
+  motivoAlerta: string | null;
+}
+
+export interface TenderProfitabilityOverview {
+  receitaTotal: number;
+  custoDiretoVariavelTotal: number;
+  impostoETaxasTotal: number;
+  despesaOperacionalFixaTotal: number;
+  margemContribuicaoValor: number;
+  margemContribuicaoPerc: number;
+  lucroLiquidoTotal: number;
+  margemLiquidaPerc: number;
+  valorReferenciaEditalTotal: number;
+  economiaVsEditalPerc: number | null;
+  alertaDeficitGlobal: boolean;
+  itensDeficitariosCount: number;
+  itens: ItemProfitabilityDetail[];
+}
+
+export function computeTenderProfitabilityOverview(
+  tender: Tender,
+  defaultImposto: number,
+  defaultMargem: number,
+  portalFeeConfig: PortalFeeConfig,
+  custoFixoEmpresaPerc = 0,
+  overrideUnitPrices?: Record<string, number>,
+  overrideImpostoPerc?: number,
+  overrideMargemPerc?: number,
+  overrideDespesaOpPerc?: number
+): TenderProfitabilityOverview {
+  const itensDetalhes: ItemProfitabilityDetail[] = [];
+
+  let receitaTotal = 0;
+  let custoDiretoVariavelTotal = 0;
+  let impostoETaxasTotal = 0;
+  let despesaOperacionalFixaTotal = 0;
+  let valorReferenciaEditalTotal = 0;
+
+  for (const item of tender.itens || []) {
+    const effItem: TenderItem = {
+      ...item,
+      impostoPerc: overrideImpostoPerc ?? item.impostoPerc,
+      margemPerc: overrideMargemPerc ?? item.margemPerc,
+      despesaOperacionalPerc: overrideDespesaOpPerc ?? item.despesaOperacionalPerc,
+    };
+
+    const calc = calculateItemPricing(
+      effItem,
+      defaultImposto,
+      defaultMargem,
+      "financeiro",
+      portalFeeConfig,
+      tender.itens.length
+    );
+
+    const qtd = Math.max(1, Number(item.qtd) || 1);
+    const chosenUnit =
+      overrideUnitPrices && overrideUnitPrices[item.id] !== undefined
+        ? Math.max(0, Number(overrideUnitPrices[item.id]) || 0)
+        : Number(item.meuLanceAtual) > 0
+          ? Number(item.meuLanceAtual)
+          : calc.precoMinimoUnitario;
+
+    const sim = simulateBidPrice(
+      effItem,
+      chosenUnit,
+      defaultImposto,
+      defaultMargem,
+      "financeiro",
+      portalFeeConfig,
+      tender.itens.length
+    );
+
+    const custoDiretoUnit =
+      (Number(item.custoFornecedor) || 0) +
+      (Number(item.frete) || 0) +
+      (Number(item.seguroUnitario) || 0) +
+      (Number(item.custoEntregaAdicional) || 0);
+
+    const itemReceita = chosenUnit * qtd;
+    const itemCustoVar = custoDiretoUnit * qtd;
+    const itemImpTaxas = (sim.impostoValorUnitario + sim.portalValorUnitario) * qtd;
+    const itemDespOp =
+      (sim.despesaOperacionalValorUnitario +
+        chosenUnit * (Math.max(0, custoFixoEmpresaPerc) / 100)) *
+      qtd;
+
+    const mcValor = itemReceita - itemCustoVar - itemImpTaxas;
+    const mcPerc = itemReceita > 0 ? (mcValor / itemReceita) * 100 : 0;
+    const lucroLiquido = mcValor - itemDespOp;
+    const margemLiqPerc = itemReceita > 0 ? (lucroLiquido / itemReceita) * 100 : 0;
+
+    let motivoAlerta: string | null = null;
+    if ((Number(item.custoFornecedor) || 0) <= 0) {
+      motivoAlerta = "Custo de fornecedor ainda não informado.";
+    } else if (lucroLiquido <= 0 || mcValor <= 0) {
+      motivoAlerta = "Item deficitário (margem negativa ou abaixo do ponto de equilíbrio).";
+    } else if ((Number(item.valorRef) || 0) > 0 && chosenUnit > Number(item.valorRef)) {
+      motivoAlerta = "Preço acima da referência máxima do edital.";
+    }
+
+    const deficitario = lucroLiquido <= 0 && (Number(item.custoFornecedor) || 0) > 0;
+
+    receitaTotal += itemReceita;
+    custoDiretoVariavelTotal += itemCustoVar;
+    impostoETaxasTotal += itemImpTaxas;
+    despesaOperacionalFixaTotal += itemDespOp;
+    valorReferenciaEditalTotal += (Number(item.valorRef) || 0) * qtd;
+
+    itensDetalhes.push({
+      itemId: item.id,
+      numero: item.numero,
+      descricao: item.descricao,
+      qtd,
+      valorRefUnitario: Number(item.valorRef) || 0,
+      precoOfertadoUnitario: chosenUnit,
+      receitaTotal: itemReceita,
+      custoDiretoVariavelTotal: itemCustoVar,
+      impostoETaxasTotal: itemImpTaxas,
+      margemContribuicaoValor: mcValor,
+      margemContribuicaoPerc: mcPerc,
+      lucroLiquidoTotal: lucroLiquido,
+      margemLiquidaPerc: margemLiqPerc,
+      deficitario,
+      motivoAlerta,
+    });
+  }
+
+  const margemContribuicaoValor = receitaTotal - custoDiretoVariavelTotal - impostoETaxasTotal;
+  const margemContribuicaoPerc =
+    receitaTotal > 0 ? (margemContribuicaoValor / receitaTotal) * 100 : 0;
+  const lucroLiquidoTotal = margemContribuicaoValor - despesaOperacionalFixaTotal;
+  const margemLiquidaPerc = receitaTotal > 0 ? (lucroLiquidoTotal / receitaTotal) * 100 : 0;
+  const itensDeficitariosCount = itensDetalhes.filter((d) => d.deficitario).length;
+  const economiaVsEditalPerc =
+    valorReferenciaEditalTotal > 0 && receitaTotal > 0
+      ? ((valorReferenciaEditalTotal - receitaTotal) / valorReferenciaEditalTotal) * 100
+      : null;
+
+  return {
+    receitaTotal,
+    custoDiretoVariavelTotal,
+    impostoETaxasTotal,
+    despesaOperacionalFixaTotal,
+    margemContribuicaoValor,
+    margemContribuicaoPerc,
+    lucroLiquidoTotal,
+    margemLiquidaPerc,
+    valorReferenciaEditalTotal,
+    economiaVsEditalPerc,
+    alertaDeficitGlobal: lucroLiquidoTotal < 0 || itensDeficitariosCount > 0,
+    itensDeficitariosCount,
+    itens: itensDetalhes,
+  };
+}
+

@@ -9,6 +9,7 @@ import type {
 } from "../components/PurchasesView";
 import { localEmissorAdapter, type EmissorNfeStatus } from "../services/emissorAdapter";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
+import { readTenantLocalJson, writeTenantLocalJson } from "../lib/tenantStorage";
 import {
   INITIAL_BANK_ACCOUNTS,
   INITIAL_BANK_WEBHOOK_CONFIG,
@@ -76,6 +77,7 @@ export function useFinance({
     authUserRef,
     activeRole,
     activeRoleRef,
+    activeEmpresaId,
     currentActorName,
     apiFetch,
     emitAuthAudit,
@@ -88,46 +90,27 @@ export function useFinance({
   const [financeiroLancamentos, setFinanceiroLancamentos] = useState<FinanceiroLancamento[]>(
     INITIAL_FINANCEIRO_LANCAMENTOS
   );
-  const [bankAccounts, setBankAccounts] = useState<BankAccountPJ[]>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_bank_accounts_pj");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed as BankAccountPJ[];
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return INITIAL_BANK_ACCOUNTS;
-  });
-  const [bankWebhookConfig, setBankWebhookConfig] = useState<BankWebhookConfig>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_bank_webhook_pj");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") return parsed as BankWebhookConfig;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return INITIAL_BANK_WEBHOOK_CONFIG;
-  });
+  const [bankAccounts, setBankAccounts] = useState<BankAccountPJ[]>(() =>
+    readTenantLocalJson<BankAccountPJ[]>(
+      "nexlic_bank_accounts_pj",
+      INITIAL_BANK_ACCOUNTS,
+      activeEmpresaId
+    )
+  );
+  const [bankWebhookConfig, setBankWebhookConfig] = useState<BankWebhookConfig>(() =>
+    readTenantLocalJson<BankWebhookConfig>(
+      "nexlic_bank_webhook_pj",
+      INITIAL_BANK_WEBHOOK_CONFIG,
+      activeEmpresaId
+    )
+  );
   const [issuedNfes, setIssuedNfes] = useState<IssuedNfe[]>([]);
   const [monthlyBillingGoal, setMonthlyBillingGoal] = useState<number>(50000);
   const [monthlyProfitGoal, setMonthlyProfitGoal] = useState<number>(12000);
   const [certificate, setCertificate] = useState<DigitalCertificateInfo | null>(null);
-  const [warranties, setWarranties] = useState<SupplierWarranty[]>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_garantias_vendas");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed as SupplierWarranty[];
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return [];
-  });
+  const [warranties, setWarranties] = useState<SupplierWarranty[]>(() =>
+    readTenantLocalJson<SupplierWarranty[]>("nexlic_garantias_vendas", [], activeEmpresaId)
+  );
   const [partnerDeletionAlert, setPartnerDeletionAlert] = useState<{
     id: string;
     variant: "pending" | "completed";
@@ -469,11 +452,7 @@ export function useFinance({
   const handleSaveBankAccounts = useCallback(
     (next: BankAccountPJ[]) => {
       setBankAccounts(next);
-      try {
-        localStorage.setItem("nexlic_bank_accounts_pj", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      writeTenantLocalJson("nexlic_bank_accounts_pj", next, activeEmpresaId);
       if (supabaseUserIdRef.current) {
         void upsertBankAccountsInSupabase(next).catch((e) =>
           showToast(
@@ -489,17 +468,13 @@ export function useFinance({
       );
       showToast("Contas bancárias PJ atualizadas!");
     },
-    [emitAuthAudit, showToast, supabaseUserIdRef]
+    [activeEmpresaId, emitAuthAudit, showToast, supabaseUserIdRef]
   );
 
   const handleSaveBankWebhookConfig = useCallback(
     (cfg: BankWebhookConfig) => {
       setBankWebhookConfig(cfg);
-      try {
-        localStorage.setItem("nexlic_bank_webhook_pj", JSON.stringify(cfg));
-      } catch {
-        // ignore
-      }
+      writeTenantLocalJson("nexlic_bank_webhook_pj", cfg, activeEmpresaId);
       if (supabaseUserIdRef.current) {
         void upsertBankWebhookInSupabase(cfg).catch((e) =>
           showToast(e instanceof Error ? e.message : "Erro ao salvar Webhook no Supabase.", "error")
@@ -513,7 +488,7 @@ export function useFinance({
       );
       showToast("Configuração de Webhook / API Bancária salva!");
     },
-    [emitAuthAudit, showToast, supabaseUserIdRef]
+    [activeEmpresaId, emitAuthAudit, showToast, supabaseUserIdRef]
   );
 
   const handleRegisterWarranty = useCallback(
@@ -525,11 +500,7 @@ export function useFinance({
       };
       setWarranties((prev) => {
         const next = [created, ...prev];
-        try {
-          localStorage.setItem("nexlic_garantias_vendas", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_garantias_vendas", next, activeEmpresaId);
         return next;
       });
       if (supabaseUserIdRef.current) {
@@ -544,7 +515,7 @@ export function useFinance({
         `Garantia de ${created.prazoValor} ${created.prazoUnidade} registrada até ${created.dataFim}!`
       );
     },
-    [emitAuthAudit, showToast, supabaseUserIdRef]
+    [activeEmpresaId, emitAuthAudit, showToast, supabaseUserIdRef]
   );
 
   const handleDeleteWarranty = useCallback(
@@ -552,11 +523,7 @@ export function useFinance({
       const target = warranties.find((w) => w.id === id);
       setWarranties((prev) => {
         const next = prev.filter((w) => w.id !== id);
-        try {
-          localStorage.setItem("nexlic_garantias_vendas", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_garantias_vendas", next, activeEmpresaId);
         return next;
       });
       if (supabaseUserIdRef.current) {

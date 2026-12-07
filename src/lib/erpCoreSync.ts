@@ -22,6 +22,9 @@ import type {
   Tender,
 } from "../types";
 
+import { getActiveEmpresaId } from "../services/supabaseSync";
+import { readTenantLocalJson, writeTenantLocalJson } from "./tenantStorage";
+
 export const CORE_STORAGE_KEYS = {
   events: "nexlic_core_events_v1",
   tasks: "nexlic_core_tasks_v1",
@@ -34,22 +37,12 @@ export const CORE_STORAGE_KEYS = {
   notifPrefs: "nexlic_core_notif_prefs_v1",
 } as const;
 
-export function loadLocalJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
+export function loadLocalJson<T>(key: string, fallback: T, empresaId?: string): T {
+  return readTenantLocalJson<T>(key, fallback, empresaId || getActiveEmpresaId());
 }
 
-export function saveLocalJson<T>(key: string, value: T): void {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // non-fatal storage quota fallback
-  }
+export function saveLocalJson<T>(key: string, value: T, empresaId?: string): void {
+  writeTenantLocalJson<T>(key, value, empresaId || getActiveEmpresaId());
 }
 
 export function canRoleViewApproval(approval: CoreApproval, role: ActiveRole): boolean {

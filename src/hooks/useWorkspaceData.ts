@@ -60,7 +60,13 @@ import {
   buildMonitorListFromWorkspace,
 } from "../lib/robotMonitor";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
+import { evaluateTenderComplianceGate } from "../lib/habilitacaoDossier";
 import { getSupabaseClient } from "../lib/supabaseClient";
+import {
+  readTenantLocalJson,
+  readTenantLocalRaw,
+  writeTenantLocalJson,
+} from "../lib/tenantStorage";
 import {
   BLOCKED_INACTIVE_USER_MESSAGE,
   deleteArpContractInSupabase,
@@ -102,6 +108,7 @@ import {
   type ImportLocalPriceBankResult,
   type PriceBankCloudStatus,
 } from "../services/priceBankSync";
+import { dispatchCriticalExternalAlert } from "../services/notificationHub";
 import {
   INITIAL_ARP_CONTRACTS,
   INITIAL_AUDIT_LOGS,
@@ -131,6 +138,7 @@ import type {
   BankAccountPJ,
   BankWebhookConfig,
   CompanyProfile,
+  CompanyTaxConfig,
   ComplianceDoc,
   ComplianceDocCategory,
   CoreApproval,
@@ -187,7 +195,14 @@ export interface UseWorkspaceDataParams {
   offerAnalyses: OfferAnalysisRecord[];
   setOfferAnalyses: React.Dispatch<React.SetStateAction<OfferAnalysisRecord[]>>;
   mirrorTenderToSupabase: (tender: Tender) => void;
-  handleBatchApproveTenders: (ids: string[]) => void;
+  handleBatchApproveTenders: (
+    ids: string[],
+    options?: {
+      justificativaOverride?: string;
+      gatePendencias?: Record<string, string[]>;
+      cguStatus?: string;
+    }
+  ) => void;
   handleUpdateTenderResult: (
     tenderId: string,
     resultado: string,
@@ -325,76 +340,70 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
   const [arpContracts, setArpContracts] = useState<ArpContract[]>(INITIAL_ARP_CONTRACTS);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(INITIAL_AUDIT_LOGS);
   const [globalParams, setGlobalParams] = useState<GlobalParams>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_global_params");
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (parsed && typeof parsed === "object") {
-          return {
-            defaultImposto: Number(parsed.defaultImposto) || 6.0,
-            defaultMargem: Number(parsed.defaultMargem) || 18.0,
-            regimeTributario: parsed.regimeTributario
-              ? String(parsed.regimeTributario)
-              : undefined,
-            custoFixoPerc:
-              parsed.custoFixoPerc !== undefined
-                ? Number(parsed.custoFixoPerc) || 0
-                : undefined,
-            nfeCancelamentoPrazoHoras: Number(parsed.nfeCancelamentoPrazoHoras) || 24,
-            alertaMargemMinimaPerc:
-              parsed.alertaMargemMinimaPerc !== undefined
-                ? Number(parsed.alertaMargemMinimaPerc) || 0
-                : undefined,
-            decisionWeights: parsed.decisionWeights as DecisionWeights | undefined,
-          };
-        }
-      }
-    } catch {
-      // ignore
+    const parsed = readTenantLocalJson<Record<string, unknown> | null>(
+      "nexlic_global_params",
+      null,
+      activeEmpresaId
+    );
+    if (parsed && typeof parsed === "object") {
+      return {
+        defaultImposto: Number(parsed.defaultImposto) || 6.0,
+        defaultMargem: Number(parsed.defaultMargem) || 18.0,
+        regimeTributario: parsed.regimeTributario ? String(parsed.regimeTributario) : undefined,
+        custoFixoPerc:
+          parsed.custoFixoPerc !== undefined ? Number(parsed.custoFixoPerc) || 0 : undefined,
+        nfeCancelamentoPrazoHoras: Number(parsed.nfeCancelamentoPrazoHoras) || 24,
+        alertaMargemMinimaPerc:
+          parsed.alertaMargemMinimaPerc !== undefined
+            ? Number(parsed.alertaMargemMinimaPerc) || 0
+            : undefined,
+        decisionWeights: parsed.decisionWeights as DecisionWeights | undefined,
+      };
     }
     return { defaultImposto: 6.0, defaultMargem: 18.0, nfeCancelamentoPrazoHoras: 24 };
   });
   globalParamsRef.current = globalParams;
 
-  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem("nexlic_last_backup_at");
-    } catch {
-      return null;
-    }
-  });
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() =>
+    readTenantLocalRaw("nexlic_last_backup_at", activeEmpresaId)
+  );
 
   // Core ERP State
   const [coreEvents, setCoreEvents] = useState<CoreEvent[]>(() =>
-    loadLocalJson<CoreEvent[]>(CORE_STORAGE_KEYS.events, [])
+    loadLocalJson<CoreEvent[]>(CORE_STORAGE_KEYS.events, [], activeEmpresaId)
   );
   const [coreTasks, setCoreTasks] = useState<CoreTask[]>(() =>
-    loadLocalJson<CoreTask[]>(CORE_STORAGE_KEYS.tasks, [])
+    loadLocalJson<CoreTask[]>(CORE_STORAGE_KEYS.tasks, [], activeEmpresaId)
   );
   const [coreNotifications, setCoreNotifications] = useState<CoreNotification[]>(() =>
-    loadLocalJson<CoreNotification[]>(CORE_STORAGE_KEYS.notifications, [])
+    loadLocalJson<CoreNotification[]>(CORE_STORAGE_KEYS.notifications, [], activeEmpresaId)
   );
   const [coreApprovals, setCoreApprovals] = useState<CoreApproval[]>(() =>
-    loadLocalJson<CoreApproval[]>(CORE_STORAGE_KEYS.approvals, [])
+    loadLocalJson<CoreApproval[]>(CORE_STORAGE_KEYS.approvals, [], activeEmpresaId)
   );
   const [coreJobs, setCoreJobs] = useState<CoreJob[]>(() =>
-    loadLocalJson<CoreJob[]>(CORE_STORAGE_KEYS.jobs, [])
+    loadLocalJson<CoreJob[]>(CORE_STORAGE_KEYS.jobs, [], activeEmpresaId)
   );
   const [robotMonitors, setRobotMonitors] = useState<RobotMonitoredTender[]>(() =>
-    loadLocalJson<RobotMonitoredTender[]>(CORE_STORAGE_KEYS.monitors, [])
+    loadLocalJson<RobotMonitoredTender[]>(CORE_STORAGE_KEYS.monitors, [], activeEmpresaId)
   );
   const [automationRules, setAutomationRules] = useState<AutomationRule[]>(() =>
-    loadLocalJson<AutomationRule[]>(CORE_STORAGE_KEYS.rules, DEFAULT_AUTOMATION_RULES)
+    loadLocalJson<AutomationRule[]>(
+      CORE_STORAGE_KEYS.rules,
+      DEFAULT_AUTOMATION_RULES,
+      activeEmpresaId
+    )
   );
   const [automationExecutions, setAutomationExecutions] = useState<
     AutomationWorkflowExecution[]
   >(() =>
-    loadLocalJson<AutomationWorkflowExecution[]>(CORE_STORAGE_KEYS.executions, [])
+    loadLocalJson<AutomationWorkflowExecution[]>(CORE_STORAGE_KEYS.executions, [], activeEmpresaId)
   );
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationChannelPrefs>(() =>
     loadLocalJson<NotificationChannelPrefs>(
       CORE_STORAGE_KEYS.notifPrefs,
-      DEFAULT_NOTIFICATION_PREFS
+      DEFAULT_NOTIFICATION_PREFS,
+      activeEmpresaId
     )
   );
 
@@ -427,13 +436,14 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     daysWindow: number;
     totalMatches: number;
   } | null>(null);
+  const [radarCnaeFilter, setRadarCnaeFilter] = useState("");
   const [radarPubStart, setRadarPubStart] = useState("");
   const [radarPubEnd, setRadarPubEnd] = useState("");
   const [radarDeadlineFilter, setRadarDeadlineFilter] = useState("TODAS");
   const [radarApiSource, setRadarApiSource] = useState("API Oficial PNCP (pncp.gov.br)");
   const [lastConsultedAt, setLastConsultedAt] = useState("");
   const [priceBankState, setPriceBankState] = useState<PriceBankState>(() =>
-    loadPriceBankStateLocal()
+    loadPriceBankStateLocal(activeEmpresaId)
   );
   const priceBankStateRef = useRef<PriceBankState>(priceBankState);
   priceBankStateRef.current = priceBankState;
@@ -445,52 +455,36 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
   }>({ open: false, initialQuery: "" });
 
   const [radarFavorites, setRadarFavorites] = useState<RadarOpportunity[]>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_radar_favorites_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed as RadarOpportunity[];
-      }
-    } catch {
-      // ignore
-    }
-    return [];
+    const parsed = readTenantLocalJson<RadarOpportunity[]>(
+      "nexlic_radar_favorites_v1",
+      [],
+      activeEmpresaId
+    );
+    return Array.isArray(parsed) ? parsed : [];
   });
   const [radarWatchlists, setRadarWatchlists] = useState<RadarWatchlist[]>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_radar_watchlists_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed as RadarWatchlist[];
-      }
-    } catch {
-      // ignore
-    }
-    return [];
+    const parsed = readTenantLocalJson<RadarWatchlist[]>(
+      "nexlic_radar_watchlists_v1",
+      [],
+      activeEmpresaId
+    );
+    return Array.isArray(parsed) ? parsed : [];
   });
   const [radarAlertSound, setRadarAlertSound] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_radar_alert_prefs_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw) as { sound?: boolean };
-        return Boolean(parsed.sound);
-      }
-    } catch {
-      // ignore
-    }
-    return false;
+    const parsed = readTenantLocalJson<{ sound?: boolean }>(
+      "nexlic_radar_alert_prefs_v1",
+      {},
+      activeEmpresaId
+    );
+    return Boolean(parsed?.sound);
   });
   const [radarAlertHighMatchOnly, setRadarAlertHighMatchOnly] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_radar_alert_prefs_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw) as { highMatchOnly?: boolean };
-        return Boolean(parsed.highMatchOnly);
-      }
-    } catch {
-      // ignore
-    }
-    return false;
+    const parsed = readTenantLocalJson<{ highMatchOnly?: boolean }>(
+      "nexlic_radar_alert_prefs_v1",
+      {},
+      activeEmpresaId
+    );
+    return Boolean(parsed?.highMatchOnly);
   });
   const [radarOpportunities, setRadarOpportunities] = useState<RadarOpportunity[]>(
     INITIAL_RADAR_OPPORTUNITIES
@@ -504,32 +498,24 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     text: "Pronto para consulta ao vivo na API Oficial PNCP (Lei 14.133/2021)",
   });
   const [radarKeywords, setRadarKeywords] = useState<RadarKeyword[]>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_radar_keywords");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed as RadarKeyword[];
-      }
-    } catch {
-      // ignore
-    }
-    return [];
+    const parsed = readTenantLocalJson<RadarKeyword[]>(
+      "nexlic_radar_keywords",
+      [],
+      activeEmpresaId
+    );
+    return Array.isArray(parsed) ? parsed : [];
   });
   const [autoRefreshMinutes, setAutoRefreshMinutes] = useState<number>(0);
   const [nextScanSecondsLeft, setNextScanSecondsLeft] = useState<number>(0);
   const [lastScanTimeLabel, setLastScanTimeLabel] = useState<string>("");
   const seenRadarIdsRef = useRef<Set<string>>(
     (() => {
-      try {
-        const raw = localStorage.getItem("nexlic_radar_seen_ids");
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return new Set(parsed.map(String));
-        }
-      } catch {
-        // ignore
-      }
-      return new Set<string>();
+      const parsed = readTenantLocalJson<string[]>(
+        "nexlic_radar_seen_ids",
+        [],
+        activeEmpresaId
+      );
+      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set<string>();
     })()
   );
   const [newOpportunityIds, setNewOpportunityIds] = useState<string[]>([]);
@@ -664,6 +650,143 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     }
   }, [activeTab, supabaseUser, refreshSupabaseProfiles]);
 
+  // Isolamento estrito Multiempresa (M15): re-hidrata caches locais da empresa ativa na troca de tenant
+  const lastTenantIdRef = useRef<string>(activeEmpresaId);
+  useEffect(() => {
+    if (lastTenantIdRef.current === activeEmpresaId) return;
+    lastTenantIdRef.current = activeEmpresaId;
+
+    setTenders([]);
+    setInventory([]);
+    setFinancialRecords([]);
+    setFinanceiroLancamentos([]);
+    setOfferAnalyses(readTenantLocalJson("nexlic_offer_analyses", [], activeEmpresaId));
+    setBankAccounts(readTenantLocalJson("nexlic_bank_accounts_pj", [], activeEmpresaId));
+    setBankWebhookConfig(
+      readTenantLocalJson(
+        "nexlic_bank_webhook_pj",
+        {
+          banco: "Banco do Brasil / Sicoob",
+          ambiente: "sandbox",
+          clientId: "",
+          webhookUrl: "",
+          eventos: {
+            pixRecebido: true,
+            boletoLiquidado: true,
+            extratoAutomatico: false,
+          },
+          ativo: false,
+          toleranciaValor: 0.05,
+        },
+        activeEmpresaId
+      )
+    );
+    setWarranties(readTenantLocalJson("nexlic_garantias_vendas", [], activeEmpresaId));
+    setArpContracts([]);
+    setSuppliers([]);
+    setIssuedNfes([]);
+    setAuditLogs([]);
+    setComplianceDocs(ensureMandatoryComplianceDocs(INITIAL_COMPLIANCE_DOCS));
+    setLastBackupAt(readTenantLocalRaw("nexlic_last_backup_at", activeEmpresaId));
+
+    const nextParams = readTenantLocalJson<Record<string, unknown> | null>(
+      "nexlic_global_params",
+      null,
+      activeEmpresaId
+    );
+    setGlobalParams(
+      nextParams
+        ? {
+            defaultImposto: Number(nextParams.defaultImposto) || 6.0,
+            defaultMargem: Number(nextParams.defaultMargem) || 18.0,
+            regimeTributario: nextParams.regimeTributario
+              ? String(nextParams.regimeTributario)
+              : undefined,
+            custoFixoPerc:
+              nextParams.custoFixoPerc !== undefined
+                ? Number(nextParams.custoFixoPerc) || 0
+                : undefined,
+            nfeCancelamentoPrazoHoras: Number(nextParams.nfeCancelamentoPrazoHoras) || 24,
+            alertaMargemMinimaPerc:
+              nextParams.alertaMargemMinimaPerc !== undefined
+                ? Number(nextParams.alertaMargemMinimaPerc) || 0
+                : undefined,
+            decisionWeights: nextParams.decisionWeights as DecisionWeights | undefined,
+            taxConfig: nextParams.taxConfig as CompanyTaxConfig | undefined,
+            radarAdherenceAlertThreshold:
+              nextParams.radarAdherenceAlertThreshold !== undefined
+                ? Number(nextParams.radarAdherenceAlertThreshold) || 70
+                : undefined,
+          }
+        : { defaultImposto: 6.0, defaultMargem: 18.0, nfeCancelamentoPrazoHoras: 24 }
+    );
+
+    const nextPb = loadPriceBankStateLocal(activeEmpresaId);
+    setPriceBankState(nextPb);
+    priceBankStateRef.current = nextPb;
+
+    setRadarFavorites(readTenantLocalJson("nexlic_radar_favorites_v1", [], activeEmpresaId));
+    setRadarWatchlists(readTenantLocalJson("nexlic_radar_watchlists_v1", [], activeEmpresaId));
+    setRadarKeywords(readTenantLocalJson("nexlic_radar_keywords", [], activeEmpresaId));
+    const seenArr = readTenantLocalJson<string[]>("nexlic_radar_seen_ids", [], activeEmpresaId);
+    seenRadarIdsRef.current = new Set(Array.isArray(seenArr) ? seenArr.map(String) : []);
+    const alertPrefs = readTenantLocalJson<{ sound?: boolean; highMatchOnly?: boolean }>(
+      "nexlic_radar_alert_prefs_v1",
+      {},
+      activeEmpresaId
+    );
+    setRadarAlertSound(Boolean(alertPrefs?.sound));
+    setRadarAlertHighMatchOnly(Boolean(alertPrefs?.highMatchOnly));
+
+    setCoreEvents(loadLocalJson<CoreEvent[]>(CORE_STORAGE_KEYS.events, [], activeEmpresaId));
+    setCoreTasks(loadLocalJson<CoreTask[]>(CORE_STORAGE_KEYS.tasks, [], activeEmpresaId));
+    setCoreNotifications(
+      loadLocalJson<CoreNotification[]>(CORE_STORAGE_KEYS.notifications, [], activeEmpresaId)
+    );
+    setCoreApprovals(
+      loadLocalJson<CoreApproval[]>(CORE_STORAGE_KEYS.approvals, [], activeEmpresaId)
+    );
+    setCoreJobs(loadLocalJson<CoreJob[]>(CORE_STORAGE_KEYS.jobs, [], activeEmpresaId));
+    setRobotMonitors(
+      loadLocalJson<RobotMonitoredTender[]>(CORE_STORAGE_KEYS.monitors, [], activeEmpresaId)
+    );
+    setAutomationRules(
+      loadLocalJson<AutomationRule[]>(
+        CORE_STORAGE_KEYS.rules,
+        DEFAULT_AUTOMATION_RULES,
+        activeEmpresaId
+      )
+    );
+    setAutomationExecutions(
+      loadLocalJson<AutomationWorkflowExecution[]>(
+        CORE_STORAGE_KEYS.executions,
+        [],
+        activeEmpresaId
+      )
+    );
+    setNotificationPrefs(
+      loadLocalJson<NotificationChannelPrefs>(
+        CORE_STORAGE_KEYS.notifPrefs,
+        DEFAULT_NOTIFICATION_PREFS,
+        activeEmpresaId
+      )
+    );
+  }, [
+    activeEmpresaId,
+    setBankAccounts,
+    setBankWebhookConfig,
+    setBiddingTenderId,
+    setFinancialRecords,
+    setFinanceiroLancamentos,
+    setInventory,
+    setIssuedNfes,
+    setOfferAnalyses,
+    setSelectedTenderId,
+    setSuppliers,
+    setTenders,
+    setWarranties,
+  ]);
+
   // Supabase Official Hydration + Realtime postgres_changes (Scoped by supabaseUser + activeEmpresaId)
   useEffect(() => {
     if (!supabaseUser) {
@@ -724,11 +847,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       .then((rows) => {
         if (!active || rows.length === 0) return;
         setOfferAnalyses(rows);
-        try {
-          localStorage.setItem("nexlic_offer_analyses", JSON.stringify(rows));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_offer_analyses", rows, activeEmpresaId);
       })
       .catch(() => {});
 
@@ -778,19 +897,11 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         if (!active) return;
         if (accounts && accounts.length > 0) {
           setBankAccounts(accounts);
-          try {
-            localStorage.setItem("nexlic_bank_accounts_pj", JSON.stringify(accounts));
-          } catch {
-            // ignore
-          }
+          writeTenantLocalJson("nexlic_bank_accounts_pj", accounts, activeEmpresaId);
         }
         if (webhook) {
           setBankWebhookConfig(webhook);
-          try {
-            localStorage.setItem("nexlic_bank_webhook_pj", JSON.stringify(webhook));
-          } catch {
-            // ignore
-          }
+          writeTenantLocalJson("nexlic_bank_webhook_pj", webhook, activeEmpresaId);
         }
       })
       .catch(() => {});
@@ -806,11 +917,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         }
         if (cloudKws) {
           setRadarKeywords(cloudKws);
-          try {
-            localStorage.setItem("nexlic_radar_keywords", JSON.stringify(cloudKws));
-          } catch {
-            // ignore
-          }
+          writeTenantLocalJson("nexlic_radar_keywords", cloudKws, activeEmpresaId);
         }
       })
       .catch(() => {});
@@ -832,7 +939,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         if (cfg.priceBankState && !normalizedPriceBankLoadedRef.current) {
           setPriceBankState(cfg.priceBankState);
           priceBankStateRef.current = cfg.priceBankState;
-          persistPriceBankStateLocal(cfg.priceBankState);
+          persistPriceBankStateLocal(cfg.priceBankState, activeEmpresaId);
         }
         if (cfg.decisionWeights) {
           setGlobalParams((prev) => ({ ...prev, decisionWeights: cfg.decisionWeights }));
@@ -846,11 +953,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       .then((rows) => {
         if (!active || rows === null) return;
         setWarranties(rows);
-        try {
-          localStorage.setItem("nexlic_garantias_vendas", JSON.stringify(rows));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_garantias_vendas", rows, activeEmpresaId);
       })
       .catch(() => {});
 
@@ -858,11 +961,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       .then((cloudWatchlists) => {
         if (!active || !cloudWatchlists) return;
         setRadarWatchlists(cloudWatchlists);
-        try {
-          localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(cloudWatchlists));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_watchlists_v1", cloudWatchlists, activeEmpresaId);
       })
       .catch(() => {});
 
@@ -873,7 +972,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
           normalizedPriceBankLoadedRef.current = true;
           setPriceBankState(normalizedBank);
           priceBankStateRef.current = normalizedBank;
-          persistPriceBankStateLocal(normalizedBank);
+          persistPriceBankStateLocal(normalizedBank, activeEmpresaId);
           setPriceBankCloudStatus("synced");
           return;
         }
@@ -883,7 +982,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
             if (!active || !cloudBank || normalizedPriceBankLoadedRef.current) return;
             setPriceBankState(cloudBank);
             priceBankStateRef.current = cloudBank;
-            persistPriceBankStateLocal(cloudBank);
+            persistPriceBankStateLocal(cloudBank, activeEmpresaId);
           })
           .catch(() => {});
       })
@@ -896,11 +995,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         if (!active || !cloudWeights) return;
         setGlobalParams((prev) => {
           const next = { ...prev, decisionWeights: cloudWeights };
-          try {
-            localStorage.setItem("nexlic_global_params", JSON.stringify(next));
-          } catch {
-            // ignore
-          }
+          writeTenantLocalJson("nexlic_global_params", next, activeEmpresaId);
           return next;
         });
       })
@@ -992,27 +1087,15 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       },
       onRadarKeywordsSync: (kws) => {
         setRadarKeywords(kws);
-        try {
-          localStorage.setItem("nexlic_radar_keywords", JSON.stringify(kws));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_keywords", kws, activeEmpresaId);
       },
       onRadarWatchlistsSync: (wls) => {
         setRadarWatchlists(wls);
-        try {
-          localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(wls));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_watchlists_v1", wls, activeEmpresaId);
       },
       onRadarFavoritesSync: (favs) => {
         setRadarFavorites(favs);
-        try {
-          localStorage.setItem("nexlic_radar_favorites_v1", JSON.stringify(favs));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_favorites_v1", favs, activeEmpresaId);
       },
       onGoalsSync: (billingGoal, profitGoal) => {
         if (billingGoal !== undefined) setMonthlyBillingGoal(billingGoal);
@@ -1023,16 +1106,12 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       },
       onPriceBankSync: (nextBank) => {
         setPriceBankState(nextBank);
-        persistPriceBankStateLocal(nextBank);
+        persistPriceBankStateLocal(nextBank, activeEmpresaId);
       },
       onDecisionWeightsSync: (nextWeights) => {
         setGlobalParams((prev) => {
           const next = { ...prev, decisionWeights: nextWeights };
-          try {
-            localStorage.setItem("nexlic_global_params", JSON.stringify(next));
-          } catch {
-            // ignore
-          }
+          writeTenantLocalJson("nexlic_global_params", next, activeEmpresaId);
           return next;
         });
       },
@@ -1088,11 +1167,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         if (eventType === "DELETE" && deletedId) {
           setWarranties((prev) => {
             const next = prev.filter((w) => w.id !== deletedId);
-            try {
-              localStorage.setItem("nexlic_garantias_vendas", JSON.stringify(next));
-            } catch {
-              // ignore
-            }
+            writeTenantLocalJson("nexlic_garantias_vendas", next, activeEmpresaId);
             return next;
           });
           return;
@@ -1101,11 +1176,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
           setWarranties((prev) => {
             const exists = prev.some((w) => w.id === row.id);
             const next = exists ? prev.map((w) => (w.id === row.id ? row : w)) : [row, ...prev];
-            try {
-              localStorage.setItem("nexlic_garantias_vendas", JSON.stringify(next));
-            } catch {
-              // ignore
-            }
+            writeTenantLocalJson("nexlic_garantias_vendas", next, activeEmpresaId);
             return next;
           });
         }
@@ -1130,11 +1201,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
           const cleanId = deletedId.replace(/^offer-analysis-/, "");
           setOfferAnalyses((prev) => {
             const next = prev.filter((a) => a.id !== cleanId && a.id !== deletedId);
-            try {
-              localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
-            } catch {
-              // ignore
-            }
+            writeTenantLocalJson("nexlic_offer_analyses", next, activeEmpresaId);
             return next;
           });
           return;
@@ -1143,11 +1210,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
           setOfferAnalyses((prev) => {
             const exists = prev.some((a) => a.id === row.id);
             const next = exists ? prev.map((a) => (a.id === row.id ? row : a)) : [row, ...prev];
-            try {
-              localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
-            } catch {
-              // ignore
-            }
+            writeTenantLocalJson("nexlic_offer_analyses", next, activeEmpresaId);
             return next;
           });
         }
@@ -1372,42 +1435,44 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
   // =========================================================================
 
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.events, coreEvents.slice(0, 300));
-  }, [coreEvents]);
+    saveLocalJson(CORE_STORAGE_KEYS.events, coreEvents.slice(0, 300), activeEmpresaId);
+  }, [activeEmpresaId, coreEvents]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.tasks, coreTasks.slice(0, 300));
-  }, [coreTasks]);
+    saveLocalJson(CORE_STORAGE_KEYS.tasks, coreTasks.slice(0, 300), activeEmpresaId);
+  }, [activeEmpresaId, coreTasks]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.notifications, coreNotifications.slice(0, 300));
-  }, [coreNotifications]);
+    saveLocalJson(CORE_STORAGE_KEYS.notifications, coreNotifications.slice(0, 300), activeEmpresaId);
+  }, [activeEmpresaId, coreNotifications]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.approvals, coreApprovals.slice(0, 200));
-  }, [coreApprovals]);
+    saveLocalJson(CORE_STORAGE_KEYS.approvals, coreApprovals.slice(0, 200), activeEmpresaId);
+  }, [activeEmpresaId, coreApprovals]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.jobs, coreJobs.slice(0, 150));
-  }, [coreJobs]);
+    saveLocalJson(CORE_STORAGE_KEYS.jobs, coreJobs.slice(0, 150), activeEmpresaId);
+  }, [activeEmpresaId, coreJobs]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.monitors, robotMonitors.slice(0, 200));
-  }, [robotMonitors]);
+    saveLocalJson(CORE_STORAGE_KEYS.monitors, robotMonitors.slice(0, 200), activeEmpresaId);
+  }, [activeEmpresaId, robotMonitors]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.rules, automationRules);
-  }, [automationRules]);
+    saveLocalJson(CORE_STORAGE_KEYS.rules, automationRules, activeEmpresaId);
+  }, [activeEmpresaId, automationRules]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.executions, automationExecutions.slice(0, 100));
-  }, [automationExecutions]);
+    saveLocalJson(
+      CORE_STORAGE_KEYS.executions,
+      automationExecutions.slice(0, 100),
+      activeEmpresaId
+    );
+  }, [activeEmpresaId, automationExecutions]);
   useEffect(() => {
-    saveLocalJson(CORE_STORAGE_KEYS.notifPrefs, notificationPrefs);
-  }, [notificationPrefs]);
+    saveLocalJson(CORE_STORAGE_KEYS.notifPrefs, notificationPrefs, activeEmpresaId);
+  }, [activeEmpresaId, notificationPrefs]);
 
   useEffect(() => {
     if (tenders.length === 0) return;
-    let mentions: TeamMentionNotification[] = [];
-    try {
-      const raw = localStorage.getItem("nexlic_team_mentions_v1");
-      if (raw) mentions = JSON.parse(raw) as TeamMentionNotification[];
-    } catch {
-      mentions = [];
-    }
+    const mentions = readTenantLocalJson<TeamMentionNotification[]>(
+      "nexlic_team_mentions_v1",
+      [],
+      activeEmpresaId
+    );
     const res = migrateLegacyTenderDataToCore({
       tenders,
       teamMentions: mentions,
@@ -1539,7 +1604,18 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         }
         if (out.newNotifications.length > 0) {
           setCoreNotifications((prev) => [...out.newNotifications, ...prev]);
-          for (const n of out.newNotifications) void upsertCoreNotificationInSupabase(n);
+          for (const n of out.newNotifications) {
+            void upsertCoreNotificationInSupabase(n);
+            if (n.gravidade === "CRITICO") {
+              void dispatchCriticalExternalAlert(apiFetch, {
+                dedupKey: `core-notif:${n.id}`,
+                modulo: n.categoria || "Automação",
+                title: n.titulo,
+                message: n.mensagem,
+                numeroPregao: n.numeroPregao,
+              });
+            }
+          }
         }
         setCoreJobs((prev) => [out.job, ...prev]);
         void upsertCoreJobInSupabase(out.job);
@@ -1629,11 +1705,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       setGlobalParams(next);
       setBatchTaxInput(next.defaultImposto);
       setBatchMarginInput(next.defaultMargem);
-      try {
-        localStorage.setItem("nexlic_global_params", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      writeTenantLocalJson("nexlic_global_params", next, activeEmpresaId);
       if (globalParamsSaveTimerRef.current) clearTimeout(globalParamsSaveTimerRef.current);
       globalParamsSaveTimerRef.current = setTimeout(() => {
         if (supabaseUserIdRef.current) {
@@ -1642,7 +1714,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         }
       }, 450);
     },
-    [companyRef, globalParamsRef, setBatchMarginInput, setBatchTaxInput, supabaseUserIdRef]
+    [activeEmpresaId, companyRef, globalParamsRef, setBatchMarginInput, setBatchTaxInput, supabaseUserIdRef]
   );
 
   const handleUpdatePortalFee = useCallback(
@@ -1715,6 +1787,24 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       showToast("Ata / Contrato removido.", "info");
     },
     [arpContracts, logAudit, showToast, supabaseUserIdRef]
+  );
+
+  const handleUpdateArpContract = useCallback(
+    (updated: ArpContract) => {
+      setArpContracts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      if (supabaseUserIdRef.current) {
+        void upsertArpContractInSupabase(updated).catch((e) =>
+          showToast(e instanceof Error ? e.message : "Erro ao atualizar Contrato/ARP.", "error")
+        );
+      }
+      logAudit(
+        updated.numeroAta,
+        `Atualizou instrumento contratual ${updated.numeroAta} (${updated.tipoInstrumento || "ARP"}).`,
+        { modulo: "Contratos", operacao: "UPDATE", registro_id: updated.id }
+      );
+      showToast(`Instrumento "${updated.numeroAta}" atualizado!`);
+    },
+    [logAudit, showToast, supabaseUserIdRef]
   );
 
   const handleRegisterPartialEmpenho = useCallback(
@@ -1890,17 +1980,13 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
 
   const persistRadarKeywords = useCallback(
     (next: RadarKeyword[]) => {
-      try {
-        localStorage.setItem("nexlic_radar_keywords", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      writeTenantLocalJson("nexlic_radar_keywords", next, activeEmpresaId);
       if (supabaseUserIdRef.current) {
         void upsertRadarKeywordsInSupabase(next).catch(() => {});
         void upsertEmpresaConfigPatchInSupabase({ radar_keywords: next }).catch(() => {});
       }
     },
-    [supabaseUserIdRef]
+    [activeEmpresaId, supabaseUserIdRef]
   );
 
   const handleAddRadarKeyword = useCallback(
@@ -1960,11 +2046,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
               (item) => String(item.numeroControlePNCP || item.id).trim().toUpperCase() !== key
             )
           : deduplicateOpportunities([op, ...prev]);
-        try {
-          localStorage.setItem("nexlic_radar_favorites_v1", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_favorites_v1", next, activeEmpresaId);
         if (supabaseUserIdRef.current) {
           void upsertEmpresaConfigPatchInSupabase({ radar_favorites: next }).catch(() => {});
         }
@@ -1975,7 +2057,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         return next;
       });
     },
-    [showToast, supabaseUserIdRef]
+    [activeEmpresaId, showToast, supabaseUserIdRef]
   );
 
   const handleSaveRadarWatchlist = useCallback(
@@ -2001,11 +2083,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       };
       setRadarWatchlists((prev) => {
         const next = [wl, ...prev];
-        try {
-          localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_watchlists_v1", next, activeEmpresaId);
         if (supabaseUserIdRef.current) {
           void upsertRadarWatchlistsInSupabase(next).catch(() => {});
           void upsertEmpresaConfigPatchInSupabase({ radar_watchlists: next }).catch(() => {});
@@ -2015,6 +2093,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       showToast(`Watchlist "${clean}" salva!`);
     },
     [
+      activeEmpresaId,
       radarDeadlineFilter,
       radarKeyword,
       radarMaxVal,
@@ -2036,11 +2115,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     (id: string) => {
       setRadarWatchlists((prev) => {
         const next = prev.filter((w) => w.id !== id);
-        try {
-          localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_radar_watchlists_v1", next, activeEmpresaId);
         if (supabaseUserIdRef.current) {
           void upsertRadarWatchlistsInSupabase(next).catch(() => {});
           void upsertEmpresaConfigPatchInSupabase({ radar_watchlists: next }).catch(() => {});
@@ -2049,18 +2124,15 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       });
       showToast("Watchlist removida.", "info");
     },
-    [showToast, supabaseUserIdRef]
+    [activeEmpresaId, showToast, supabaseUserIdRef]
   );
 
   const persistAlertPrefs = (sound: boolean, highMatchOnly: boolean) => {
-    try {
-      localStorage.setItem(
-        "nexlic_radar_alert_prefs_v1",
-        JSON.stringify({ sound, highMatchOnly })
-      );
-    } catch {
-      // ignore
-    }
+    writeTenantLocalJson(
+      "nexlic_radar_alert_prefs_v1",
+      { sound, highMatchOnly },
+      activeEmpresaId
+    );
   };
 
   const handleToggleRadarAlertSound = (val: boolean) => {
@@ -2098,15 +2170,11 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         second: "2-digit",
       })
     );
-    try {
-      const compact = Array.from(seenSet).slice(-500);
-      seenRadarIdsRef.current = new Set(compact);
-      localStorage.setItem("nexlic_radar_seen_ids", JSON.stringify(compact));
-    } catch {
-      // ignore
-    }
+    const compact = Array.from(seenSet).slice(-500);
+    seenRadarIdsRef.current = new Set(compact);
+    writeTenantLocalJson("nexlic_radar_seen_ids", compact, activeEmpresaId);
     return freshIds;
-  }, []);
+  }, [activeEmpresaId]);
 
   const resolveUasgInfo = useCallback(
     async (codigoRaw: string, signal?: AbortSignal): Promise<UasgInfo | null> => {
@@ -3159,11 +3227,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     };
     setRadarWatchlists((prev) => {
       const next = [wl, ...prev];
-      try {
-        localStorage.setItem("nexlic_radar_watchlists_v1", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      writeTenantLocalJson("nexlic_radar_watchlists_v1", next, activeEmpresaId);
       if (supabaseUserIdRef.current) {
         void upsertRadarWatchlistsInSupabase(next).catch(() => {});
         void upsertEmpresaConfigPatchInSupabase({ radar_watchlists: next }).catch(() => {});
@@ -3359,6 +3423,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     setRadarPubStart("");
     setRadarPubEnd("");
     setRadarDeadlineFilter("TODAS");
+    setRadarCnaeFilter("");
     setOnlyNewMatches(false);
     setRadarPage(1);
     void handleSearchPNCP({
@@ -4220,7 +4285,30 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       if (linked) triggerAutomationStageSafe("aprovacao_participacao", linked);
     }
     if (target.licitacaoId && target.tipo === "financeiro" && status === "aprovado") {
-      handleBatchApproveTenders([target.licitacaoId]);
+      const linked = tendersRef.current.find((t) => t.id === target.licitacaoId);
+      if (linked) {
+        const gate = evaluateTenderComplianceGate({
+          tender: linked,
+          complianceDocs,
+        });
+        if (!gate.passed) {
+          if (justificativa.trim().length < 15) {
+            showToast(
+              `Trava de Compliance: ${gate.blockedCount} pendência(s) de habilitação (${gate.blockingReasons[0]}). Informe justificativa detalhada (>= 15 caracteres) ou regularize o Cofre antes de aprovar.`,
+              "error"
+            );
+            return;
+          }
+          handleBatchApproveTenders([target.licitacaoId], {
+            justificativaOverride: justificativa.trim(),
+            gatePendencias: { [linked.id]: gate.blockingReasons },
+          });
+        } else {
+          handleBatchApproveTenders([target.licitacaoId]);
+        }
+      } else {
+        handleBatchApproveTenders([target.licitacaoId]);
+      }
     }
     logAudit(
       target.numeroPregao || target.titulo,
@@ -4261,6 +4349,15 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     if (notification) {
       setCoreNotifications((prev) => [notification, ...prev]);
       void upsertCoreNotificationInSupabase(notification);
+      if (notification.gravidade === "CRITICO") {
+        void dispatchCriticalExternalAlert(apiFetch, {
+          dedupKey: `robot-notif:${notification.id}`,
+          modulo: notification.categoria || "Robô PNCP",
+          title: notification.titulo,
+          message: notification.mensagem,
+          numeroPregao: notification.numeroPregao,
+        });
+      }
     }
   };
 
@@ -4366,11 +4463,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2500);
     setLastBackupAt(nowIso);
-    try {
-      localStorage.setItem("nexlic_last_backup_at", nowIso);
-    } catch {
-      // ignore
-    }
+    writeTenantLocalJson("nexlic_last_backup_at", nowIso, activeEmpresaId);
     logAudit(
       "Backup Completo",
       "Exportou backup JSON completo do sistema (todos os módulos).",
@@ -4412,7 +4505,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     const prev = priceBankStateRef.current;
     priceBankStateRef.current = next;
     setPriceBankState(next);
-    persistPriceBankStateLocal(next);
+    persistPriceBankStateLocal(next, activeEmpresaId);
     if (supabaseUserIdRef.current) {
       void syncPriceBankActionToSupabase({
         prevState: prev,
@@ -4454,7 +4547,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       normalizedPriceBankLoadedRef.current = true;
       priceBankStateRef.current = refreshed;
       setPriceBankState(refreshed);
-      persistPriceBankStateLocal(refreshed);
+      persistPriceBankStateLocal(refreshed, activeEmpresaId);
       setPriceBankCloudStatus("synced");
     }
     logAudit(
@@ -4533,6 +4626,16 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
           tenders.find((t) => t.numeroPregao === action.numeroPregao);
         if (!target) {
           return { ok: false, message: "Licitação não localizada para aprovação." };
+        }
+        const gate = evaluateTenderComplianceGate({
+          tender: target,
+          complianceDocs,
+        });
+        if (!gate.passed) {
+          return {
+            ok: false,
+            message: `Trava de Compliance bloqueou a aprovação automática (${gate.blockedCount} pendência(s)): ${gate.blockingReasons.slice(0, 2).join(" | ")}. Revise no Financeiro ou em Analisador > Exigências.`,
+          };
         }
         handleBatchApproveTenders([target.id]);
         return { ok: true, message: `Licitação ${target.numeroPregao} aprovada para disputa.` };
@@ -4704,6 +4807,8 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     setRadarPubEnd,
     radarDeadlineFilter,
     setRadarDeadlineFilter,
+    radarCnaeFilter,
+    setRadarCnaeFilter,
     radarApiSource,
     lastConsultedAt,
     priceBankState,
@@ -4751,6 +4856,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     handleUpdateGlobalParams,
     handleUpdatePortalFee,
     handleCreateArpContract,
+    handleUpdateArpContract,
     handleDeleteArpContract,
     handleRegisterPartialEmpenho,
     handleLogReequilibrio,

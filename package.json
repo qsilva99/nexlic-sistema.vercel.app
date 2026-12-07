@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/lib/dates.test.ts src/lib/supabaseClient.test.ts src/lib/supabaseDiagnostics.test.ts src/lib/enterpriseSuite.test.ts src/services/priceBankSync.test.ts server/services/pixReconciliation.test.ts server/middleware/auth.test.ts src/lib/authResilience.test.ts"
+    "test": "tsx --test src/lib/dates.test.ts src/lib/supabaseClient.test.ts src/lib/supabaseDiagnostics.test.ts src/lib/enterpriseSuite.test.ts src/services/priceBankSync.test.ts server/services/pixReconciliation.test.ts server/middleware/auth.test.ts src/lib/authResilience.test.ts src/lib/taxEngine.test.ts src/lib/radarAdherence.test.ts src/lib/empenhoPaymentFlow.test.ts src/lib/operationalPipeline.test.ts server/services/externalAlerts.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -27,6 +27,7 @@
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
+    "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "node-forge": "^1.4.4",

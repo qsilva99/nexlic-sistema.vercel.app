@@ -487,7 +487,8 @@ REGRAS RÍGIDAS DE FIDELIDADE AO DOCUMENTO:
 1. NUNCA invente números, datas, CNPJs, valores, exigências ou cláusulas que não estejam explícitos no documento/texto/PNCP enviado.
 2. Quando uma informação não constar no material fornecido, preencha o campo string como "" (ou 0 para número) e inclua o nome legível desse campo no array "dadosAusentes" (ex.: "Prazo de impugnação não localizado no trecho enviado").
 3. Em "citacoesFonte", inclua de 3 a 8 citações literais curtas (trecho + página ou cláusula/seção) comprovando prazos, objeto, entrega, habilitação ou riscos extraídos.
-4. Classifique cada exigência exatamente entre: "Habilitação Jurídica", "Fiscal, Social e Trabalhista", "Qualificação Técnica", "Qualificação Econômico-Financeira".
+4. Em "clausulasRestritivas", liste apenas cláusulas do documento que possam restringir a competitividade (ex.: exigência de marca sem justificativa, atestado desproporcional, certificado específico). Em "multasPenalidades", liste percentuais/sanções descritos. Em "camposIncertos", liste trechos ambíguos ou conflitantes que exijam conferência humana obrigatória.
+5. Classifique cada exigência exatamente entre: "Habilitação Jurídica", "Fiscal, Social e Trabalhista", "Qualificação Técnica", "Qualificação Econômico-Financeira".
 5. Quando reconhecer documento padrão do cofre em uma exigência, preencha "documentoSugeridoId" com:
    - "fixed-doc-contrato-cnpj" (Contrato Social / Cartão CNPJ)
    - "fixed-doc-federal" (CND Federal / PGFN / INSS)
@@ -555,6 +556,26 @@ ${hasText ? `TEXTO DO EDITAL / AVISO:\n${effectiveText.slice(0, 28000)}` : ""}`;
               riscos: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
+              },
+              clausulasRestritivas: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              multasPenalidades: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              camposIncertos: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    campo: { type: Type.STRING },
+                    motivo: { type: Type.STRING },
+                    trecho: { type: Type.STRING },
+                  },
+                  required: ["campo", "motivo"],
+                },
               },
               dadosAusentes: {
                 type: Type.ARRAY,
@@ -788,23 +809,41 @@ Explique em português claro e direto a rejeição da SEFAZ abaixo e liste os pa
 
     const ALLOWED_TABS = new Set([
       "dashboard",
+      "esteira-integrada",
       "radar",
       "analisador",
       "analisador-oferta",
+      "gestao-risco",
+      "propostas-margem",
       "sala-lances",
+      "recursos-impugnacoes",
+      "inteligencia-competitiva",
+      "crm-orgaos",
       "fornecedores",
+      "catalogo-produtos",
       "estoque",
       "documentos",
+      "documentos-internos",
       "atas",
+      "logistica-entregas",
+      "garantias-pos-venda",
       "compras-nfs",
       "faturamento-nfe",
       "painel-financeiro",
+      "bi-executivo",
+      "compliance-lgpd",
+      "consolidado-grupo",
       "perfil-usuarios",
       "auditoria",
+      "desempenho-equipe",
+      "metas-estrategicas",
+      "tarefas-notificacoes",
+      "robo-automacoes",
       "inteligencia",
+      "verificacao-sistema",
     ]);
-    const FINANCE_ONLY_TABS = new Set(["painel-financeiro", "faturamento-nfe"]);
-    const ADMIN_ONLY_TABS = new Set(["perfil-usuarios", "auditoria"]);
+    const FINANCE_ONLY_TABS = new Set(["painel-financeiro", "faturamento-nfe", "propostas-margem", "bi-executivo"]);
+    const ADMIN_ONLY_TABS = new Set(["perfil-usuarios", "auditoria", "consolidado-grupo"]);
 
     try {
       const roleRules =
@@ -820,7 +859,7 @@ ${roleRules}
 REGRAS OBRIGATÓRIAS:
 1. USE EXCLUSIVAMENTE os dados reais fornecidos no JSON de contexto abaixo. NUNCA invente números de pregões, valores em reais, CNPJs, datas, quantidades de estoque ou saldos.
 2. Quando um dado solicitado não existir ou estiver vazio no contexto, informe explicitamente no texto e liste em "missingData".
-3. Cite números reais de pregões, órgãos, SKUs ou certidões sempre que responder.
+3. Diferencie com clareza no texto o que é FATO CONFIRMADO nos registros, o que é ESTIMATIVA calculada e o que é SUGESTÃO operacional, citando origem (número do pregão, SKU, certidão ou módulo).
 4. Responda em português brasileiro objetivo, executivo e bem estruturado${reportMode ? " no formato de RELATÓRIO EXECUTIVO completo com seções claras" : ""}.
 5. Só preencha "proposedAction" se o usuário pedir explicitamente para preparar/executar uma ação no sistema (ex: aprovar cotação, enviar para aprovação financeira, atualizar resultado de pregão, reservar estoque ou abrir módulo). Quando preencher, defina requiresConfirmation=true e descreva o impacto para que o usuário confirme antes de qualquer alteração. Nunca proponha "approve_tender" para perfil técnico.
 
@@ -1329,6 +1368,99 @@ ${String(notes || "Gerar panorama estratégico completo do período atual.").sli
       }
     }
   );
+
+  // M4 — Análise profunda de riscos em 4 pilares (Jurídico, Financeiro, Operacional, Documental)
+  router.post("/ai/risk-analysis", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
+    const role = req.authUser!.role;
+    const isTecnico = role === "tecnico";
+    const { tenderSummary, deterministicRisks, editalSummary } = req.body ?? {};
+
+    if (!tenderSummary || typeof tenderSummary !== "object") {
+      res.status(400).json({ error: "Envie os dados da licitação para análise de risco." });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ error: "Chave GEMINI_API_KEY não configurada no servidor." });
+      return;
+    }
+
+    try {
+      const promptText = `Você é um auditor sênior de gestão de riscos em licitações públicas brasileiras (Lei 14.133/2021).
+Avalie os riscos desta licitação em 4 pilares obrigatórios: Jurídico, Financeiro, Operacional e Documental.
+${isTecnico ? "ATENÇÃO RBAC (TÉCNICO): NÃO informe valores de lucro líquido, margem percentual detalhada ou fluxo de caixa." : ""}
+
+REGRAS ESTRITAS:
+1. Diferencie FATO CONFIRMADO (dos dados enviados) de RISCO ESTIMADO / RECOMENDAÇÃO PREVENTIVA.
+2. Nunca invente cláusulas ou multas não informadas no contexto; aponte quando faltar informação do edital.
+3. Para cada pilar, retorne recomendações práticas de mitigação antes da sessão pública.
+
+LICITAÇÃO & CAPACIDADE ATUAL:
+${JSON.stringify(tenderSummary).slice(0, 12000)}
+
+APONTAMENTOS DETERMINÍSTICOS PRÉVIOS:
+${JSON.stringify(deterministicRisks || {}).slice(0, 6000)}
+
+DADOS DO EDITAL ANALISADO (SE HOUVER):
+${JSON.stringify(editalSummary || {}).slice(0, 8000)}`;
+
+      const { text } = await generateModelWithTimeoutAndFallback(ai, {
+        contents: promptText,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              resumoExecutivo: { type: Type.STRING },
+              pilares: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    pilar: {
+                      type: Type.STRING,
+                      enum: ["Jurídico", "Financeiro", "Operacional", "Documental"],
+                    },
+                    nivel: {
+                      type: Type.STRING,
+                      enum: ["Baixo", "Médio", "Alto", "Crítico"],
+                    },
+                    fatoresConfirmados: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    riscosEstimados: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    recomendacoesPreventivas: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                  required: [
+                    "pilar",
+                    "nivel",
+                    "fatoresConfirmados",
+                    "riscosEstimados",
+                    "recomendacoesPreventivas",
+                  ],
+                },
+              },
+              clausulasAtencao: { type: Type.ARRAY, items: { type: Type.STRING } },
+              faltamDados: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ["resumoExecutivo", "pilares", "clausulasAtencao", "faltamDados"],
+          },
+        },
+      });
+
+      const parsed = parseModelJson(text);
+      res.json({
+        geradoEm: new Date().toISOString(),
+        resumoExecutivo: String(parsed.resumoExecutivo || ""),
+        pilares: Array.isArray(parsed.pilares) ? parsed.pilares.slice(0, 4) : [],
+        clausulasAtencao: Array.isArray(parsed.clausulasAtencao) ? parsed.clausulasAtencao.slice(0, 10) : [],
+        faltamDados: Array.isArray(parsed.faltamDados) ? parsed.faltamDados.slice(0, 10) : [],
+      });
+    } catch (error) {
+      const status = error instanceof AiModelError ? error.statusCode : 500;
+      const msg = error instanceof Error ? error.message : "Erro ao gerar análise de risco com IA.";
+      res.status(status).json({ error: msg });
+    }
+  });
 
   return router;
 }

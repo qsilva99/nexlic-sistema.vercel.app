@@ -19,6 +19,7 @@ import { formatLocalDateTimeBR } from "../lib/dates";
 import {
   buildSanitizedSystemReportText,
   runFullSystemCheck,
+  triggerRobotRunNow,
   type DiagnosticApiFetchInit,
   type ProbeStatus,
   type SystemCheckReport,
@@ -57,6 +58,8 @@ export function SystemCheckView({
   onNotifyToast,
 }: SystemCheckViewProps) {
   const [loading, setLoading] = useState(false);
+  const [runningRobotNow, setRunningRobotNow] = useState(false);
+  const [robotRunResult, setRobotRunResult] = useState<string | null>(null);
   const [report, setReport] = useState<SystemCheckReport | null>(null);
   const [copied, setCopied] = useState(false);
   const [tableFilter, setTableFilter] = useState<"all" | "issues">("all");
@@ -94,6 +97,30 @@ export function SystemCheckView({
       onNotifyToast?.("Relatório de diagnóstico copiado (sem segredos).", "success");
     } catch {
       onNotifyToast?.("Não foi possível acessar a área de transferência.", "error");
+    }
+  };
+
+  const handleRunRobotNow = async () => {
+    if (activeRole !== "admin" || runningRobotNow) return;
+    setRunningRobotNow(true);
+    setRobotRunResult(null);
+    try {
+      const res = await triggerRobotRunNow(apiFetch);
+      if (!res.ok) {
+        const msg = res.error || "Falha ao executar robô manualmente.";
+        setRobotRunResult(`Erro: ${msg}`);
+        onNotifyToast?.(msg, "error");
+        return;
+      }
+      const summary = `Robô executado: ${res.checked ?? 0} verificado(s), ${
+        res.changed ?? 0
+      } alterado(s), ${res.failed ?? 0} falha(s).`;
+      setRobotRunResult(summary);
+      onNotifyToast?.(summary, "success");
+      const refreshed = await runFullSystemCheck({ apiFetch, activeEmpresaId });
+      setReport(refreshed);
+    } finally {
+      setRunningRobotNow(false);
     }
   };
 
@@ -149,6 +176,19 @@ export function SystemCheckView({
               {copied ? "Relatório copiado!" : "Copiar relatório"}
             </button>
           )}
+          <button
+            type="button"
+            disabled={runningRobotNow}
+            onClick={handleRunRobotNow}
+            className="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 text-[#005FCC] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {runningRobotNow ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Bot className="w-3.5 h-3.5" />
+            )}
+            {runningRobotNow ? "Executando robô..." : "Testar Robô Agora"}
+          </button>
           <button
             type="button"
             disabled={loading}
@@ -364,6 +404,20 @@ export function SystemCheckView({
                         )}`
                       : "Nenhum job registrado"}
                   </p>
+                  {report.rpcStatus.robot.last_job && (
+                    <p className="tabular-nums">
+                      <strong>Métricas do job:</strong>{" "}
+                      verificados={report.rpcStatus.robot.last_job.resultado?.checked ?? 0} · alterados=
+                      {report.rpcStatus.robot.last_job.resultado?.changed ?? 0} · falhas=
+                      {report.rpcStatus.robot.last_job.resultado?.failed ?? 0}
+                      {typeof report.rpcStatus.robot.last_job.duracao_ms === "number"
+                        ? ` · duração=${report.rpcStatus.robot.last_job.duracao_ms}ms`
+                        : ""}
+                    </p>
+                  )}
+                  {robotRunResult && (
+                    <p className="text-[#005FCC] font-semibold">{robotRunResult}</p>
+                  )}
                   {report.rpcStatus.robot.last_job?.erro_detalhe && (
                     <p className="text-rose-700 font-semibold">
                       Erro recente: {report.rpcStatus.robot.last_job.erro_detalhe}

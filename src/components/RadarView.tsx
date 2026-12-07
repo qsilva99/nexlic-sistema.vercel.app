@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BellRing,
   Bookmark,
+  Building2,
   Check,
   ChevronRight,
   Clock,
@@ -10,6 +11,8 @@ import {
   Database,
   ExternalLink,
   Eye,
+  Globe,
+  History,
   Info,
   Package,
   Plus,
@@ -38,6 +41,7 @@ import {
 import {
   deduplicateOpportunities,
   evaluateOpportunityCompatibility,
+  matchesCnaeFilter,
   normalizeRadarText,
   type OpportunityCompatibilityResult,
 } from "../lib/radarCompatibility";
@@ -47,11 +51,26 @@ import {
   parseLocalDateEndOfDay,
   todayLocalISO,
 } from "../lib/dates";
+import type { PriceBankDataset } from "../lib/priceBank";
+import {
+  evaluateRadarOpportunitiesBatched,
+  getOpportunityKey,
+  scoreRadarOpportunityDeterministic,
+  type RadarAdherenceContext,
+} from "../lib/radarAdherence";
+import { publishNotificationsBatch } from "../services/notificationHub";
 import type {
+  ActiveRole,
+  CatalogProduct,
+  CompanyProfile,
+  ComplianceDoc,
+  GlobalParams,
   InventoryItem,
   PortalFee,
+  RadarAdherenceScore,
   RadarKeyword,
   RadarOpportunity,
+  RadarSearchHistoryEntry,
   RadarWatchlist,
   Supplier,
   UasgInfo,
@@ -139,6 +158,19 @@ interface RadarViewProps {
   apiSourceLabel?: string;
   lastConsultedAt?: string;
   onOpenPriceBankLookup?: (initialQuery?: string) => void;
+  radarCnaeFilter?: string;
+  onChangeCnaeFilter?: (v: string) => void;
+  companyCnae?: string;
+  radarHistory?: RadarSearchHistoryEntry[];
+  apiFetch?: (input: string, init?: RequestInit & { skipForceLogoutOn401?: boolean }) => Promise<Response>;
+  activeEmpresaId?: string;
+  activeRole?: ActiveRole;
+  company?: CompanyProfile;
+  globalParams?: GlobalParams;
+  complianceDocs?: ComplianceDoc[];
+  catalogProducts?: CatalogProduct[];
+  priceBankDataset?: PriceBankDataset;
+  onUpdateGlobalParams?: (next: GlobalParams) => void;
 }
 
 const IBGE_CITY_CACHE = new Map<string, Array<{ nome: string; ibge: string }>>();
@@ -229,25 +261,69 @@ export function RadarView({
   apiSourceLabel = "API Oficial PNCP (pncp.gov.br)",
   lastConsultedAt = "",
   onOpenPriceBankLookup,
+  radarCnaeFilter = "",
+  onChangeCnaeFilter,
+  companyCnae = "",
+  radarHistory = [],
+  apiFetch,
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
+  activeRole = "admin",
+  company,
+  globalParams,
+  complianceDocs = [],
+  catalogProducts = [],
+  priceBankDataset,
+  onUpdateGlobalParams,
 }: RadarViewProps) {
   const [newKwTerm, setNewKwTerm] = useState("");
   const [newKwCat, setNewKwCat] = useState("Geral");
   const [showKeywordsPanel, setShowKeywordsPanel] = useState(true);
+  const [showHistoryPanel, setShowHistoryPanel] = useState(false);
+  const [connectorsStatus, setConnectorsStatus] = useState<
+    Array<{ id: string; name: string; status: string; modeLabel?: string }>
+  >([]);
   const [jumpPageInput, setJumpPageInput] = useState(String(radarPage));
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [hideExpired, setHideExpired] = useState(false);
   const [compatibilityFilter, setCompatibilityFilter] = useState<"TODOS" | "Alto" | "Médio">("TODOS");
+  const [minAdherenceFilter, setMinAdherenceFilter] = useState<number>(0);
   const [sortBy, setSortBy] = useState<
-    "padrao" | "compatibilidade" | "encerramento" | "maior_valor" | "publicacao"
+    "padrao" | "maior_aderencia" | "compatibilidade" | "encerramento" | "maior_valor" | "publicacao"
   >("padrao");
   const [watchlistName, setWatchlistName] = useState("");
   const [showWatchlistForm, setShowWatchlistForm] = useState(false);
   const [copiedUasgId, setCopiedUasgId] = useState<string | null>(null);
   const [selectedDateWindowDays, setSelectedDateWindowDays] = useState<number | null>(null);
+  const [adherenceMap, setAdherenceMap] = useState<Record<string, RadarAdherenceScore>>({});
+  const [adherenceAiRunning, setAdherenceAiRunning] = useState(false);
+  const [localAlertThreshold, setLocalAlertThreshold] = useState<number>(
+    Number(globalParams?.radarAdherenceAlertThreshold ?? 70)
+  );
+
+  useEffect(() => {
+    setLocalAlertThreshold(Number(globalParams?.radarAdherenceAlertThreshold ?? 70));
+  }, [globalParams?.radarAdherenceAlertThreshold]);
 
   useEffect(() => {
     setJumpPageInput(String(radarPage));
   }, [radarPage]);
+
+  useEffect(() => {
+    if (!apiFetch) return;
+    let active = true;
+    apiFetch("/api/connectors")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.connectors)) return;
+        setConnectorsStatus(data.connectors);
+      })
+      .catch(() => {
+        // Silencioso: conectores são informativos
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiFetch]);
 
   // Cidades do estado selecionado (API pública do IBGE, com cache em memória)
   const [cityOptions, setCityOptions] = useState<Array<{ nome: string; ibge: string }>>([]);
@@ -313,6 +389,105 @@ export function RadarView({
   };
 
   const activeKeywords = useMemo(() => radarKeywords.filter((k) => k.ativo), [radarKeywords]);
+
+  const adherenceContext = useMemo<RadarAdherenceContext>(
+    () => ({
+      activeRole,
+      company,
+      globalParams,
+      catalogProducts,
+      inventory,
+      suppliers,
+      activeKeywords,
+      complianceDocs,
+      priceBankDataset,
+      portalFees,
+    }),
+    [
+      activeRole,
+      company,
+      globalParams,
+      catalogProducts,
+      inventory,
+      suppliers,
+      activeKeywords,
+      complianceDocs,
+      priceBankDataset,
+      portalFees,
+    ]
+  );
+
+  useEffect(() => {
+    const baseOps = deduplicateOpportunities([
+      ...opportunities,
+      ...favoriteOpportunities,
+    ]);
+    if (baseOps.length === 0) {
+      setAdherenceMap({});
+      return;
+    }
+
+    const controller = new AbortController();
+    let mounted = true;
+    setAdherenceAiRunning(catalogProducts.length > 0 && Boolean(apiFetch));
+
+    void evaluateRadarOpportunitiesBatched({
+      opportunities: baseOps,
+      ctx: adherenceContext,
+      empresaId: activeEmpresaId,
+      apiFetch,
+      concurrency: 2,
+      maxAiEvaluations: 8,
+      signal: controller.signal,
+      onBatchUpdate: (scores) => {
+        if (mounted) setAdherenceMap(scores);
+      },
+    })
+      .then((finalScores) => {
+        if (!mounted) return;
+        setAdherenceMap(finalScores);
+        const threshold = Math.max(10, Math.min(100, Number(localAlertThreshold) || 70));
+        const alerts = baseOps
+          .map((op) => ({ op, scoreObj: finalScores[getOpportunityKey(op)] }))
+          .filter(
+            (entry): entry is { op: RadarOpportunity; scoreObj: RadarAdherenceScore } =>
+              Boolean(entry.scoreObj && entry.scoreObj.score >= threshold)
+          )
+          .slice(0, 12)
+          .map(({ op, scoreObj }) => ({
+            dedupKey: `radar-fit-${scoreObj.opportunityKey}`,
+            modulo: "Radar de Oportunidades",
+            severidade: (scoreObj.score >= 85 ? "critical" : "warning") as "critical" | "warning",
+            canal: "in_app" as const,
+            titulo: `Aderência ${scoreObj.score}/100: ${op.orgao.slice(0, 48)}`,
+            mensagem: `${op.objeto.slice(0, 140)} · ${scoreObj.breakdown.motivos.slice(0, 2).join(" | ")}`,
+            dados: {
+              opportunityKey: scoreObj.opportunityKey,
+              score: scoreObj.score,
+              uf: op.uf,
+            },
+          }));
+        if (alerts.length > 0) {
+          void publishNotificationsBatch(activeEmpresaId, alerts);
+        }
+      })
+      .finally(() => {
+        if (mounted) setAdherenceAiRunning(false);
+      });
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [
+    opportunities,
+    favoriteOpportunities,
+    adherenceContext,
+    activeEmpresaId,
+    apiFetch,
+    catalogProducts.length,
+    localAlertThreshold,
+  ]);
   const newIdSet = useMemo(() => new Set(newOpportunityIds), [newOpportunityIds]);
   const favoriteKeySet = useMemo(() => {
     const set = new Set<string>();
@@ -358,6 +533,7 @@ export function RadarView({
       op: RadarOpportunity;
       detectedPortal: string;
       compat: OpportunityCompatibilityResult;
+      adherence: RadarAdherenceScore;
     }> = [];
 
     for (const op of baseSource) {
@@ -428,11 +604,20 @@ export function RadarView({
 
       if (compatibilityFilter === "Alto" && compat.level !== "Alto") continue;
       if (compatibilityFilter === "Médio" && compat.level === "Baixo") continue;
+      if (radarCnaeFilter.trim() && !matchesCnaeFilter(op, radarCnaeFilter)) continue;
 
-      withMeta.push({ op, detectedPortal, compat });
+      const opKey = getOpportunityKey(op);
+      const adherence =
+        adherenceMap[opKey] || scoreRadarOpportunityDeterministic(op, adherenceContext);
+
+      if (minAdherenceFilter > 0 && adherence.score < minAdherenceFilter) continue;
+
+      withMeta.push({ op, detectedPortal, compat, adherence });
     }
 
-    if (sortBy === "compatibilidade") {
+    if (sortBy === "maior_aderencia") {
+      withMeta.sort((a, b) => b.adherence.score - a.adherence.score);
+    } else if (sortBy === "compatibilidade") {
       withMeta.sort((a, b) => b.compat.score - a.compat.score);
     } else if (sortBy === "encerramento") {
       withMeta.sort((a, b) => {
@@ -473,11 +658,15 @@ export function RadarView({
     hideExpired,
     radarDeadlineFilter,
     compatibilityFilter,
+    radarCnaeFilter,
     sortBy,
     inventory,
     suppliers,
     activeKeywords,
     portalFees,
+    adherenceMap,
+    adherenceContext,
+    minAdherenceFilter,
   ]);
 
   const highCompatibilityCount = useMemo(
@@ -611,6 +800,34 @@ export function RadarView({
               Alertar apenas matches relevantes
             </label>
           )}
+
+          <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
+            <span>Alertar aderência ≥</span>
+            <input
+              type="number"
+              min={10}
+              max={100}
+              step={5}
+              value={localAlertThreshold}
+              onChange={(e) => {
+                const nextVal = Math.max(10, Math.min(100, Number(e.target.value) || 70));
+                setLocalAlertThreshold(nextVal);
+                if (globalParams && onUpdateGlobalParams) {
+                  onUpdateGlobalParams({
+                    ...globalParams,
+                    radarAdherenceAlertThreshold: nextVal,
+                  });
+                }
+              }}
+              className="w-16 px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold tabular-nums text-center"
+            />
+            <span className="text-slate-500">pts</span>
+            {adherenceAiRunning && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-[#005FCC] text-[10px] font-bold">
+                <RefreshCw className="w-3 h-3 animate-spin" /> IA Catálogo
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -1211,20 +1428,44 @@ export function RadarView({
               ))}
             </div>
 
-            <details className="text-xs">
-              <summary className="cursor-pointer font-semibold text-slate-600 hover:text-[#005FCC] select-none">
-                Filtro secundário por Órgão / CNPJ (opcional)
-              </summary>
-              <div className="mt-2 min-w-[260px]">
-                <input
-                  type="text"
-                  placeholder="Nome do órgão ou CNPJ..."
-                  value={radarOrgao}
-                  onChange={(e) => onChangeOrgao?.(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs bg-white"
-                />
-              </div>
-            </details>
+            <div className="flex flex-wrap items-center gap-3">
+              {onChangeCnaeFilter && (
+                <div className="flex items-center gap-1.5 text-xs">
+                  <Building2 className="w-3.5 h-3.5 text-[#005FCC] shrink-0" />
+                  <input
+                    type="text"
+                    value={radarCnaeFilter}
+                    onChange={(e) => onChangeCnaeFilter(e.target.value)}
+                    placeholder="Filtro por CNAE / Ramo..."
+                    className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs bg-white w-44"
+                  />
+                  {companyCnae && radarCnaeFilter !== companyCnae && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeCnaeFilter(companyCnae)}
+                      className="px-2 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[#005FCC] text-[11px] font-bold hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                    >
+                      Usar CNAE da Empresa
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <details className="text-xs">
+                <summary className="cursor-pointer font-semibold text-slate-600 hover:text-[#005FCC] select-none">
+                  Filtro secundário por Órgão / CNPJ (opcional)
+                </summary>
+                <div className="mt-2 min-w-[260px]">
+                  <input
+                    type="text"
+                    placeholder="Nome do órgão ou CNPJ..."
+                    value={radarOrgao}
+                    onChange={(e) => onChangeOrgao?.(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs bg-white"
+                  />
+                </div>
+              </details>
+            </div>
           </div>
 
           <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
@@ -1278,6 +1519,7 @@ export function RadarView({
             }
             if (radarPortalFilter !== "TODOS") activeChips.push({ key: "portal", label: `Portal: ${radarPortalFilter}` });
             if (radarKeyword.trim()) activeChips.push({ key: "kw", label: `Objeto: "${radarKeyword.trim()}"` });
+            if (radarCnaeFilter.trim()) activeChips.push({ key: "cnae", label: `CNAE: ${radarCnaeFilter.trim()}` });
             if (radarOrgao.trim()) activeChips.push({ key: "org", label: `Órgão: ${radarOrgao.trim()}` });
             if (radarPubStart || radarPubEnd) {
               activeChips.push({
@@ -1358,6 +1600,20 @@ export function RadarView({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-slate-500 font-semibold">Aderência mínima:</span>
+              <select
+                value={minAdherenceFilter}
+                onChange={(e) => setMinAdherenceFilter(Number(e.target.value) || 0)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700"
+              >
+                <option value={0}>Todas (0+)</option>
+                <option value={50}>50+ pts</option>
+                <option value={70}>70+ pts</option>
+                <option value={80}>80+ pts</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs">
               <span className="text-slate-500 font-semibold">Ordenar:</span>
               <select
                 value={sortBy}
@@ -1365,6 +1621,7 @@ export function RadarView({
                   setSortBy(
                     e.target.value as
                       | "padrao"
+                      | "maior_aderencia"
                       | "compatibilidade"
                       | "encerramento"
                       | "maior_valor"
@@ -1374,6 +1631,7 @@ export function RadarView({
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700"
               >
                 <option value="padrao">Relevância PNCP</option>
+                <option value="maior_aderencia">Maior Aderência (0-100)</option>
                 <option value="compatibilidade">Maior Compatibilidade</option>
                 <option value="encerramento">Prazo Mais Próximo</option>
                 <option value="maior_valor">Maior Valor Estimado</option>
@@ -1388,6 +1646,7 @@ export function RadarView({
                 setOnlyFavorites(false);
                 setHideExpired(false);
                 setCompatibilityFilter("TODOS");
+                setMinAdherenceFilter(0);
                 setSortBy("padrao");
                 onClearFilters();
               }}
@@ -1453,6 +1712,72 @@ export function RadarView({
         </span>
       </div>
 
+      {/* CONECTORES EXTERNOS + HISTÓRICO DE VARREDURAS */}
+      {(connectorsStatus.length > 0 || radarHistory.length > 0) && (
+        <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-xs space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {connectorsStatus.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-700 inline-flex items-center gap-1.5 mr-1">
+                  <Globe className="w-3.5 h-3.5 text-[#005FCC]" /> Conectores Externos:
+                </span>
+                {connectorsStatus.map((c) => {
+                  const cls =
+                    c.status === "connected"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : c.status === "needs_credentials"
+                        ? "bg-amber-50 border-amber-200 text-amber-900"
+                        : "bg-slate-50 border-slate-200 text-slate-700";
+                  return (
+                    <span
+                      key={c.id}
+                      title={c.modeLabel || c.status}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${cls}`}
+                    >
+                      {c.name} · {c.status === "connected" ? "Ativo" : c.status === "needs_credentials" ? "Credencial" : "Manual"}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {radarHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowHistoryPanel((p) => !p)}
+                className="inline-flex items-center gap-1.5 font-bold text-[#005FCC] hover:underline cursor-pointer whitespace-nowrap ml-auto"
+              >
+                <History className="w-3.5 h-3.5" />
+                {showHistoryPanel
+                  ? "Ocultar Histórico de Varreduras"
+                  : `Histórico de Varreduras (${radarHistory.length})`}
+              </button>
+            )}
+          </div>
+
+          {showHistoryPanel && radarHistory.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              {radarHistory.slice(0, 9).map((h) => (
+                <div
+                  key={h.id}
+                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <strong className="text-slate-900 block truncate">
+                      {h.uf || "BR"} · {h.modalidade === "8" ? "Dispensa" : h.modalidade === "6" ? "Pregão" : "Todas"}
+                      {h.termoBusca ? ` · "${h.termoBusca}"` : ""}
+                    </strong>
+                    <span className="text-slate-500 tabular-nums">
+                      {new Date(h.executadoEm).toLocaleString("pt-BR")} · {h.totalEncontrado} resultado(s)
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* CARDS DAS OPORTUNIDADES */}
       {enrichedOpportunities.length === 0 && !radarLoading ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
@@ -1514,7 +1839,7 @@ export function RadarView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {enrichedOpportunities.map(({ op, detectedPortal, compat }) => {
+          {enrichedOpportunities.map(({ op, detectedPortal, compat, adherence }) => {
             const portalTheme = getPortalTheme(detectedPortal);
             const resolvedOp =
               op.portal === detectedPortal ? op : { ...op, portal: detectedPortal };
@@ -1538,6 +1863,13 @@ export function RadarView({
                   ? "bg-blue-50 text-[#005FCC] border-blue-200"
                   : "bg-slate-50 text-slate-600 border-slate-200";
 
+            const adherenceBadgeClass =
+              adherence.score >= 75
+                ? "bg-emerald-600 text-white border-emerald-700"
+                : adherence.score >= 50
+                  ? "bg-amber-100 text-amber-900 border-amber-300"
+                  : "bg-slate-100 text-slate-700 border-slate-300";
+
             const deadlineClass =
               compat.deadline.urgency === "expired"
                 ? "text-slate-500"
@@ -1551,7 +1883,7 @@ export function RadarView({
               <div
                 key={op.id}
                 className={`bg-white rounded-2xl border shadow-xs p-5 flex flex-col justify-between gap-4 hover:border-[#0077FF]/60 transition ${portalTheme.topBorderClass} ${
-                  compat.level === "Alto"
+                  compat.level === "Alto" || adherence.score >= 75
                     ? "border-emerald-300 ring-1 ring-emerald-100"
                     : "border-slate-200/90"
                 }`}
@@ -1563,6 +1895,13 @@ export function RadarView({
                         className={`px-2.5 py-1 rounded-md text-xs font-bold border ${portalTheme.badgeClass}`}
                       >
                         {detectedPortal}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-md text-xs font-extrabold border tabular-nums ${adherenceBadgeClass}`}
+                        title={adherence.breakdown.motivos.join(" · ")}
+                      >
+                        Aderência: {adherence.score}/100
+                        {adherence.breakdown.usedAiCatalogMatch ? " (IA)" : ""}
                       </span>
                       <span
                         className={`px-2.5 py-1 rounded-md text-xs font-bold border ${compatBadgeClass}`}
@@ -1683,6 +2022,24 @@ export function RadarView({
                       )}
                     </div>
                   )}
+
+                  {/* Score de Aderência detalhado (Catálogo + Margem + Certidões + Prazo) */}
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/90 text-[11px] space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-800">
+                      <span>Motivos da Aderência ({adherence.score}/100)</span>
+                      <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                        Catálogo {adherence.breakdown.catalogCoverageScore}/35 · Margem{" "}
+                        {adherence.breakdown.netMarginScore}/30 · Certidões{" "}
+                        {adherence.breakdown.complianceDocsScore}/20 · Prazo{" "}
+                        {adherence.breakdown.deadlineScore}/15
+                      </span>
+                    </div>
+                    <ul className="space-y-0.5 text-slate-600 list-disc list-inside">
+                      {adherence.breakdown.motivos.slice(0, 4).map((m, i) => (
+                        <li key={i}>{m}</li>
+                      ))}
+                    </ul>
+                  </div>
 
                   {/* Exigências & Riscos identificados */}
                   <div className="text-[11px] space-y-1 text-slate-600">

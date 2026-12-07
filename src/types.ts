@@ -2,9 +2,12 @@ export type ActiveRole = "admin" | "tecnico" | "financeiro";
 
 export type TabId =
   | "dashboard"
+  | "esteira-integrada"
   | "radar"
   | "analisador"
   | "analisador-oferta"
+  | "gestao-risco"
+  | "propostas-margem"
   | "sala-lances"
   | "recursos-impugnacoes"
   | "inteligencia-competitiva"
@@ -20,6 +23,9 @@ export type TabId =
   | "compras-nfs"
   | "faturamento-nfe"
   | "painel-financeiro"
+  | "bi-executivo"
+  | "compliance-lgpd"
+  | "consolidado-grupo"
   | "perfil-usuarios"
   | "auditoria"
   | "desempenho-equipe"
@@ -90,7 +96,11 @@ export interface CompanyProfile {
   cargoRepresentante: string;
   logoUrl?: string;
   custoFixoPerc?: number;
+  cnaePrincipal?: string;
+  cnaesSecundarios?: string[];
   sociosRepresentantes?: LegalRepresentative[];
+  ufOrigem?: string;
+  taxConfig?: CompanyTaxConfig;
 }
 
 export interface RbacUser {
@@ -102,6 +112,7 @@ export interface RbacUser {
   role: ActiveRole;
   isDefaultApprover: boolean;
   ativo?: boolean;
+  empresasPermitidas?: string[];
   ultimoAcesso?: string;
   createdAt?: string;
 }
@@ -595,9 +606,48 @@ export interface ArpPartialEmpenho {
   observacao?: string;
 }
 
+export interface ContractSupplyOrder {
+  id: string;
+  numeroOf: string;
+  dataEmissao: string;
+  prazoEntrega: string;
+  valorTotal: number;
+  status: "Emitida" | "Em Atendimento" | "Entregue" | "Atrasada";
+  observacao?: string;
+}
+
+export interface ContractAmendment {
+  id: string;
+  numeroTermo: string;
+  tipo: "Prazo" | "Valor (+25%)" | "Supressão (-25%)" | "Escopo / Apostilamento";
+  dataAssinatura: string;
+  novaVigenciaFim?: string;
+  valorAjuste: number;
+  justificativa: string;
+}
+
+export interface ContractReadjustment {
+  id: string;
+  indice: "IPCA" | "IGP-M" | "INPC" | "Outro";
+  percentual: number;
+  dataBase: string;
+  valorAnterior: number;
+  valorReajustado: number;
+  observacao?: string;
+}
+
+export interface ContractObligation {
+  id: string;
+  titulo: string;
+  prazo?: string;
+  responsavel?: string;
+  concluida: boolean;
+}
+
 export interface ArpContract {
   id: string;
   licitacaoId?: string;
+  tipoInstrumento?: "ARP" | "Contrato Administrativo";
   numeroAta: string;
   numeroPregao: string;
   orgao: string;
@@ -606,9 +656,19 @@ export interface ArpContract {
   categoria?: string;
   dataAssinatura: string;
   dataVigenciaFim: string;
+  vigenciaOriginalFim?: string;
+  valorInicialContrato?: number;
+  valorAtualContrato?: number;
+  fiscalContrato?: string;
   status: "Vigente" | "Encerrada" | "Renovada";
   itens: ArpContractItem[];
   empenhosParciais: ArpPartialEmpenho[];
+  ordensFornecimento?: ContractSupplyOrder[];
+  aditivos?: ContractAmendment[];
+  reajustes?: ContractReadjustment[];
+  obrigacoes?: ContractObligation[];
+  prazoPagamentoDias?: number;
+  empenhosFluxo?: ContractEmpenhoRecord[];
 }
 
 export interface HomologatedAta {
@@ -642,6 +702,11 @@ export type AuditModule =
   | "Desempenho"
   | "Inteligência Competitiva"
   | "Metas & Estratégia"
+  | "Gestão de Riscos"
+  | "Propostas & Margem"
+  | "BI Executivo"
+  | "Compliance & LGPD"
+  | "Multiempresa"
   | "Sistema";
 
 export type AuditOperation =
@@ -682,6 +747,8 @@ export interface GlobalParams {
   alertaMargemMinimaPerc?: number;
   alertaDesvioMaximoRefPerc?: number;
   decisionWeights?: DecisionWeights;
+  taxConfig?: CompanyTaxConfig;
+  radarAdherenceAlertThreshold?: number;
 }
 
 export interface ToastState {
@@ -711,6 +778,7 @@ export interface PricingCalculation {
   breakEvenUnitario?: number;
   viabilitySemaphore?: ViabilitySemaphore;
   viabilityReason?: string;
+  taxBreakdown?: ItemTaxBreakdown;
 }
 
 export type InventoryMovementType = "entrada" | "saida" | "reserva" | "liberacao";
@@ -917,6 +985,13 @@ export interface OfferAnalysisRecord {
   garantiasAmostrasMarcas?: string;
   exclusividadeMeEpp?: string;
   riscos: string[];
+  clausulasRestritivas?: string[];
+  multasPenalidades?: string[];
+  camposIncertos?: Array<{
+    campo: string;
+    motivo: string;
+    trecho?: string;
+  }>;
   citacoesFonte?: OfferAnalysisCitation[];
   dadosAusentes?: string[];
   veredito: OfferAnalysisVerdict;
@@ -1607,6 +1682,24 @@ export interface PublicOrgFutureOpportunity {
   criadoEm: string;
 }
 
+export type CrmFunnelStage =
+  | "Prospecção"
+  | "Qualificação"
+  | "Edital Mapeado"
+  | "Proposta / Disputa"
+  | "Contratação / Ata"
+  | "Pós-Venda / Recorrente";
+
+export interface CrmScheduledActivity {
+  id: string;
+  titulo: string;
+  tipo: "Follow-up" | "Reunião" | "Ligação" | "E-mail" | "Entrega / Cobrança";
+  dataAgendada: string;
+  responsavel: string;
+  concluida: boolean;
+  observacao?: string;
+}
+
 export interface PublicOrgProfile {
   id: string;
   dedupKey: string;
@@ -1614,6 +1707,8 @@ export interface PublicOrgProfile {
   nomeFantasia?: string;
   cnpj: string;
   esfera: PublicOrgEsfera;
+  tipoCliente?: "Órgão Público" | "Empresa Privada" | "Parceiro Comercial";
+  funilEstagio?: CrmFunnelStage;
   endereco: string;
   municipio: string;
   uf: string;
@@ -1627,6 +1722,7 @@ export interface PublicOrgProfile {
   contatos: PublicOrgContact[];
   interacoes: PublicOrgInteraction[];
   oportunidadesFuturas: PublicOrgFutureOpportunity[];
+  atividadesAgendadas?: CrmScheduledActivity[];
   observacoes?: string;
   criadoEm: string;
   atualizadoEm: string;
@@ -2072,6 +2168,131 @@ export interface StrategicAiAnalysisResult {
   }>;
 }
 
+// ============================================================================
+// EVOLUÇÃO ECOSSISTEMA NEXLIC (M1, M4, M5, M6, M12)
+// ============================================================================
+
+export type RiskSeverityLevel = "Baixo" | "Médio" | "Alto" | "Crítico";
+export type RiskPillarName = "Jurídico" | "Financeiro" | "Operacional" | "Documental";
+
+export interface RiskPillarAssessment {
+  pilar: RiskPillarName;
+  score: number; // 0..100 (maior = maior risco)
+  nivel: RiskSeverityLevel;
+  fatoresDetectados: string[];
+  recomendacoesPreventivas: string[];
+  exigeConferenciaHumana: boolean;
+}
+
+export interface TenderRiskAssessment {
+  id: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  scoreGlobal: number;
+  nivelGeral: RiskSeverityLevel;
+  pilares: RiskPillarAssessment[];
+  resumoExecutivo: string;
+  iaObservacoes?: string;
+  iaClausulasAtencao?: string[];
+  iaFaltamDados?: string[];
+  calculadoEm: string;
+  atualizadoPor: string;
+}
+
+export interface MarginSimulationRecord {
+  id: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  cenarioNome: string;
+  impostoPerc: number;
+  margemAlvoPerc: number;
+  despesaOperacionalPerc: number;
+  portalFeePerc: number;
+  receitaTotal: number;
+  custoTotal: number;
+  margemContribuicaoValor: number;
+  margemContribuicaoPerc: number;
+  lucroLiquidoEstimado: number;
+  alertaDeficit: boolean;
+  itensDeficitariosCount: number;
+  criadoPor: string;
+  criadoEm: string;
+}
+
+export interface CommercialProposalVersion {
+  id: string;
+  versao: number;
+  criadoPor: string;
+  criadoEm: string;
+  valorGlobal: number;
+  validadeDias: number;
+  observacao?: string;
+}
+
+export interface CommercialProposalRecord {
+  id: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  titulo: string;
+  templateId: "padrao-14133" | "srp-detalhada" | "servicos-tecnicos";
+  validadeDias: number;
+  prazoEntregaTexto: string;
+  condicoesPagamentoTexto: string;
+  observacoesComplementares: string;
+  status: "Rascunho" | "Validada" | "Emitida";
+  versaoAtual: number;
+  versoes: CommercialProposalVersion[];
+  valorGlobal: number;
+  pendenciasPreFlight: string[];
+  atualizadoPor: string;
+  atualizadoEm: string;
+}
+
+export interface RadarSearchHistoryEntry {
+  id: string;
+  executadoEm: string;
+  fonte: string;
+  uf: string;
+  modalidade: string;
+  termoBusca: string;
+  cnaeFiltro?: string;
+  totalEncontrado: number;
+  topOportunidades: Array<{
+    numeroControlePNCP: string;
+    orgao: string;
+    uf: string;
+    objeto: string;
+    valorEstimado: number;
+    dataEncerramento: string;
+  }>;
+}
+
+export interface ComplianceSanctionCheckRecord {
+  id: string;
+  cnpj: string;
+  razaoSocial: string;
+  consultadoEm: string;
+  fonte: string;
+  status: "ok" | "needs_credentials" | "error";
+  impedimentoEncontrado: boolean | null;
+  ceisCount: number;
+  cnepCount: number;
+  mensagem: string;
+}
+
+export interface LgpdGovernanceConfig {
+  encarregadoDpo: string;
+  emailDpo: string;
+  retencaoDiasLogs: number;
+  retencaoDiasPropostas: number;
+  anonimizarDadosPessoaisExport: boolean;
+  ultimoChecklistEm?: string;
+  observacoesPolitica?: string;
+}
+
 export interface EnterpriseSuiteState {
   publicOrgs: PublicOrgProfile[];
   legalProcedures: LegalProcedure[];
@@ -2094,8 +2315,228 @@ export interface EnterpriseSuiteState {
   corporateDocs: CorporateDocument[];
   competitiveOutcomes: CompetitiveBidOutcome[];
   strategicGoals: StrategicGoal[];
+  riskAssessments?: TenderRiskAssessment[];
+  marginSimulations?: MarginSimulationRecord[];
+  commercialProposals?: CommercialProposalRecord[];
+  radarHistory?: RadarSearchHistoryEntry[];
+  sanctionsChecks?: ComplianceSanctionCheckRecord[];
+  lgpdConfig?: LgpdGovernanceConfig;
   updatedAt: string;
 }
+
+// ============================================================================
+// ETAPA 1 — MOTOR TRIBUTÁRIO & MARGEM LÍQUIDA REAL
+// ============================================================================
+
+export type TaxRegimeType = "Simples Nacional" | "Lucro Presumido" | "Lucro Real";
+export type SimplesAnexo = "Anexo I" | "Anexo II" | "Anexo III" | "Anexo IV" | "Anexo V";
+export type SimplesFaixa = 1 | 2 | 3 | 4 | 5 | 6;
+export type TaxOperationType = "mercadoria" | "servico";
+
+export interface TaxRateConfigTable {
+  simplesNacional: Record<SimplesAnexo, Record<SimplesFaixa, number>>;
+  lucroPresumido: {
+    pisPerc: number;
+    cofinsPerc: number;
+    irpjEfetivoPerc: number;
+    csllEfetivoPerc: number;
+  };
+  lucroReal: {
+    pisPerc: number;
+    cofinsPerc: number;
+    creditoPisCofinsComprasPerc: number;
+    irpjCsllEfetivoPerc: number;
+  };
+  icmsInternoPorUf: Record<string, number>;
+  icmsInterestadualPadraoSulSudesteNorteNordeste: number;
+  icmsInterestadualPadraoGeral: number;
+  mvaPadraoIcmsStPerc: number;
+  issPadraoPerc: number;
+  comissaoPadraoPerc: number;
+  notaValidacaoContador: string;
+}
+
+export interface CompanyTaxConfig {
+  regime: TaxRegimeType;
+  simplesAnexo: SimplesAnexo;
+  simplesFaixa: SimplesFaixa;
+  ufOrigem: string;
+  tabelaAliquotas: TaxRateConfigTable;
+  atualizadoEm?: string;
+}
+
+export interface ItemTaxSimulationParams {
+  custoUnitario: number;
+  freteUnitario?: number;
+  seguroUnitario?: number;
+  custoEntregaAdicional?: number;
+  qtd?: number;
+  tipoOperacao?: TaxOperationType;
+  ufDestino?: string;
+  possuiIcmsSt?: boolean;
+  mvaStPerc?: number;
+  issPercOverride?: number;
+  icmsInternoDestinoOverride?: number;
+  impostoFixoOverridePerc?: number;
+  margemLiquidaAlvoPerc: number;
+  despesaOperacionalPerc?: number;
+  comissaoPerc?: number;
+  portalFeeConfig?: PortalFeeConfig;
+  totalItemsCount?: number;
+  lanceUnitario?: number;
+  taxConfig: CompanyTaxConfig;
+}
+
+export interface ItemTaxBreakdown {
+  regime: TaxRegimeType;
+  ufOrigem: string;
+  ufDestino: string;
+  operacaoInterestadual: boolean;
+  tipoOperacao: TaxOperationType;
+  aliquotaSimplesOuFederalPerc: number;
+  icmsProprioPerc: number;
+  difalPerc: number;
+  icmsStPerc: number;
+  pisCofinsPerc: number;
+  issPerc: number;
+  irpjCsllPerc: number;
+  cargaTributariaEfetivaPerc: number;
+  cargaTributariaUnitario: number;
+  taxaPortalUnitario: number;
+  comissaoUnitario: number;
+  despesaOperacionalUnitario: number;
+  freteESeguroUnitario: number;
+  custoDiretoTotalUnitario: number;
+  precoZeroAZeroUnitario: number;
+  precoMinimoMargemAlvoUnitario: number;
+  lanceAvaliadoUnitario: number;
+  lucroLiquidoUnitario: number;
+  lucroLiquidoTotal: number;
+  margemLiquidaRealPerc: number;
+  isPrejuizo: boolean;
+  alertaTexto: string | null;
+  notaValidacaoContador: string;
+}
+
+// ============================================================================
+// ETAPA 2 — SCORE DE ADERÊNCIA NO RADAR & HUB DE NOTIFICAÇÕES
+// ============================================================================
+
+export interface RadarAdherenceBreakdown {
+  catalogCoverageScore: number;
+  catalogMatchedItems: string[];
+  usedAiCatalogMatch: boolean;
+  netMarginScore: number;
+  estimatedNetMarginPerc: number | null;
+  complianceDocsScore: number;
+  missingOrExpiredDocs: string[];
+  deadlineScore: number;
+  daysUntilSession: number | null;
+  motivos: string[];
+}
+
+export interface RadarAdherenceScore {
+  opportunityKey: string;
+  score: number;
+  cacheHash: string;
+  calculadoEm: string;
+  breakdown: RadarAdherenceBreakdown;
+}
+
+export type NotificationSeverity = "info" | "warning" | "critical";
+export type NotificationChannel = "in_app" | "email" | "whatsapp";
+
+export interface NotificationHubItem {
+  id: string;
+  dedupKey: string;
+  modulo: string;
+  severidade: NotificationSeverity;
+  canal: NotificationChannel;
+  titulo: string;
+  mensagem: string;
+  lida: boolean;
+  lidaEm?: string;
+  criadoEm: string;
+  dados?: Record<string, unknown>;
+}
+
+// ============================================================================
+// ETAPA 3 — FLUXO DE EMPENHO & PREVISÃO DE RECEBIMENTO POR ÓRGÃO
+// ============================================================================
+
+export type EmpenhoStageKey =
+  | "nota_empenho"
+  | "ordem_fornecimento"
+  | "entrega"
+  | "atesto"
+  | "pagamento";
+
+export interface EmpenhoFlowStageEvent {
+  id: string;
+  etapa: EmpenhoStageKey;
+  dataEvento: string;
+  responsavelNome: string;
+  observacao?: string;
+  registradoEm: string;
+}
+
+export interface ContractEmpenhoRecord {
+  id: string;
+  contratoId: string;
+  licitacaoId?: string;
+  numeroEmpenho: string;
+  orgao: string;
+  cnpjOrgao?: string;
+  valorEmpenhado: number;
+  prazoPagamentoContratoDias: number;
+  etapaAtual: EmpenhoStageKey;
+  eventos: EmpenhoFlowStageEvent[];
+  diasAtrasoReal?: number | null;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface OrganPaymentDelayStats {
+  orgaoKey: string;
+  orgaoNome: string;
+  amostrasCount: number;
+  medianaDiasAposAtesto: number;
+  mediaDiasAposAtesto: number;
+  minDias: number;
+  maxDias: number;
+}
+
+export interface EmpenhoAlertItem {
+  id: string;
+  dedupKey: string;
+  empenhoId: string;
+  numeroEmpenho: string;
+  orgao: string;
+  tipo: "empenho_sem_of" | "entrega_sem_atesto" | "pagamento_acima_historico";
+  severidade: NotificationSeverity;
+  titulo: string;
+  mensagem: string;
+  diasEmAberto: number;
+}
+
+export interface EmpenhoCashflowForecastRow {
+  empenhoId: string;
+  contratoId: string;
+  numeroEmpenho: string;
+  orgao: string;
+  valorEmpenhado: number;
+  etapaAtual: EmpenhoStageKey;
+  dataBaseAtestoOuPrevisao: string;
+  previsaoContratoData: string;
+  previsaoHistoricoData: string;
+  prazoContratoDias: number;
+  medianaOrgaoDias: number | null;
+  diferencaDias: number;
+  atrasadoPeloHistorico: boolean;
+  atrasadoPeloContrato: boolean;
+}
+
+
 
 
 

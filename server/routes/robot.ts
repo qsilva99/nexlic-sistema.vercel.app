@@ -1,10 +1,112 @@
 import { Router } from "express";
-import { requireAuth } from "../middleware/auth.ts";
+import {
+  createAdminSupabaseClient,
+  getSupabaseServerConfig,
+  requireAdmin,
+  requireAuth,
+} from "../middleware/auth.ts";
 import { parsePncpControlParts } from "../services/pncp.ts";
+import { cleanSecretInput } from "../../src/lib/supabaseDiagnostics.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
 export function createRobotRouter(): Router {
   const router = Router();
+
+  router.post(
+    "/robot/run-now",
+    requireAuth,
+    requireAdmin,
+    async (_req: AuthenticatedRequest, res) => {
+      const sbCfg = getSupabaseServerConfig();
+      const cronSecret = cleanSecretInput(process.env.NEXLIC_CRON_SECRET);
+
+      if (!sbCfg.url) {
+        res.status(503).json({
+          error: "VITE_SUPABASE_URL (ou SUPABASE_URL) não configurada nos Secrets do servidor.",
+        });
+        return;
+      }
+      if (!cronSecret) {
+        res.status(503).json({
+          error: "NEXLIC_CRON_SECRET não configurado nos Secrets do servidor Express.",
+        });
+        return;
+      }
+
+      const admin = createAdminSupabaseClient();
+      if (admin) {
+        try {
+          const fiveMinutesAgoIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+          const { data: runningJobs, error: checkErr } = await admin
+            .from("jobs")
+            .select("id, iniciado_em")
+            .eq("tipo_job", "robo_acompanhamento")
+            .eq("status", "executando")
+            .gte("iniciado_em", fiveMinutesAgoIso)
+            .limit(1);
+          if (!checkErr && Array.isArray(runningJobs) && runningJobs.length > 0) {
+            res.status(409).json({
+              error:
+                "Já existe uma execução do robô em andamento nos últimos minutos. Aguarde a conclusão.",
+            });
+            return;
+          }
+        } catch {
+          // Não bloqueia se a verificação de concorrência não estiver acessível
+        }
+      }
+
+      const edgeUrl = `${sbCfg.url.replace(/\/+$/, "")}/functions/v1/nexlic-robot-runner`;
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 25000);
+        const upstreamRes = await fetch(edgeUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-nexlic-cron-secret": cronSecret,
+          },
+          body: JSON.stringify({ trigger: "manual_admin_diagnostico" }),
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+
+        const rawText = await upstreamRes.text();
+        let parsedBody: Record<string, unknown> | null = null;
+        try {
+          parsedBody = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+        } catch {
+          parsedBody = null;
+        }
+
+        if (!upstreamRes.ok) {
+          const upstreamError =
+            (parsedBody && typeof parsedBody.error === "string" && parsedBody.error) ||
+            rawText.slice(0, 260) ||
+            `Edge Function retornou HTTP ${upstreamRes.status}.`;
+          res.status(upstreamRes.status).json({
+            ok: false,
+            upstreamStatus: upstreamRes.status,
+            error: upstreamError,
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          ...(parsedBody || {}),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.name === "AbortError"
+              ? "Tempo esgotado (25s) aguardando resposta da Edge Function nexlic-robot-runner."
+              : err.message
+            : "Falha ao chamar a Edge Function nexlic-robot-runner.";
+        res.status(502).json({ ok: false, error: msg });
+      }
+    }
+  );
 
   router.post("/robot/check-target", requireAuth, async (req: AuthenticatedRequest, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;

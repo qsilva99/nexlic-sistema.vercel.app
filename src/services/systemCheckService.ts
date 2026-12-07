@@ -57,6 +57,12 @@ export interface SupabaseSystemStatusRpc {
       finalizado_em?: string;
       duracao_ms?: number;
       erro_detalhe?: string;
+      resultado?: {
+        checked?: number;
+        changed?: number;
+        failed?: number;
+        externalAlertsSent?: number;
+      };
     } | null;
     active_monitors_count: number;
     last_monitor_check_at: string | null;
@@ -732,10 +738,17 @@ export function buildSanitizedSystemReportText(report: SystemCheckReport): strin
       }${report.rpcStatus.cron_job.error ? ` (erro: ${report.rpcStatus.cron_job.error})` : ""}`
     );
     if (report.rpcStatus.robot.last_job) {
+      const lj = report.rpcStatus.robot.last_job;
+      const resParts = lj.resultado
+        ? ` · checked=${lj.resultado.checked ?? 0}, changed=${lj.resultado.changed ?? 0}, failed=${
+            lj.resultado.failed ?? 0
+          }`
+        : "";
+      const durPart = typeof lj.duracao_ms === "number" ? ` · duração=${lj.duracao_ms}ms` : "";
       lines.push(
-        `Última execução do Robô: ${report.rpcStatus.robot.last_job.status} em ${formatLocalDateTimeBR(
-          report.rpcStatus.robot.last_job.finalizado_em || report.rpcStatus.robot.last_job.iniciado_em
-        )} (${report.rpcStatus.robot.active_monitors_count} monitoramentos ativos)`
+        `Última execução do Robô: ${lj.status} em ${formatLocalDateTimeBR(
+          lj.finalizado_em || lj.iniciado_em
+        )} (${report.rpcStatus.robot.active_monitors_count} monitoramentos ativos${resParts}${durPart})`
       );
     }
 
@@ -754,4 +767,57 @@ export function buildSanitizedSystemReportText(report: SystemCheckReport): strin
   }
 
   return scrubSecrets(lines.join("\n"));
+}
+
+export interface RobotRunNowResponse {
+  ok: boolean;
+  checked?: number;
+  changed?: number;
+  failed?: number;
+  externalAlertsSent?: number;
+  error?: string;
+  httpStatus?: number;
+}
+
+export async function triggerRobotRunNow(
+  apiFetch: (input: string, init?: DiagnosticApiFetchInit) => Promise<Response>
+): Promise<RobotRunNowResponse> {
+  try {
+    const resp = await apiFetch("/api/robot/run-now", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      skipForceLogoutOn401: true,
+    });
+    const text = await resp.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!resp.ok) {
+      return {
+        ok: false,
+        httpStatus: resp.status,
+        error:
+          typeof parsed.error === "string" && parsed.error.trim()
+            ? parsed.error
+            : `Falha HTTP ${resp.status} ao disparar o robô.`,
+      };
+    }
+    return {
+      ok: true,
+      httpStatus: resp.status,
+      checked: typeof parsed.checked === "number" ? parsed.checked : 0,
+      changed: typeof parsed.changed === "number" ? parsed.changed : 0,
+      failed: typeof parsed.failed === "number" ? parsed.failed : 0,
+      externalAlertsSent:
+        typeof parsed.externalAlertsSent === "number" ? parsed.externalAlertsSent : 0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Erro ao chamar /api/robot/run-now.",
+    };
+  }
 }

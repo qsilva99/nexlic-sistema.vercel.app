@@ -471,3 +471,41 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
     isAllClear: totalCount === 0,
   };
 }
+
+export function formatDailyDigestExternalText(digest: DailyDigestPayload): {
+  title: string;
+  message: string;
+} {
+  const lines: string[] = [];
+  const pushSection = (label: string, items: DigestActionItem[]) => {
+    if (items.length === 0) return;
+    lines.push(`• ${label} (${items.length}):`);
+    for (const item of items.slice(0, 5)) {
+      lines.push(`  - ${item.title}${item.subtitle ? ` (${item.subtitle})` : ""}`);
+    }
+    if (items.length > 5) {
+      lines.push(`  ... e mais ${items.length - 5} item(ns).`);
+    }
+  };
+
+  pushSection("Sessões e Prazos", digest.sessionsAndDeadlines);
+  pushSection("Licitações na Fila", digest.tendersQueue);
+  pushSection("Certidões e Habilitação", digest.complianceDocs);
+  pushSection("Radar PNCP", digest.radarItems);
+  pushSection("Financeiro e NF-e", digest.financeAndNfe);
+  pushSection("Garantias e Entregas", digest.warrantiesAndDeliveries);
+  pushSection("Menções", digest.unreadMentions);
+
+  const title =
+    digest.totalCount > 0
+      ? `Resumo Diário NEXLIC (${digest.dateIso}) — ${digest.totalCount} pendência(s)`
+      : `Resumo Diário NEXLIC (${digest.dateIso}) — Tudo em dia`;
+
+  const message =
+    lines.length > 0
+      ? lines.join("\n")
+      : "Nenhuma pendência crítica ou vencimento próximo registrado para hoje.";
+
+  return { title, message };
+}
+

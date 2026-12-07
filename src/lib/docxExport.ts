@@ -1,0 +1,662 @@
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from "docx";
+import { formatCurrency, valorPorExtenso } from "../data/seed";
+import { calculateItemPricing } from "./pricingEngine";
+import type {
+  CompanyProfile,
+  GlobalParams,
+  LegalProcedure,
+  PortalFeeConfig,
+  Tender,
+  TenderRiskAssessment,
+} from "../types";
+
+export interface ProposalDocxOptions {
+  tender: Tender;
+  company: CompanyProfile;
+  globalParams: GlobalParams;
+  activePortalFee: PortalFeeConfig;
+  validadeDias: number;
+  templateId?: "padrao-14133" | "srp-detalhada" | "servicos-tecnicos";
+  prazoEntregaTexto?: string;
+  condicoesPagamentoTexto?: string;
+  observacoesComplementares?: string;
+  incluirDeclaracoesUnificadas?: boolean;
+}
+
+export async function exportProposalAsDocxBlob(
+  options: ProposalDocxOptions
+): Promise<Blob> {
+  const {
+    tender,
+    company,
+    globalParams,
+    activePortalFee,
+    validadeDias,
+    templateId = "padrao-14133",
+    prazoEntregaTexto,
+    condicoesPagamentoTexto,
+    observacoesComplementares,
+    incluirDeclaracoesUnificadas = true,
+  } = options;
+
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+
+  const rowsCalc = (tender.itens || []).map((item) => {
+    const calc = calculateItemPricing(
+      item,
+      globalParams.defaultImposto,
+      globalParams.defaultMargem,
+      "financeiro",
+      activePortalFee,
+      tender.itens.length
+    );
+    return { item, calc };
+  });
+
+  const totalGlobal = rowsCalc.reduce((acc, r) => acc + r.calc.precoMinimoTotal, 0);
+
+  const cellBorder = {
+    top: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    bottom: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    left: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    right: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+  };
+
+  const makeCell = (text: string, bold = false, align: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT) =>
+    new TableCell({
+      borders: cellBorder,
+      children: [
+        new Paragraph({
+          alignment: align,
+          children: [new TextRun({ text, bold, size: 18 })],
+        }),
+      ],
+    });
+
+  const headerRow = new TableRow({
+    tableHeader: true,
+    children: [
+      makeCell("Item", true, AlignmentType.CENTER),
+      makeCell("Descrição", true),
+      makeCell("Marca / Modelo", true),
+      makeCell("Unid.", true, AlignmentType.CENTER),
+      makeCell("Qtd", true, AlignmentType.CENTER),
+      makeCell("V. Unitário", true, AlignmentType.RIGHT),
+      makeCell("V. Total", true, AlignmentType.RIGHT),
+    ],
+  });
+
+  const bodyRows = rowsCalc.map(({ item, calc }) =>
+    new TableRow({
+      children: [
+        makeCell(String(item.numero), true, AlignmentType.CENTER),
+        makeCell(item.descricao || "-"),
+        makeCell(item.marcaModelo || "A definir / conforme edital"),
+        makeCell(item.unidade || "UN", false, AlignmentType.CENTER),
+        makeCell(String(item.qtd || 1), false, AlignmentType.CENTER),
+        makeCell(formatCurrency(calc.precoMinimoUnitario), false, AlignmentType.RIGHT),
+        makeCell(formatCurrency(calc.precoMinimoTotal), true, AlignmentType.RIGHT),
+      ],
+    })
+  );
+
+  const itemsTable = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [headerRow, ...bodyRows],
+  });
+
+  const templateTitle =
+    templateId === "srp-detalhada"
+      ? "PROPOSTA COMERCIAL — SISTEMA DE REGISTRO DE PREÇOS (SRP)"
+      : templateId === "servicos-tecnicos"
+        ? "PROPOSTA TÉCNICA E COMERCIAL DE PRESTAÇÃO DE SERVIÇOS"
+        : "PROPOSTA COMERCIAL OFICIAL (LEI Nº 14.133/2021)";
+
+  const todayLong = new Date().toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+
+  const children: Array<Paragraph | Table> = [
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      children: [new TextRun({ text: company.razaoSocial || "EMPRESA LICITANTE", bold: true })],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `CNPJ: ${company.cnpj || "Não informado"}  |  IE: ${company.ie || "Isento"}  |  Enquadramento: ${company.enquadramento || "-"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `${company.endereco || ""}  |  Tel/WhatsApp: ${company.telefone || company.whatsapp || "-"}  |  E-mail: ${company.email || "-"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: templateTitle, bold: true })],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({ text: `À(O): ${tender.orgao}`, bold: true, size: 22 }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Processo / Pregão: ${tender.numeroPregao}  |  Portal: ${tender.portal}  |  Critério: ${tender.criterioJulgamento}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({ text: `Objeto: ${tender.objeto}`, size: 20 }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    itemsTable,
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `VALOR GLOBAL DA PROPOSTA: ${formatCurrency(totalGlobal)} (${valorPorExtenso(totalGlobal)}).`,
+          bold: true,
+          size: 22,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `1. Validade da Proposta: ${validadeDias} dias corridos contados da data da sessão pública.`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `2. Prazo de Entrega e Garantia: ${prazoEntregaTexto || tender.riscos?.entregaGarantia || "Conforme especificações do Termo de Referência e Edital."}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `3. Condições de Pagamento: ${condicoesPagamentoTexto || "Conforme cláusulas financeiras previstas em Edital/Contrato mediante atesto e nota fiscal."}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "4. Integralidade dos Custos: Nos preços ofertados estão inclusos todos os custos diretos e indiretos, materiais, mão de obra, tributos, frete CIF e encargos legais nos termos da Lei nº 14.133/2021.",
+          size: 20,
+        }),
+      ],
+    }),
+    ...(observacoesComplementares
+      ? [
+          new Paragraph({
+            children: [
+              new TextRun({ text: `5. Observações: ${observacoesComplementares}`, size: 20 }),
+            ],
+          }),
+        ]
+      : []),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Dados Bancários: Banco ${company.banco || "-"} | Ag. ${company.agencia || "-"} | CC ${company.conta || "-"} | PIX ${company.pix || "-"}`,
+          bold: true,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: todayLong, size: 20 })],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: "______________________________________________", size: 20 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: repName.toUpperCase(), bold: true, size: 20 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: `${repCargo} • CPF: ${repCpf}`, size: 18 })],
+    }),
+  ];
+
+  if (incluirDeclaracoesUnificadas) {
+    children.push(
+      new Paragraph({ text: "", pageBreakBefore: true }),
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        children: [
+          new TextRun({
+            text: "DECLARAÇÕES UNIFICADAS DE HABILITAÇÃO (LEI Nº 14.133/2021)",
+            bold: true,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: `A empresa ${company.razaoSocial}, inscrita no CNPJ nº ${company.cnpj || "______________"}, sediada em ${company.endereco || "sede cadastral"}, por seu representante legal ${repName}, ${repCargo}, CPF ${repCpf}, DECLARA sob as penas da Lei, para fins do processo ${tender.numeroPregao} (${tender.orgao}):`,
+            size: 20,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: "I. Atende aos requisitos de habilitação jurídica, fiscal, social, trabalhista e econômico-financeira do Edital (Art. 63, I, Lei 14.133/2021).",
+            size: 20,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: "II. Não emprega menor de 18 anos em trabalho noturno, perigoso ou insalubre nem menor de 16 anos, salvo aprendiz a partir de 14 anos (Art. 7º, XXXIII, CF/88).",
+            size: 20,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: "III. Inexistem fatos impeditivos para habilitação e contratação junto à Administração Pública (Arts. 14 e 156, Lei 14.133/2021).",
+            size: 20,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: "IV. Cumpre a reserva de cargos para PCD e reabilitados e a proposta compreende integralidade dos custos trabalhistas (Art. 63, IV e § 1º).",
+            size: 20,
+          }),
+        ],
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: `V. Enquadramento: ${company.enquadramento || "Empresa participante"} nos termos da legislação vigente.`,
+            size: 20,
+          }),
+        ],
+      }),
+      new Paragraph({ text: "" }),
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        children: [new TextRun({ text: `${repName.toUpperCase()} — CPF ${repCpf}`, bold: true, size: 20 })],
+      })
+    );
+  }
+
+  const doc = new Document({
+    sections: [{ properties: {}, children }],
+  });
+  return Packer.toBlob(doc);
+}
+
+export async function exportLegalProcedureAsDocxBlob(
+  proc: LegalProcedure,
+  company: CompanyProfile
+): Promise<Blob> {
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+
+  const typeLabelMap: Record<string, string> = {
+    pedido_esclarecimento: "PEDIDO DE ESCLARECIMENTO",
+    impugnacao: "IMPUGNAÇÃO AO EDITAL",
+    intencao_recurso: "MANIFESTAÇÃO DE INTENÇÃO DE RECURSO",
+    recurso_administrativo: "RAZÕES DE RECURSO ADMINISTRATIVO",
+    contrarrazoes: "CONTRARRAZÕES DE RECURSO ADMINISTRATIVO",
+  };
+
+  const checkedCitations = (proc.fundamentosSugeridos || []).filter((c) => c.conferidoPorHumano);
+  const lines = String(proc.minutaTexto || "").split(/\r?\n/);
+
+  const children: Paragraph[] = [
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      children: [
+        new TextRun({
+          text: `${typeLabelMap[proc.tipo] || "PEÇA ADMINISTRATIVA"} — ${proc.numeroPregao}`,
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Órgão Público: ${proc.orgao}  |  Portal: ${proc.portal}  |  Prazo limite: ${proc.dataLimite || "-"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Licitante: ${company.razaoSocial}  |  CNPJ: ${company.cnpj || "-"}  |  Status Interno: ${proc.status}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    ...(lines.length > 0 && proc.minutaTexto.trim().length > 0
+      ? lines.map(
+          (line) =>
+            new Paragraph({
+              children: [new TextRun({ text: line || " ", size: 22 })],
+            })
+        )
+      : [
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: "I. DOS FATOS", bold: true })],
+          }),
+          new Paragraph({ children: [new TextRun({ text: proc.fatos || "-", size: 22 })] }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: "II. DAS RAZÕES E ARGUMENTOS", bold: true })],
+          }),
+          new Paragraph({ children: [new TextRun({ text: proc.argumentos || "-", size: 22 })] }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: "III. DOS PEDIDOS", bold: true })],
+          }),
+          new Paragraph({ children: [new TextRun({ text: proc.pedidos || "-", size: 22 })] }),
+        ]),
+    ...(checkedCitations.length > 0
+      ? [
+          new Paragraph({ text: "" }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [
+              new TextRun({
+                text: "REFERÊNCIAS NORMATIVAS CONFERIDAS PELA EQUIPE",
+                bold: true,
+              }),
+            ],
+          }),
+          ...checkedCitations.map(
+            (c) =>
+              new Paragraph({
+                children: [
+                  new TextRun({
+                    text: `• ${c.diploma} (${c.artigoOuSumula}): ${c.aplicabilidade}`,
+                    size: 20,
+                  }),
+                ],
+              })
+          ),
+        ]
+      : []),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: `${repName.toUpperCase()} — CPF ${repCpf} (Documento preparado no NEXLIC para conferência e protocolo oficial manual)`,
+          size: 18,
+          italics: true,
+        }),
+      ],
+    }),
+  ];
+
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  return Packer.toBlob(doc);
+}
+
+export async function exportRiskReportAsDocxBlob(
+  assessment: TenderRiskAssessment,
+  company: CompanyProfile
+): Promise<Blob> {
+  const children: Paragraph[] = [
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      children: [
+        new TextRun({
+          text: `RELATÓRIO DE GESTÃO DE RISCO — ${assessment.numeroPregao}`,
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Empresa: ${company.razaoSocial} (${company.cnpj || "-"}) | Órgão: ${assessment.orgao}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Nível Geral: ${assessment.nivelGeral.toUpperCase()} (${assessment.scoreGlobal}/100) | Calculado em: ${new Date(assessment.calculadoEm).toLocaleString("pt-BR")}`,
+          bold: true,
+          size: 22,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [new TextRun({ text: assessment.resumoExecutivo, size: 22 })],
+    }),
+    ...assessment.pilares.flatMap((p) => [
+      new Paragraph({ text: "" }),
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        children: [
+          new TextRun({
+            text: `Pilar ${p.pilar}: ${p.nivel} (${p.score}/100)`,
+            bold: true,
+          }),
+        ],
+      }),
+      ...p.fatoresDetectados.map(
+        (f) => new Paragraph({ children: [new TextRun({ text: `• Fator: ${f}`, size: 20 })] })
+      ),
+      ...p.recomendacoesPreventivas.map(
+        (r) => new Paragraph({ children: [new TextRun({ text: `→ Mitigação: ${r}`, size: 20 })] })
+      ),
+    ]),
+  ];
+
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  return Packer.toBlob(doc);
+}
+
+export async function exportUnifiedDeclarationAsDocxBlob(
+  tender: Tender,
+  company: CompanyProfile
+): Promise<Blob> {
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+
+  const todayLong = new Date().toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+
+  const children: Paragraph[] = [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      heading: HeadingLevel.HEADING_1,
+      children: [
+        new TextRun({
+          text: "DECLARAÇÕES UNIFICADAS DE HABILITAÇÃO",
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: "Lei Federal nº 14.133/2021 e Lei Complementar nº 123/2006",
+          italics: true,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `À ${tender.orgao || "Comissão de Contratação / Pregoeiro"}`,
+          bold: true,
+          size: 22,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Referência: ${tender.numeroPregao} | Portal: ${tender.portal || "PNCP"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Objeto: ${tender.objeto}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `A empresa ${company.razaoSocial}, inscrita no CNPJ nº ${company.cnpj || "______________"}, sediada em ${company.endereco || "sede cadastral"}, por intermédio de seu representante legal ${repName}, ${repCargo}, inscrito no CPF sob o nº ${repCpf}, DECLARA, sob as penas da Lei e para os devidos fins de participação e habilitação no certame em epígrafe, que:`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "I. REQUISITOS DE HABILITAÇÃO (Art. 63, I, Lei nº 14.133/2021): Atende plenamente a todas as exigências de habilitação jurídica, fiscal, social, trabalhista, técnica e econômico-financeira previstas no Edital e seus anexos.",
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "II. PROIBIÇÃO DE TRABALHO INFANTIL (Art. 68, VI, Lei nº 14.133/2021 e Art. 7º, XXXIII, CF/88): Não emprega menor de 18 (dezoito) anos em trabalho noturno, perigoso ou insalubre e não emprega menor de 16 (dezesseis) anos, salvo menor, a partir de 14 (quatorze) anos, na condição de aprendiz.",
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "III. INEXISTÊNCIA DE FATOS IMPEDITIVOS (Arts. 14 e 156, Lei nº 14.133/2021): Até a presente data inexistem fatos impeditivos para sua habilitação e contratação junto à Administração Pública (CEIS/CNEP/SICAF), comprometendo-se a comunicar eventual ocorrência superveniente.",
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "IV. RESERVA DE CARGOS E INTEGRALIDADE DA PROPOSTA (Art. 63, IV e § 1º, Lei nº 14.133/2021): Cumpre as exigências de reserva de cargos prevista em lei para pessoa com deficiência e para reabilitado da Previdência Social, bem como declara que suas propostas econômicas compreendem a integralidade dos custos para atendimento dos direitos trabalhistas assegurados na Constituição Federal e normas vigentes.",
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "V. ELABORAÇÃO INDEPENDENTE DE PROPOSTA: A proposta apresentada foi elaborada de maneira independente, sem qualquer conluio, combinação ou ajuste prévio com outros licitantes.",
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `VI. ENQUADRAMENTO EMPRESARIAL (LC nº 123/2006): Declara possuir o enquadramento "${company.enquadramento || "Empresa participante"}", atendendo aos limites legais de receita bruta e não incidindo nas vedações do Art. 3º, § 4º, da Lei Complementar nº 123/2006 (quando aplicável ao tratamento diferenciado ME/EPP).`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: todayLong, size: 20 })],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: "______________________________________________", size: 20 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: repName.toUpperCase(), bold: true, size: 20 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: `${repCargo} • CPF: ${repCpf}`, size: 18 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: `${company.razaoSocial} • CNPJ: ${company.cnpj || "-"}`, size: 18 })],
+    }),
+  ];
+
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  return Packer.toBlob(doc);
+}
+

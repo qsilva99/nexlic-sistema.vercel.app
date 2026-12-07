@@ -36,16 +36,27 @@ import {
   saveSupabaseConfig,
 } from "../lib/supabaseClient";
 import { enrichAuditLog } from "../lib/auditUtils";
+import { getSupabaseClient } from "../lib/supabaseClient";
+import {
+  BRAZIL_UF_LIST,
+  CONTADOR_VALIDATION_NOTICE,
+  createDefaultTaxRateTable,
+  resolveEffectiveTaxConfig,
+} from "../lib/taxEngine";
 import type {
   ActiveRole,
   AuditLog,
   CompanyProfile,
+  CompanyTaxConfig,
   ComplianceDoc,
   ComplianceDocCategory,
   EmpresaOption,
   GlobalParams,
   LegalRepresentative,
   RbacUser,
+  SimplesAnexo,
+  SimplesFaixa,
+  TaxRegimeType,
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
 import { ComplianceDocsView } from "./ComplianceDocsView";
@@ -360,6 +371,51 @@ export function CompanyView({
       setEditingProfile(null);
     } finally {
       setSavingProfileEdit(false);
+    }
+  };
+
+  const resolvedTaxConfig = useMemo(
+    () => resolveEffectiveTaxConfig(company, globalParams),
+    [company, globalParams]
+  );
+  const [showTaxTableEditor, setShowTaxTableEditor] = useState(false);
+
+  const commitTaxConfig = (nextTax: CompanyTaxConfig) => {
+    const stamped: CompanyTaxConfig = {
+      ...nextTax,
+      atualizadoEm: new Date().toISOString(),
+    };
+    const nextRegimeLabel =
+      stamped.regime === "Simples Nacional"
+        ? `Simples Nacional (${stamped.simplesAnexo} • Faixa ${stamped.simplesFaixa})`
+        : stamped.regime;
+    onUpdateCompany({
+      ufOrigem: stamped.ufOrigem,
+      regimeTributario: nextRegimeLabel,
+      taxConfig: stamped,
+    });
+    onUpdateGlobalParams?.({
+      regimeTributario: nextRegimeLabel,
+      taxConfig: stamped,
+    });
+  };
+
+  const persistTaxConfigToSupabase = async (cfg: CompanyTaxConfig) => {
+    const client = getSupabaseClient();
+    if (!client || !activeEmpresaId) return;
+    try {
+      await client.from("empresa_config_tributaria").upsert({
+        empresa_id: activeEmpresaId,
+        regime_tributario: cfg.regime,
+        simples_anexo: cfg.simplesAnexo,
+        simples_faixa: cfg.simplesFaixa,
+        uf_origem: cfg.ufOrigem,
+        tabela_aliquotas: cfg.tabelaAliquotas,
+        atualizado_por: currentAuthUser.nome,
+        atualizado_em: new Date().toISOString(),
+      });
+    } catch {
+      // Fallback local já salvo em globalParams e company
     }
   };
 
@@ -934,40 +990,136 @@ export function CompanyView({
                   Parâmetros Tributários, Custo Fixo & Margem BDI Padrão
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Valores aplicados automaticamente ao importar editais do Radar PNCP ou criar novas
-                  cotações de licitação.
+                  Valores aplicados automaticamente no motor tributário, sala de lances e aderência do Radar.
                 </p>
               </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTaxTableEditor((prev) => !prev)}
+              className="px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+            >
+              {showTaxTableEditor
+                ? "Ocultar Tabela de Alíquotas"
+                : "Editar Tabela de Alíquotas (Contador)"}
+            </button>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start gap-2.5">
+            <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong className="block font-extrabold">Aviso de Validação Contábil Obrigatória</strong>
+              <p className="mt-0.5 leading-relaxed">
+                {resolvedTaxConfig.tabelaAliquotas.notaValidacaoContador || CONTADOR_VALIDATION_NOTICE}
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
-            <div className="md:col-span-2">
+            <div>
               <label className="block font-bold text-slate-700 mb-1">
-                Regime Tributário da Empresa
+                Regime Tributário (Motor Fiscal)
               </label>
               <select
-                value={effectiveRegime}
+                value={resolvedTaxConfig.regime}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  onUpdateCompany({ regimeTributario: val });
-                  onUpdateGlobalParams?.({ regimeTributario: val });
+                  const regime = e.target.value as TaxRegimeType;
+                  commitTaxConfig({ ...resolvedTaxConfig, regime });
                 }}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold"
               >
-                <option value="Simples Nacional (Anexo I - Comércio)">
-                  Simples Nacional (Anexo I - Comércio)
-                </option>
-                <option value="Simples Nacional (Anexo III - Serviços)">
-                  Simples Nacional (Anexo III - Serviços)
-                </option>
+                <option value="Simples Nacional">Simples Nacional</option>
                 <option value="Lucro Presumido">Lucro Presumido</option>
                 <option value="Lucro Real">Lucro Real</option>
-                <option value="MEI - Microempreendedor Individual">
-                  MEI - Microempreendedor Individual
-                </option>
               </select>
             </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                UF de Origem da Empresa
+              </label>
+              <select
+                value={resolvedTaxConfig.ufOrigem}
+                onChange={(e) =>
+                  commitTaxConfig({ ...resolvedTaxConfig, ufOrigem: e.target.value })
+                }
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-bold"
+              >
+                {BRAZIL_UF_LIST.map((uf) => (
+                  <option key={uf} value={uf}>
+                    {uf} (ICMS interno {resolvedTaxConfig.tabelaAliquotas.icmsInternoPorUf[uf] ?? 18}%)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {resolvedTaxConfig.regime === "Simples Nacional" ? (
+              <>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Anexo do Simples Nacional
+                  </label>
+                  <select
+                    value={resolvedTaxConfig.simplesAnexo}
+                    onChange={(e) =>
+                      commitTaxConfig({
+                        ...resolvedTaxConfig,
+                        simplesAnexo: e.target.value as SimplesAnexo,
+                      })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold"
+                  >
+                    <option value="Anexo I">Anexo I (Comércio)</option>
+                    <option value="Anexo II">Anexo II (Indústria)</option>
+                    <option value="Anexo III">Anexo III (Serviços)</option>
+                    <option value="Anexo IV">Anexo IV (Serviços c/ CPP)</option>
+                    <option value="Anexo V">Anexo V (Serviços Técnicos)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Faixa de Faturamento (1 a 6)
+                  </label>
+                  <select
+                    value={resolvedTaxConfig.simplesFaixa}
+                    onChange={(e) =>
+                      commitTaxConfig({
+                        ...resolvedTaxConfig,
+                        simplesFaixa: Number(e.target.value) as SimplesFaixa,
+                      })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-bold tabular-nums"
+                  >
+                    {([1, 2, 3, 4, 5, 6] as SimplesFaixa[]).map((fx) => {
+                      const rate =
+                        resolvedTaxConfig.tabelaAliquotas.simplesNacional[
+                          resolvedTaxConfig.simplesAnexo
+                        ]?.[fx] ?? 0;
+                      return (
+                        <option key={fx} value={fx}>
+                          Faixa {fx} ({rate.toFixed(2)}% DAS editável)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </>
+            ) : (
+              <div className="md:col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">
+                  Enquadramento / Descrição Fiscal
+                </label>
+                <input
+                  type="text"
+                  value={effectiveRegime}
+                  onChange={(e) => {
+                    onUpdateCompany({ regimeTributario: e.target.value });
+                    onUpdateGlobalParams?.({ regimeTributario: e.target.value });
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+            )}
 
             <div>
               <label className="block font-bold text-slate-700 mb-1">
@@ -1060,21 +1212,328 @@ export function CompanyView({
               />
             </div>
 
+            {showTaxTableEditor && (
+              <div className="md:col-span-4 p-4 rounded-2xl border border-slate-200 bg-slate-50/80 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
+                      Tabela Editável de Alíquotas Tributárias (Configurável pelo Contador)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Nenhuma alíquota é travada no código. Ajuste os valores de acordo com o regime e UF da empresa.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitTaxConfig({
+                        ...resolvedTaxConfig,
+                        tabelaAliquotas: createDefaultTaxRateTable(),
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    Restaurar Tabela Padrão
+                  </button>
+                </div>
+
+                {/* Alíquotas do Anexo selecionado no Simples Nacional */}
+                <div className="space-y-1.5">
+                  <span className="block font-bold text-slate-700">
+                    Simples Nacional — {resolvedTaxConfig.simplesAnexo} (Faixas 1 a 6 em %)
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                    {([1, 2, 3, 4, 5, 6] as SimplesFaixa[]).map((fx) => (
+                      <div key={fx}>
+                        <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                          Faixa {fx} (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={0}
+                          max={40}
+                          value={
+                            resolvedTaxConfig.tabelaAliquotas.simplesNacional[
+                              resolvedTaxConfig.simplesAnexo
+                            ][fx]
+                          }
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            const nextTable = {
+                              ...resolvedTaxConfig.tabelaAliquotas,
+                              simplesNacional: {
+                                ...resolvedTaxConfig.tabelaAliquotas.simplesNacional,
+                                [resolvedTaxConfig.simplesAnexo]: {
+                                  ...resolvedTaxConfig.tabelaAliquotas.simplesNacional[
+                                    resolvedTaxConfig.simplesAnexo
+                                  ],
+                                  [fx]: val,
+                                },
+                              },
+                            };
+                            commitTaxConfig({
+                              ...resolvedTaxConfig,
+                              tabelaAliquotas: nextTable,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Lucro Presumido & Lucro Real */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
+                  <div className="space-y-2">
+                    <span className="block font-bold text-slate-700">Lucro Presumido (%)</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(
+                        [
+                          ["pisPerc", "PIS %"],
+                          ["cofinsPerc", "COFINS %"],
+                          ["irpjEfetivoPerc", "IRPJ Ef. %"],
+                          ["csllEfetivoPerc", "CSLL Ef. %"],
+                        ] as const
+                      ).map(([field, label]) => (
+                        <div key={field}>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                            {label}
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min={0}
+                            value={resolvedTaxConfig.tabelaAliquotas.lucroPresumido[field]}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              commitTaxConfig({
+                                ...resolvedTaxConfig,
+                                tabelaAliquotas: {
+                                  ...resolvedTaxConfig.tabelaAliquotas,
+                                  lucroPresumido: {
+                                    ...resolvedTaxConfig.tabelaAliquotas.lucroPresumido,
+                                    [field]: val,
+                                  },
+                                },
+                              });
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="block font-bold text-slate-700">Lucro Real (%)</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(
+                        [
+                          ["pisPerc", "PIS %"],
+                          ["cofinsPerc", "COFINS %"],
+                          ["creditoPisCofinsComprasPerc", "Créd. Compra %"],
+                          ["irpjCsllEfetivoPerc", "IRPJ+CSLL %"],
+                        ] as const
+                      ).map(([field, label]) => (
+                        <div key={field}>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                            {label}
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min={0}
+                            value={resolvedTaxConfig.tabelaAliquotas.lucroReal[field]}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              commitTaxConfig({
+                                ...resolvedTaxConfig,
+                                tabelaAliquotas: {
+                                  ...resolvedTaxConfig.tabelaAliquotas,
+                                  lucroReal: {
+                                    ...resolvedTaxConfig.tabelaAliquotas.lucroReal,
+                                    [field]: val,
+                                  },
+                                },
+                              });
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* ICMS, DIFAL, ST, ISS e Comissão */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-200">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ICMS Interno {resolvedTaxConfig.ufOrigem} (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      max={35}
+                      value={
+                        resolvedTaxConfig.tabelaAliquotas.icmsInternoPorUf[
+                          resolvedTaxConfig.ufOrigem
+                        ] ?? 18
+                      }
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        commitTaxConfig({
+                          ...resolvedTaxConfig,
+                          tabelaAliquotas: {
+                            ...resolvedTaxConfig.tabelaAliquotas,
+                            icmsInternoPorUf: {
+                              ...resolvedTaxConfig.tabelaAliquotas.icmsInternoPorUf,
+                              [resolvedTaxConfig.ufOrigem]: val,
+                            },
+                          },
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Interest. S/SE→N/NE (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={
+                        resolvedTaxConfig.tabelaAliquotas
+                          .icmsInterestadualPadraoSulSudesteNorteNordeste
+                      }
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        commitTaxConfig({
+                          ...resolvedTaxConfig,
+                          tabelaAliquotas: {
+                            ...resolvedTaxConfig.tabelaAliquotas,
+                            icmsInterestadualPadraoSulSudesteNorteNordeste: val,
+                          },
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Interest. Geral (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={resolvedTaxConfig.tabelaAliquotas.icmsInterestadualPadraoGeral}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        commitTaxConfig({
+                          ...resolvedTaxConfig,
+                          tabelaAliquotas: {
+                            ...resolvedTaxConfig.tabelaAliquotas,
+                            icmsInterestadualPadraoGeral: val,
+                          },
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      MVA-ST Padrão (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min={0}
+                      value={resolvedTaxConfig.tabelaAliquotas.mvaPadraoIcmsStPerc}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        commitTaxConfig({
+                          ...resolvedTaxConfig,
+                          tabelaAliquotas: {
+                            ...resolvedTaxConfig.tabelaAliquotas,
+                            mvaPadraoIcmsStPerc: val,
+                          },
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      ISS / Comissão Padrão (%)
+                    </label>
+                    <div className="flex gap-1">
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={10}
+                        title="ISS Padrão (%)"
+                        value={resolvedTaxConfig.tabelaAliquotas.issPadraoPerc}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          commitTaxConfig({
+                            ...resolvedTaxConfig,
+                            tabelaAliquotas: {
+                              ...resolvedTaxConfig.tabelaAliquotas,
+                              issPadraoPerc: val,
+                            },
+                          });
+                        }}
+                        className="w-1/2 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                      />
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={25}
+                        title="Comissão Padrão (%)"
+                        value={resolvedTaxConfig.tabelaAliquotas.comissaoPadraoPerc}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          commitTaxConfig({
+                            ...resolvedTaxConfig,
+                            tabelaAliquotas: {
+                              ...resolvedTaxConfig.tabelaAliquotas,
+                              comissaoPadraoPerc: val,
+                            },
+                          });
+                        }}
+                        className="w-1/2 px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="md:col-span-4 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                  BDI Base Recomendado (Imposto + Margem + Fixo)
+                  BDI Base Recomendado (Imposto + Margem + Fixo) • Origem {resolvedTaxConfig.ufOrigem}
                 </p>
                 <p className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
                   {bdiTotalEstimado.toFixed(1)}%{" "}
                   <span className="text-xs font-medium text-slate-500">
-                    sobre o preço de venda
+                    sobre o preço de venda ({resolvedTaxConfig.regime})
                   </span>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
+                  commitTaxConfig(resolvedTaxConfig);
+                  void persistTaxConfigToSupabase(resolvedTaxConfig);
                   onUpdateGlobalParams?.({
                     regimeTributario: effectiveRegime,
                     defaultImposto: effectiveImposto,
@@ -1082,12 +1541,13 @@ export function CompanyView({
                     custoFixoPerc: effectiveCustoFixo,
                     nfeCancelamentoPrazoHoras: globalParams?.nfeCancelamentoPrazoHoras ?? 24,
                     alertaMargemMinimaPerc: globalParams?.alertaMargemMinimaPerc ?? 8,
+                    taxConfig: resolvedTaxConfig,
                   });
-                  onNotifyToast?.("Parâmetros tributários, BDI e prazo fiscal NF-e salvos!");
+                  onNotifyToast?.("Parâmetros tributários, tabela de alíquotas e BDI salvos!");
                 }}
                 className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"
               >
-                Salvar Parâmetros BDI
+                Salvar Parâmetros BDI & Tributação
               </button>
             </div>
           </div>

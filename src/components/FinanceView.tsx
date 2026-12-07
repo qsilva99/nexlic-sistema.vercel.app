@@ -38,12 +38,27 @@ import {
 import { buildEstimatedVsRealizedComparison } from "../lib/pricingEngine";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import { addLocalDays, diffLocalDays, todayLocalISO } from "../lib/dates";
+import {
+  EMPENHO_STAGES,
+  buildCashflowForecasts,
+  collectAllEmpenhoFlowRecords,
+  computeOrganDelayStats,
+  detectEmpenhoFlowAlerts,
+} from "../lib/empenhoPaymentFlow";
+import {
+  evaluateTenderComplianceGate,
+  fetchComplianceSanctionsViaApi,
+  type ComplianceGateResult,
+  type SanctionsCheckClientResult,
+} from "../lib/habilitacaoDossier";
 import type {
   ActiveRole,
+  ArpContract,
   BankAccountPJ,
   BankStatementItem,
   BankWebhookConfig,
   CompanyProfile,
+  ComplianceDoc,
   DigitalCertificateInfo,
   FinanceiroLancamento,
   FinanceiroLancamentoStatus,
@@ -96,7 +111,14 @@ interface FinanceViewProps {
   onSaveBankAccounts: (accounts: BankAccountPJ[]) => void;
   onSaveBankWebhookConfig: (cfg: BankWebhookConfig) => void;
   onGoToNfeBilling: () => void;
-  onBatchApprove: (ids: string[]) => void;
+  onBatchApprove: (
+    ids: string[],
+    options?: {
+      justificativaOverride?: string;
+      gatePendencias?: Record<string, string[]>;
+      cguStatus?: string;
+    }
+  ) => void;
   onOpenQuotation: (tenderId: string) => void;
   onOpenRejectModal: (tenderId: string) => void;
   onUpdatePortalFee: (id: string, patch: Partial<PortalFee>) => void;
@@ -106,6 +128,9 @@ interface FinanceViewProps {
   onDownloadStorageFile?: (storagePath: string, fileName?: string) => Promise<void>;
   apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   onOpenPriceBankLookup?: (initialQuery?: string) => void;
+  complianceDocs?: ComplianceDoc[];
+  onOpenComplianceExigencias?: (tenderId: string) => void;
+  arpContracts?: ArpContract[];
   initialFilter?: {
     key: number;
     subTab?: FinanceSubTab;
@@ -313,6 +338,9 @@ export function FinanceView({
   onDownloadStorageFile,
   apiFetch,
   onOpenPriceBankLookup,
+  complianceDocs = [],
+  onOpenComplianceExigencias,
+  arpContracts = [],
   initialFilter,
 }: FinanceViewProps) {
 
@@ -333,6 +361,49 @@ export function FinanceView({
     motivo: string;
   }>({ open: false, entry: null, motivo: "" });
   const [pendingDeleteWarrantyId, setPendingDeleteWarrantyId] = useState<string | null>(null);
+  const [complianceGateModal, setComplianceGateModal] = useState<{
+    open: boolean;
+    targetIds: string[];
+    blockedTenders: Array<{ tender: Tender; gate: ComplianceGateResult }>;
+    justificativa: string;
+    checkingCgu: boolean;
+    cguResult: SanctionsCheckClientResult | null;
+  }>({
+    open: false,
+    targetIds: [],
+    blockedTenders: [],
+    justificativa: "",
+    checkingCgu: false,
+    cguResult: null,
+  });
+
+  const handleAttemptApproveTenders = (ids: string[]) => {
+    if (!ids || ids.length === 0) return;
+    const targets = pendingApprovals.filter((t) => ids.includes(t.id));
+    const blocked: Array<{ tender: Tender; gate: ComplianceGateResult }> = [];
+    for (const tender of targets) {
+      const gate = evaluateTenderComplianceGate({
+        tender,
+        complianceDocs,
+      });
+      if (!gate.passed) {
+        blocked.push({ tender, gate });
+      }
+    }
+    if (blocked.length === 0) {
+      onBatchApprove(ids);
+      setSelectedPendingIds([]);
+      return;
+    }
+    setComplianceGateModal({
+      open: true,
+      targetIds: ids,
+      blockedTenders: blocked,
+      justificativa: "",
+      checkingCgu: false,
+      cguResult: null,
+    });
+  };
 
   const [collectionModal, setCollectionModal] = useState<{
     open: boolean;
@@ -587,6 +658,14 @@ export function FinanceView({
       ),
     [financeiroLancamentos]
   );
+
+  const empenhoFlowForecasts = useMemo(() => {
+    const records = collectAllEmpenhoFlowRecords(arpContracts);
+    const organStats = computeOrganDelayStats(records);
+    const forecasts = buildCashflowForecasts(records, organStats);
+    const alerts = detectEmpenhoFlowAlerts(records, organStats);
+    return { records, organStats, forecasts, alerts };
+  }, [arpContracts]);
 
   // 4 Executive Cashflow KPIs
   const cashflowKpis = useMemo(() => {
@@ -1259,6 +1338,135 @@ export function FinanceView({
             tenders={tenders}
             saldoAtualCaixa={cashflowKpis.saldoAtualConta}
           />
+
+          {/* PREVISÃO DE RECEBIMENTO: CONTRATO VS. HISTÓRICO REAL DO ÓRGÃO (MEDIANA) */}
+          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <CalendarClock className="w-5 h-5 text-[#0077FF]" />
+                  Previsão de Recebimento de Empenhos: Pelo Contrato vs. Pelo Histórico (Mediana)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Compara o vencimento contratual após o atesto com o comportamento real mediano de pagamento de cada órgão público.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                <span className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-[#005FCC] font-bold">
+                  Pelo Contrato:{" "}
+                  {formatCurrency(
+                    empenhoFlowForecasts.forecasts.reduce((acc, f) => acc + f.valorEmpenhado, 0)
+                  )}
+                </span>
+                <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-bold">
+                  Órgãos c/ histórico:{" "}
+                  {Object.keys(empenhoFlowForecasts.organStats).length}
+                </span>
+              </div>
+            </div>
+
+            {empenhoFlowForecasts.alerts.length > 0 && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5 text-xs text-rose-900">
+                <strong className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  Alertas da Esteira de Empenho ({empenhoFlowForecasts.alerts.length})
+                </strong>
+                <ul className="space-y-0.5 list-disc list-inside text-[11px]">
+                  {empenhoFlowForecasts.alerts.slice(0, 5).map((al) => (
+                    <li key={al.id}>
+                      <strong>{al.titulo}:</strong> {al.mensagem}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {empenhoFlowForecasts.forecasts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Nenhum empenho em aberto na esteira de 5 etapas. Cadastre o fluxo na aba &quot;Atas &amp; Contratos&quot; para acompanhar a projeção lado a lado.
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs min-w-[880px]">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 text-[11px] uppercase tracking-wider">
+                    <tr>
+                      <th className="p-3 font-bold">Empenho / Órgão</th>
+                      <th className="p-3 font-bold">Etapa Atual</th>
+                      <th className="p-3 font-bold text-right">Valor Empenhado</th>
+                      <th className="p-3 font-bold">Pelo Contrato</th>
+                      <th className="p-3 font-bold">Pelo Histórico (Mediana)</th>
+                      <th className="p-3 font-bold text-center">Desvio Real</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {empenhoFlowForecasts.forecasts.map((row) => {
+                      const stageLabel =
+                        EMPENHO_STAGES.find((s) => s.key === row.etapaAtual)?.label || row.etapaAtual;
+                      return (
+                        <tr key={row.empenhoId} className="hover:bg-slate-50/80">
+                          <td className="p-3">
+                            <strong className="text-slate-900 block">NE {row.numeroEmpenho}</strong>
+                            <span className="text-[11px] text-slate-500">{row.orgao}</span>
+                          </td>
+                          <td className="p-3">
+                            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-bold text-slate-700 text-[11px]">
+                              {stageLabel}
+                            </span>
+                          </td>
+                          <td className="p-3 text-right font-extrabold text-emerald-700">
+                            {formatCurrency(row.valorEmpenhado)}
+                          </td>
+                          <td className="p-3">
+                            <strong className="text-slate-900 block">
+                              {formatShortDate(row.previsaoContratoData)}
+                            </strong>
+                            <span className="text-[10px] text-slate-500">
+                              +{row.prazoContratoDias}d pós-atesto
+                            </span>
+                          </td>
+                          <td className="p-3">
+                            <strong
+                              className={`block ${
+                                row.atrasadoPeloHistorico
+                                  ? "text-rose-700"
+                                  : row.diferencaDias > 0
+                                    ? "text-amber-700"
+                                    : "text-emerald-700"
+                              }`}
+                            >
+                              {formatShortDate(row.previsaoHistoricoData)}
+                            </strong>
+                            <span className="text-[10px] text-slate-500">
+                              {row.medianaOrgaoDias !== null
+                                ? `Mediana ${row.medianaOrgaoDias}d pós-atesto`
+                                : "Sem histórico prévio (usa contrato)"}
+                            </span>
+                          </td>
+                          <td className="p-3 text-center">
+                            {row.diferencaDias === 0 ? (
+                              <span className="text-slate-500 font-semibold">0d</span>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                  row.diferencaDias > 0
+                                    ? "bg-amber-100 text-amber-900"
+                                    : "bg-emerald-100 text-emerald-800"
+                                }`}
+                              >
+                                {row.diferencaDias > 0
+                                  ? `+${row.diferencaDias}d atraso hist.`
+                                  : `${row.diferencaDias}d antes`}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
 
           {/* PAINEL 1: CONTAS A PAGAR */}
           <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
@@ -2867,8 +3075,7 @@ export function FinanceView({
                         selectedPendingIds.length > 0
                           ? selectedPendingIds
                           : pendingApprovals.map((p) => p.id);
-                      onBatchApprove(ids);
-                      setSelectedPendingIds([]);
+                      handleAttemptApproveTenders(ids);
                     }}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer"
                   >
@@ -2965,7 +3172,7 @@ export function FinanceView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onBatchApprove([t.id])}
+                          onClick={() => handleAttemptApproveTenders([t.id])}
                           className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                         >
                           Aprovar
@@ -4005,6 +4212,187 @@ export function FinanceView({
                   className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold cursor-pointer"
                 >
                   Excluir
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL TRAVA DE COMPLIANCE — PENDÊNCIAS DE HABILITAÇÃO ANTES DA DISPUTA */}
+      {complianceGateModal.open && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setComplianceGateModal((prev) => ({ ...prev, open: false }));
+            }
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-rose-300 overflow-hidden max-h-[90vh] flex flex-col"
+          >
+            <div className="bg-rose-950 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-rose-300" />
+                <div>
+                  <h3 className="text-sm font-extrabold">
+                    Trava de Compliance — Pendências de Habilitação
+                  </h3>
+                  <p className="text-[11px] text-rose-200">
+                    Foram identificadas certidões ausentes, vencidas ou com validade anterior à sessão.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComplianceGateModal((prev) => ({ ...prev, open: false }))}
+                className="p-1.5 rounded-lg text-rose-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto text-xs">
+              <div className="space-y-3">
+                {complianceGateModal.blockedTenders.map(({ tender, gate }) => (
+                  <div
+                    key={tender.id}
+                    className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/70 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="text-slate-900 text-xs block">
+                          {tender.numeroPregao} — {tender.orgao}
+                        </strong>
+                        <span className="text-[11px] text-slate-600">
+                          Sessão: {formatShortDate(tender.dataSessao) || "Não informada"} ·{" "}
+                          {gate.blockedCount} pendência(s)
+                        </span>
+                      </div>
+                      {onOpenComplianceExigencias && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setComplianceGateModal((prev) => ({ ...prev, open: false }));
+                            onOpenComplianceExigencias(tender.id);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold cursor-pointer"
+                        >
+                          Regularizar no Edital
+                        </button>
+                      )}
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1 text-rose-900 font-medium">
+                      {gate.blockingReasons.map((reason, i) => (
+                        <li key={i}>{reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+
+              {apiFetch && (
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Verificação Complementar CEIS/CNEP (CGU — Portal da Transparência)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={complianceGateModal.checkingCgu}
+                      onClick={async () => {
+                        setComplianceGateModal((prev) => ({ ...prev, checkingCgu: true }));
+                        try {
+                          const res = await fetchComplianceSanctionsViaApi(apiFetch, company.cnpj);
+                          setComplianceGateModal((prev) => ({
+                            ...prev,
+                            checkingCgu: false,
+                            cguResult: res,
+                          }));
+                        } catch {
+                          setComplianceGateModal((prev) => ({ ...prev, checkingCgu: false }));
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] disabled:opacity-60 text-white font-bold cursor-pointer"
+                    >
+                      {complianceGateModal.checkingCgu
+                        ? "Consultando CGU..."
+                        : "Consultar CEIS/CNEP Agora"}
+                    </button>
+                  </div>
+                  {complianceGateModal.cguResult && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] font-semibold ${
+                        complianceGateModal.cguResult.status === "ok" &&
+                        !complianceGateModal.cguResult.impedimentoEncontrado
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                          : complianceGateModal.cguResult.status === "needs_credentials"
+                            ? "bg-amber-50 border-amber-200 text-amber-900"
+                            : "bg-rose-50 border-rose-200 text-rose-900"
+                      }`}
+                    >
+                      {complianceGateModal.cguResult.mensagem}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-800">
+                  Justificativa para Aprovação com Ressalva (obrigatória para liberar disputa, mín. 10 caracteres)
+                </label>
+                <textarea
+                  rows={3}
+                  value={complianceGateModal.justificativa}
+                  onChange={(e) =>
+                    setComplianceGateModal((prev) => ({
+                      ...prev,
+                      justificativa: e.target.value,
+                    }))
+                  }
+                  placeholder="Ex: Certidão estadual protocolada na SEFAZ sob protocolo #2026-881 com emissão prevista antes da sessão."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setComplianceGateModal((prev) => ({ ...prev, open: false }))}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold cursor-pointer"
+                >
+                  Manter Bloqueado
+                </button>
+                <button
+                  type="button"
+                  disabled={complianceGateModal.justificativa.trim().length < 10}
+                  onClick={() => {
+                    const just = complianceGateModal.justificativa.trim();
+                    if (just.length < 10) return;
+                    const gatePendencias: Record<string, string[]> = {};
+                    for (const item of complianceGateModal.blockedTenders) {
+                      gatePendencias[item.tender.id] = item.gate.blockingReasons;
+                    }
+                    onBatchApprove(complianceGateModal.targetIds, {
+                      justificativaOverride: just,
+                      gatePendencias,
+                      cguStatus: complianceGateModal.cguResult?.status || "",
+                    });
+                    setSelectedPendingIds([]);
+                    setComplianceGateModal({
+                      open: false,
+                      targetIds: [],
+                      blockedTenders: [],
+                      justificativa: "",
+                      checkingCgu: false,
+                      cguResult: null,
+                    });
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  Aprovar com Ressalva (Registrar Auditoria)
                 </button>
               </div>
             </div>

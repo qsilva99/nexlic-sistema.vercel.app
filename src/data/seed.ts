@@ -41,9 +41,12 @@ export const DEFAULT_BRAND_LOGO =
 
 export const TAB_TITLES: Record<TabId, { title: string; group: string }> = {
   dashboard: { title: "Dashboard Executivo", group: "1. Visão Geral" },
+  "esteira-integrada": { title: "Esteira 360° da Licitação", group: "1. Visão Geral" },
   radar: { title: "Radar de Oportunidades", group: "2. Licitações" },
   analisador: { title: "Analisador de Editais", group: "2. Licitações" },
   "analisador-oferta": { title: "Analisador de Ofertas", group: "2. Licitações" },
+  "gestao-risco": { title: "Gestão de Riscos (4 Pilares)", group: "2. Licitações" },
+  "propostas-margem": { title: "Propostas & Simulador de Margem", group: "2. Licitações" },
   "sala-lances": { title: "Sala de Disputa", group: "2. Licitações" },
   fornecedores: { title: "Fornecedores", group: "3. Operações" },
   "compras-nfs": { title: "Compras & NFs de Entrada", group: "3. Operações" },
@@ -52,6 +55,9 @@ export const TAB_TITLES: Record<TabId, { title: string; group: string }> = {
   atas: { title: "Atas e Contratos", group: "3. Operações" },
   "painel-financeiro": { title: "Painel Financeiro & DRE", group: "4. Financeiro" },
   "faturamento-nfe": { title: "Faturamento e NF-e", group: "4. Financeiro" },
+  "bi-executivo": { title: "BI Executivo & Performance", group: "4. Financeiro" },
+  "compliance-lgpd": { title: "Compliance, Sanções & LGPD", group: "5. Administração" },
+  "consolidado-grupo": { title: "Consolidado Multiempresa", group: "5. Administração" },
   "perfil-usuarios": { title: "Empresa & Usuários", group: "5. Administração" },
   auditoria: { title: "Auditoria & Governança", group: "5. Administração" },
   "tarefas-notificacoes": { title: "Central de Tarefas & Alertas", group: "3. Operações" },

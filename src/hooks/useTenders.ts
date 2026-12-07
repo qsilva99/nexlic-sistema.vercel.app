@@ -12,6 +12,9 @@ import type { ConfirmedSpreadsheetImportPayload } from "../components/Spreadshee
 import { HUMAN_AUTHORIZATION_REQUIRED_ACTIONS } from "../lib/automationEngine";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import { todayLocalISO } from "../lib/dates";
+import { normalizePipelineItemUnit } from "../lib/editalRfqPipeline";
+import { recordComplianceGateOverrideInSupabase } from "../lib/habilitacaoDossier";
+import { readTenantLocalJson, writeTenantLocalJson } from "../lib/tenantStorage";
 import {
   INITIAL_TENDERS,
   buildExactPncpUrl,
@@ -88,6 +91,7 @@ export function useTenders({
     supabaseUserIdRef,
     authUser,
     activeRole,
+    activeEmpresaId,
     currentActorName,
     apiFetch,
     emitAuthAudit,
@@ -108,18 +112,9 @@ export function useTenders({
     globalParamsRef.current.defaultImposto
   );
 
-  const [offerAnalyses, setOfferAnalyses] = useState<OfferAnalysisRecord[]>(() => {
-    try {
-      const raw = localStorage.getItem("nexlic_offer_analyses");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed as OfferAnalysisRecord[];
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [offerAnalyses, setOfferAnalyses] = useState<OfferAnalysisRecord[]>(() =>
+    readTenantLocalJson<OfferAnalysisRecord[]>("nexlic_offer_analyses", [], activeEmpresaId)
+  );
 
   // Modals & AI states
   const [showNewTenderModal, setShowNewTenderModal] = useState(false);
@@ -162,6 +157,7 @@ export function useTenders({
     tenderId: null,
   });
   const [fullDossierOpen, setFullDossierOpen] = useState(false);
+  const [pendingRfqPipelineTenderId, setPendingRfqPipelineTenderId] = useState<string | null>(null);
 
   const tenderItemsTimerRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -301,7 +297,7 @@ export function useTenders({
               id: `it-${Date.now()}-${idx}`,
               numero: Number(fi.numeroItem) || idx + 1,
               descricao: fi.descricao || op.objeto,
-              unidade: fi.unidadeMedida || "UN",
+              unidade: normalizePipelineItemUnit(fi.unidadeMedida || "UN"),
               qtd: Math.max(1, Number(fi.quantidade) || 1),
               valorRef: Math.max(0, Number(fi.valorUnitarioEstimado) || 0),
               termoBusca: (fi.descricao || op.objeto).split(" ").slice(0, 6).join(" "),
@@ -405,6 +401,7 @@ export function useTenders({
         { modulo: "Licitações", operacao: "CREATE", registro_id: newId }
       );
       showToast(`Edital importado com ${mappedItems.length} item(ns) e salvo na nuvem!`);
+      return newTender;
     },
     [
       emitAuthAudit,
@@ -416,6 +413,14 @@ export function useTenders({
       syncRobotMonitorsRef,
       triggerAutomationStageSafeRef,
     ]
+  );
+
+  const handlePrepareEditalRfqPipeline = useCallback(
+    (op: RadarOpportunity, fetchedItems: PncpItemDetail[]) => {
+      const created = handleImportRadarWithItems(op, fetchedItems);
+      setPendingRfqPipelineTenderId(created.id);
+    },
+    [handleImportRadarWithItems]
   );
 
   const handleImportRadarToTender = useCallback(
@@ -946,11 +951,22 @@ export function useTenders({
   );
 
   const handleBatchApproveTenders = useCallback(
-    (idsToApprove: string[]) => {
+    (
+      idsToApprove: string[],
+      options?: {
+        justificativaOverride?: string;
+        gatePendencias?: Record<string, string[]>;
+        cguStatus?: string;
+      }
+    ) => {
       if (!idsToApprove || idsToApprove.length === 0) return;
       const approver = authUser?.nome || "Administrador";
+      const actorId = supabaseUserIdRef.current || authUser?.id || "";
       const approvedAt = new Date().toISOString();
-      const obs = "Preços e margens aprovados para disputa.";
+      const ressalva = options?.justificativaOverride?.trim();
+      const obs = ressalva
+        ? `Aprovado com ressalva de Compliance: ${ressalva}`
+        : "Preços e margens aprovados para disputa.";
 
       const snapshotTenders = tendersRef.current;
       setTenders((prev) =>
@@ -978,26 +994,53 @@ export function useTenders({
           };
           mirrorTenderToSupabase(nextTender);
           triggerAutomationStageSafeRef.current?.("aprovacao_participacao", nextTender);
+
+          if (ressalva) {
+            const pendencias = options?.gatePendencias?.[t.id] || [];
+            void recordComplianceGateOverrideInSupabase({
+              empresaId: activeEmpresaId,
+              tender: nextTender,
+              actorId,
+              actorName: approver,
+              justificativa: ressalva,
+              pendencias,
+              cguStatus: options?.cguStatus || "",
+            });
+          }
         }
       }
 
       emitAuthAudit(
         `Lote (${idsToApprove.length} licitações)`,
-        `Aprovou ${idsToApprove.length} cotação(ões) em lote para disputa.`,
+        ressalva
+          ? `Aprovou ${idsToApprove.length} cotação(ões) com ressalva de Compliance: ${ressalva}`
+          : `Aprovou ${idsToApprove.length} cotação(ões) em lote para disputa.`,
         {
           modulo: "Financeiro",
           operacao: "APPROVE",
           registro_id: idsToApprove.join(","),
-          depois: { aprovados: idsToApprove, aprovadoPor: approver, dataAprovacao: approvedAt },
+          depois: {
+            aprovados: idsToApprove,
+            aprovadoPor: approver,
+            dataAprovacao: approvedAt,
+            ...(ressalva ? { complianceOverrideJustificativa: ressalva } : {}),
+          },
         }
       );
-      showToast(`${idsToApprove.length} cotação(ões) aprovada(s) para disputa!`);
+      showToast(
+        ressalva
+          ? `${idsToApprove.length} cotação(ões) aprovada(s) com ressalva registrada!`
+          : `${idsToApprove.length} cotação(ões) aprovada(s) para disputa!`
+      );
     },
     [
+      activeEmpresaId,
+      authUser?.id,
       authUser?.nome,
       emitAuthAudit,
       mirrorTenderToSupabase,
       showToast,
+      supabaseUserIdRef,
       triggerAutomationStageSafeRef,
     ]
   );
@@ -1269,11 +1312,7 @@ export function useTenders({
         const next = exists
           ? prev.map((a) => (a.id === record.id ? record : a))
           : [record, ...prev];
-        try {
-          localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_offer_analyses", next, activeEmpresaId);
         return next;
       });
       if (supabaseUserIdRef.current) {
@@ -1285,7 +1324,7 @@ export function useTenders({
         { modulo: "Licitações", operacao: "CREATE", registro_id: record.id }
       );
     },
-    [emitAuthAudit, supabaseUserIdRef]
+    [activeEmpresaId, emitAuthAudit, supabaseUserIdRef]
   );
 
   const handleDeleteOfferAnalysis = useCallback(
@@ -1296,11 +1335,7 @@ export function useTenders({
       }
       setOfferAnalyses((prev) => {
         const next = prev.filter((a) => a.id !== analysisId);
-        try {
-          localStorage.setItem("nexlic_offer_analyses", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        writeTenantLocalJson("nexlic_offer_analyses", next, activeEmpresaId);
         return next;
       });
       if (supabaseUserIdRef.current) {
@@ -1308,7 +1343,7 @@ export function useTenders({
       }
       showToast("Análise de oferta excluída.", "info");
     },
-    [activeRole, showToast, supabaseUserIdRef]
+    [activeEmpresaId, activeRole, showToast, supabaseUserIdRef]
   );
 
   const handleImportOfferAsTender = useCallback(
@@ -1791,10 +1826,13 @@ export function useTenders({
     setRejectModal,
     fullDossierOpen,
     setFullDossierOpen,
+    pendingRfqPipelineTenderId,
+    setPendingRfqPipelineTenderId,
     mirrorTenderToSupabase,
     handleUpdateTenderResult,
     handleDeleteTender,
     handleImportRadarWithItems,
+    handlePrepareEditalRfqPipeline,
     handleImportRadarToTender,
     updateTenderItem,
     handleApplyBatchMarginAndTax,

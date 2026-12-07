@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { AI_LONG_PROCESSING_HINT } from "../lib/safeApiFetch";
 import { parseDateSafe, toDatetimeLocalValue } from "../lib/dates";
+import { exportProposalAsDocxBlob } from "../lib/docxExport";
 import {
   PORTAL_LINKS,
   calcularPrecificacaoItem,
@@ -971,8 +972,31 @@ export function ProposalPdfModal({
             />
             <button
               type="button"
+              onClick={async () => {
+                const blob = await exportProposalAsDocxBlob({
+                  tender,
+                  company,
+                  globalParams,
+                  activePortalFee,
+                  validadeDias,
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `proposta-${(tender.numeroPregao || tender.id).replace(/[^a-zA-Z0-9-_]/g, "_")}.docx`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+              className="px-4 py-2 rounded-xl bg-[#00D4AA] hover:bg-[#00B894] text-[#041128] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4" /> Baixar .DOCX Oficial
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
-              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4" /> Imprimir / Salvar PDF
             </button>

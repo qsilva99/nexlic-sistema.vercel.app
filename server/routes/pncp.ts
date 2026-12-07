@@ -1,11 +1,14 @@
 import { Router, type Response } from "express";
 import { requireAuth } from "../middleware/auth.ts";
 import {
+  aggregateOrganCompetitiveIntelligence,
   classifyCategory,
   detectPortalFromPNCP,
   parsePncpControlParts,
   PNCP_HOMOLOGATED_CACHE_TTL_MS,
+  PNCP_ORGAN_INTEL_CACHE_TTL_MS,
   pncpHomologatedCache,
+  pncpOrganIntelligenceCache,
   sanitizeHttpUrl,
   UASG_CACHE_TTL_MS,
   uasgLookupCache,
@@ -1008,6 +1011,188 @@ export function createPncpRouter(): Router {
       res.json(payload);
     } catch (error) {
       sendMappedUpstreamError(res, error, "PNCP", { records: [] });
+    }
+  });
+
+  // Inteligência Competitiva por Órgão/UASG (cache 24h, limite de concorrência contra 429)
+  router.get("/pncp/organ-intelligence", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const cnpjOrgao = String(req.query.cnpjOrgao || "").replace(/\D/g, "");
+    const orgao = String(req.query.orgao || "").trim();
+    const uasg = String(req.query.uasg || "").replace(/\D/g, "");
+    const ufRaw = String(req.query.uf || "").trim().toUpperCase();
+    const uf = /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "";
+    const objeto = String(req.query.objeto || "").trim();
+
+    if (cnpjOrgao.length !== 14 && orgao.length < 3 && uasg.length < 4) {
+      res.status(400).json({
+        error: "Informe CNPJ do órgão (14 dígitos), nome do órgão ou código UASG para análise.",
+      });
+      return;
+    }
+
+    const cacheKey = JSON.stringify({
+      cnpjOrgao,
+      orgao: orgao.toLowerCase(),
+      uasg,
+      uf,
+      objeto: objeto.slice(0, 80).toLowerCase(),
+    });
+    const cached = pncpOrganIntelligenceCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...(cached.payload as Record<string, unknown>), cached: true });
+      return;
+    }
+
+    const todayIso = todayLocalISO();
+    const dataInicial = toCompactYmd(addLocalDays(todayIso, -365));
+    const dataFinal = toCompactYmd(todayIso);
+
+    const norm = (s: string) =>
+      String(s || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim();
+
+    const orgaoTokens = norm(orgao)
+      .split(/\s+/)
+      .filter((t) => t.length >= 4 && !["municipio", "prefeitura", "secretaria", "estado"].includes(t));
+
+    const matchesOrgan = (row: Record<string, unknown>): boolean => {
+      const orgObj = (row.orgaoEntidade as Record<string, unknown>) || {};
+      const unidObj = (row.unidadeOrgao as Record<string, unknown>) || {};
+      const rowCnpj = String(orgObj.cnpj || row.cnpjOrgao || "").replace(/\D/g, "");
+      const rowUasg = String(unidObj.codigoUnidade || row.codigoUnidadeCompradora || "").replace(/\D/g, "");
+      const rowName = norm(String(orgObj.razaoSocial || unidObj.nomeUnidade || row.nomeOrgao || ""));
+
+      if (cnpjOrgao.length === 14 && rowCnpj === cnpjOrgao) return true;
+      if (uasg.length >= 4 && rowUasg === uasg) return true;
+      if (orgaoTokens.length > 0 && rowName) {
+        return orgaoTokens.every((tk) => rowName.includes(tk));
+      }
+      return false;
+    };
+
+    const fetchJsonWithTimeout = async (url: string, timeoutMs = 8000): Promise<Record<string, unknown> | unknown[]> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (resp.status === 204 || resp.status === 404) return {};
+        if (!resp.ok) {
+          throw new UpstreamHttpError(`PNCP retornou status ${resp.status}`, resp.status, {
+            retryAfterSeconds: parseRetryAfterHeader(resp.headers.get("retry-after"), 5),
+          });
+        }
+        return (await resp.json()) as Record<string, unknown> | unknown[];
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const ufQuery = uf ? `&uf=${encodeURIComponent(uf)}` : "";
+      const contractsUrl = `https://pncp.gov.br/api/consulta/v1/contratos?dataInicial=${dataInicial}&dataFinal=${dataFinal}&pagina=1&tamanhoPagina=50${ufQuery}`;
+      const comprasUrl =
+        cnpjOrgao.length === 14
+          ? `https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao?dataInicial=${dataInicial}&dataFinal=${dataFinal}&cnpj=${cnpjOrgao}&codigoModalidadeContratacao=6&pagina=1&tamanhoPagina=15`
+          : null;
+
+      const [contractsRes, comprasRes] = await Promise.allSettled([
+        fetchJsonWithTimeout(contractsUrl, 8500),
+        comprasUrl ? fetchJsonWithTimeout(comprasUrl, 8500) : Promise.resolve({ data: [] }),
+      ]);
+
+      if (contractsRes.status === "rejected" && (!comprasUrl || comprasRes.status === "rejected")) {
+        sendMappedUpstreamError(res, contractsRes.reason, "PNCP (Inteligência do Órgão)");
+        return;
+      }
+
+      const rawContracts =
+        contractsRes.status === "fulfilled" &&
+        contractsRes.value &&
+        !Array.isArray(contractsRes.value) &&
+        Array.isArray((contractsRes.value as Record<string, unknown>).data)
+          ? ((contractsRes.value as Record<string, unknown>).data as Array<Record<string, unknown>>)
+          : [];
+      const matchedContracts = rawContracts.filter(matchesOrgan);
+
+      const rawCompras =
+        comprasRes.status === "fulfilled" &&
+        comprasRes.value &&
+        !Array.isArray(comprasRes.value) &&
+        Array.isArray((comprasRes.value as Record<string, unknown>).data)
+          ? ((comprasRes.value as Record<string, unknown>).data as Array<Record<string, unknown>>)
+          : [];
+
+      const comprasSubset = rawCompras.filter(matchesOrgan).slice(0, 6);
+      const comprasComResultados: Array<{
+        numeroControlePNCP: string;
+        objeto: string;
+        data: string;
+        valorEstimadoTotal: number;
+        resultados: Array<Record<string, unknown>>;
+      }> = [];
+
+      // Limita concorrência a 3 chamadas por vez para evitar 429 do PNCP
+      for (let i = 0; i < comprasSubset.length; i += 3) {
+        const batch = comprasSubset.slice(i, i + 3);
+        const settled = await Promise.allSettled(
+          batch.map(async (compra) => {
+            const orgObj = (compra.orgaoEntidade as Record<string, unknown>) || {};
+            const parsed = parsePncpControlParts(
+              String(compra.numeroControlePNCP || ""),
+              orgObj.cnpj,
+              compra.anoCompra,
+              compra.sequencialCompra
+            );
+            if (parsed.cnpj.length !== 14) return null;
+            const resUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}/resultados`;
+            const data = await fetchJsonWithTimeout(resUrl, 6000);
+            const list = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+            if (list.length === 0) return null;
+            return {
+              numeroControlePNCP: String(compra.numeroControlePNCP || `${parsed.cnpj}-${parsed.ano}-${parsed.seq}`),
+              objeto: String(compra.objetoCompra || ""),
+              data: String(compra.dataPublicacaoPncp || "").slice(0, 10),
+              valorEstimadoTotal: Number(compra.valorTotalEstimado ?? 0) || 0,
+              resultados: list,
+            };
+          })
+        );
+        for (const item of settled) {
+          if (item.status === "fulfilled" && item.value) {
+            comprasComResultados.push(item.value);
+          }
+        }
+      }
+
+      const aggregated = aggregateOrganCompetitiveIntelligence({
+        orgaoNome: orgao,
+        cnpjOrgao,
+        uasg,
+        targetObjeto: objeto,
+        contracts: matchedContracts,
+        comprasComResultados,
+      });
+
+      const payload = {
+        ...aggregated,
+        source: "API Oficial PNCP (Contratos + Resultados Homologados)",
+        cached: false,
+      };
+
+      pncpOrganIntelligenceCache.set(cacheKey, {
+        expiresAt: Date.now() + PNCP_ORGAN_INTEL_CACHE_TTL_MS,
+        payload,
+      });
+
+      res.json(payload);
+    } catch (error) {
+      sendMappedUpstreamError(res, error, "PNCP (Inteligência do Órgão)");
     }
   });
 

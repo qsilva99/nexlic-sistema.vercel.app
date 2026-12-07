@@ -14,8 +14,14 @@ import {
 } from "lucide-react";
 import { formatCurrency, formatShortDate } from "../data/seed";
 import { addLocalDays, todayLocalISO } from "../lib/dates";
+import {
+  crossCheckEditalItemsWithPriceBank,
+  matchCompatibleSuppliersForEdital,
+} from "../lib/editalRfqPipeline";
+import type { PriceBankDataset } from "../lib/priceBank";
 import type {
   CompanyProfile,
+  InventoryItem,
   Supplier,
   SupplierQuoteOption,
   SupplierQuoteRequest,
@@ -29,6 +35,9 @@ interface SupplierRfqPanelProps {
   tender: Tender;
   suppliers: Supplier[];
   company: CompanyProfile;
+  priceBank?: PriceBankDataset | null;
+  inventory?: InventoryItem[];
+  autoSelectCompatible?: boolean;
   currentUserName?: string;
   initialView?: "request" | "responses";
   onClose: () => void;
@@ -112,6 +121,9 @@ export function SupplierRfqPanel({
   tender,
   suppliers,
   company,
+  priceBank,
+  inventory,
+  autoSelectCompatible = false,
   currentUserName,
   initialView = "request",
   onClose,
@@ -121,13 +133,43 @@ export function SupplierRfqPanel({
 }: SupplierRfqPanelProps) {
   const [activeView, setActiveView] = useState<"request" | "responses">(initialView);
 
+  const priceCrossCheckMap = useMemo(
+    () =>
+      crossCheckEditalItemsWithPriceBank({
+        items: tender.itens,
+        priceBank,
+        suppliers,
+        inventory,
+      }),
+    [tender.itens, priceBank, suppliers, inventory]
+  );
+
+  const compatibleRecommendations = useMemo(
+    () =>
+      matchCompatibleSuppliersForEdital({
+        items: tender.itens,
+        tenderCategory: tender.categoria,
+        objeto: tender.objeto,
+        suppliers,
+      }),
+    [tender.itens, tender.categoria, tender.objeto, suppliers]
+  );
+
+  const compatibleById = useMemo(() => {
+    const map = new Map<string, (typeof compatibleRecommendations)[number]>();
+    for (const rec of compatibleRecommendations) map.set(rec.supplierId, rec);
+    return map;
+  }, [compatibleRecommendations]);
+
   // Composer state
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>(() =>
     tender.itens.map((it) => it.id)
   );
   const [categoryFilter, setCategoryFilter] = useState<string>("Todas");
   const [supplierSearch, setSupplierSearch] = useState<string>("");
-  const [selectedSupplierIds, setSelectedSupplierIds] = useState<string[]>([]);
+  const [selectedSupplierIds, setSelectedSupplierIds] = useState<string[]>(() =>
+    autoSelectCompatible ? compatibleRecommendations.slice(0, 6).map((c) => c.supplierId) : []
+  );
   const [prazoResposta, setPrazoResposta] = useState<string>(() => getDefaultDeadlineDate(3));
   const [localEntrega, setLocalEntrega] = useState<string>(
     () => tender.riscos?.entregaGarantia || company.endereco || ""
@@ -533,6 +575,7 @@ export function SupplierRfqPanel({
                   <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
                     {tender.itens.map((it) => {
                       const checked = selectedItemIds.includes(it.id);
+                      const check = priceCrossCheckMap[it.id];
                       return (
                         <label
                           key={it.id}
@@ -552,10 +595,21 @@ export function SupplierRfqPanel({
                             <p className="font-bold text-slate-900 line-clamp-2">
                               Item #{it.numero} — {it.descricao}
                             </p>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              Qtd: <strong>{it.qtd}</strong> {it.unidade}
-                              {it.marcaModelo ? ` • Ref: ${it.marcaModelo}` : ""}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                              <span>
+                                Qtd: <strong>{it.qtd}</strong> {it.unidade}
+                                {it.marcaModelo ? ` • Ref: ${it.marcaModelo}` : ""}
+                              </span>
+                              {check && !check.semHistorico && check.referencePrice !== null ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold tabular-nums">
+                                  Histórico: {formatCurrency(check.referencePrice)} ({check.sourceLabel})
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                                  Sem histórico de preço
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </label>
                       );
@@ -617,6 +671,25 @@ export function SupplierRfqPanel({
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                   />
 
+                  {compatibleRecommendations.length > 0 && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px]">
+                      <span className="text-blue-900 font-semibold">
+                        {compatibleRecommendations.length} fornecedor(es) compatíveis encontrados para este edital.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedSupplierIds(
+                            compatibleRecommendations.slice(0, 8).map((c) => c.supplierId)
+                          )
+                        }
+                        className="font-extrabold text-[#005FCC] hover:underline cursor-pointer shrink-0"
+                      >
+                        Pré-selecionar compatíveis
+                      </button>
+                    </div>
+                  )}
+
                   <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
                     {filteredSuppliers.length === 0 ? (
                       <p className="text-xs text-slate-500 p-4 text-center">
@@ -625,6 +698,7 @@ export function SupplierRfqPanel({
                     ) : (
                       filteredSuppliers.map((sup) => {
                         const checked = selectedSupplierIds.includes(sup.id);
+                        const match = compatibleById.get(sup.id);
                         return (
                           <label
                             key={sup.id}
@@ -642,9 +716,16 @@ export function SupplierRfqPanel({
                                 className="mt-0.5 rounded border-slate-300 text-[#0077FF]"
                               />
                               <div className="min-w-0">
-                                <p className="font-bold text-slate-900 truncate">
-                                  {sup.nomeFantasia || sup.razaoSocial}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-bold text-slate-900 truncate">
+                                    {sup.nomeFantasia || sup.razaoSocial}
+                                  </p>
+                                  {match && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-100 text-[#005FCC] text-[10px] font-bold">
+                                      Compatível ({match.reason})
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-[11px] text-slate-500 truncate">
                                   {sup.categoria || "Sem categoria"} • {sup.cidadeUf || "UF n/d"}
                                   {sup.whatsapp ? ` • WhatsApp: ${sup.whatsapp}` : ""}

@@ -15,11 +15,26 @@ import {
 } from "lucide-react";
 import { CATALOG_CATEGORIES, CATALOG_UNITS, formatCurrency, formatShortDate } from "../data/seed";
 import { addLocalDays, diffLocalDays, todayLocalISO } from "../lib/dates";
+import {
+  EMPENHO_STAGES,
+  advanceEmpenhoStage,
+  collectAllEmpenhoFlowRecords,
+  computeOrganDelayStats,
+  createEmpenhoFlowRecord,
+  detectEmpenhoFlowAlerts,
+  getStageEvent,
+  normalizeOrgaoKey,
+  syncEmpenhoFlowAlertsToHub,
+  upsertEmpenhoFlowInSupabase,
+} from "../lib/empenhoPaymentFlow";
 import type {
+  ActiveRole,
   ArpContract,
   ArpContractItem,
   ArpPartialEmpenho,
   CompanyProfile,
+  ContractEmpenhoRecord,
+  EmpenhoStageKey,
   HomologatedAta,
   InventoryItem,
   Tender,
@@ -39,10 +54,14 @@ interface AtasViewProps {
   tenders: Tender[];
   inventory: InventoryItem[];
   onCreateArpContract: (contract: ArpContract) => void;
+  onUpdateArpContract?: (updated: ArpContract) => void;
   onDeleteArpContract: (contractId: string) => void;
   onRegisterPartialEmpenho: (payload: PartialEmpenhoSubmitPayload) => void;
   onLogReequilibrio: (contract: ArpContract, itemDesc: string, newPrice: number) => void;
   onNotifyToast: (msg: string, type?: "success" | "error" | "info") => void;
+  activeRole?: ActiveRole;
+  activeEmpresaId?: string;
+  currentActorName?: string;
   initialFilter?: {
     key: number;
     subView?: "arp" | "radar-atas";
@@ -83,10 +102,14 @@ export function AtasView({
   tenders,
   inventory,
   onCreateArpContract,
+  onUpdateArpContract,
   onDeleteArpContract,
   onRegisterPartialEmpenho,
   onLogReequilibrio,
   onNotifyToast,
+  activeRole = "admin",
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
+  currentActorName = "Equipe NEXLIC",
   initialFilter,
 }: AtasViewProps) {
   const [subView, setSubView] = useState<"arp" | "radar-atas">(initialFilter?.subView || "arp");
@@ -95,6 +118,150 @@ export function AtasView({
     if (!initialFilter?.subView) return;
     setSubView(initialFilter.subView);
   }, [initialFilter]);
+
+  const canManageFinancialStages = activeRole === "admin" || activeRole === "financeiro";
+
+  const [newFlowModal, setNewFlowModal] = useState<{
+    open: boolean;
+    contract: ArpContract | null;
+    numeroEmpenho: string;
+    valorEmpenhado: number;
+    prazoPagamentoContratoDias: number;
+    dataNotaEmpenho: string;
+    observacao: string;
+  }>({
+    open: false,
+    contract: null,
+    numeroEmpenho: "",
+    valorEmpenhado: 0,
+    prazoPagamentoContratoDias: 30,
+    dataNotaEmpenho: todayLocalISO(),
+    observacao: "",
+  });
+
+  const [stageModal, setStageModal] = useState<{
+    open: boolean;
+    contract: ArpContract | null;
+    empenho: ContractEmpenhoRecord | null;
+    etapa: EmpenhoStageKey;
+    dataEvento: string;
+    responsavelNome: string;
+    observacao: string;
+  }>({
+    open: false,
+    contract: null,
+    empenho: null,
+    etapa: "ordem_fornecimento",
+    dataEvento: todayLocalISO(),
+    responsavelNome: currentActorName,
+    observacao: "",
+  });
+
+  const allEmpenhoFlowRecords = useMemo(
+    () => collectAllEmpenhoFlowRecords(arpContracts),
+    [arpContracts]
+  );
+
+  const organDelayStats = useMemo(
+    () => computeOrganDelayStats(allEmpenhoFlowRecords),
+    [allEmpenhoFlowRecords]
+  );
+
+  const empenhoFlowAlerts = useMemo(
+    () => detectEmpenhoFlowAlerts(allEmpenhoFlowRecords, organDelayStats),
+    [allEmpenhoFlowRecords, organDelayStats]
+  );
+
+  useEffect(() => {
+    if (empenhoFlowAlerts.length === 0) return;
+    void syncEmpenhoFlowAlertsToHub(activeEmpresaId, empenhoFlowAlerts);
+  }, [activeEmpresaId, empenhoFlowAlerts]);
+
+  const handleSaveNewEmpenhoFlow = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newFlowModal.contract || !onUpdateArpContract) return;
+    if (!canManageFinancialStages) {
+      onNotifyToast("Somente Admin ou Financeiro podem iniciar fluxo financeiro de empenho.", "error");
+      return;
+    }
+    if (!newFlowModal.numeroEmpenho.trim()) {
+      onNotifyToast("Informe o número da Nota de Empenho.", "error");
+      return;
+    }
+    const created = createEmpenhoFlowRecord({
+      contratoId: newFlowModal.contract.id,
+      licitacaoId: newFlowModal.contract.licitacaoId,
+      numeroEmpenho: newFlowModal.numeroEmpenho.trim(),
+      orgao: newFlowModal.contract.orgao,
+      cnpjOrgao: newFlowModal.contract.cnpjOrgao,
+      valorEmpenhado: newFlowModal.valorEmpenhado,
+      prazoPagamentoContratoDias: newFlowModal.prazoPagamentoContratoDias,
+      dataNotaEmpenho: newFlowModal.dataNotaEmpenho,
+      responsavelNome: currentActorName,
+      observacao: newFlowModal.observacao,
+    });
+    const updatedContract: ArpContract = {
+      ...newFlowModal.contract,
+      prazoPagamentoDias: newFlowModal.prazoPagamentoContratoDias,
+      empenhosFluxo: [created, ...(newFlowModal.contract.empenhosFluxo || [])],
+    };
+    onUpdateArpContract(updatedContract);
+    void upsertEmpenhoFlowInSupabase(activeEmpresaId, created);
+    setNewFlowModal((prev) => ({ ...prev, open: false, contract: null }));
+  };
+
+  const handleConfirmStageAdvance = (e: FormEvent) => {
+    e.preventDefault();
+    if (!stageModal.contract || !stageModal.empenho || !onUpdateArpContract) return;
+    if (!canManageFinancialStages && stageModal.etapa !== "entrega") {
+      onNotifyToast("Perfil Técnico só pode registrar a etapa de Entrega.", "error");
+      return;
+    }
+    const updatedEmp = advanceEmpenhoStage(stageModal.empenho, {
+      etapa: stageModal.etapa,
+      dataEvento: stageModal.dataEvento,
+      responsavelNome: stageModal.responsavelNome || currentActorName,
+      observacao: stageModal.observacao,
+    });
+    const updatedList = (stageModal.contract.empenhosFluxo || []).map((emp) =>
+      emp.id === updatedEmp.id ? updatedEmp : emp
+    );
+    onUpdateArpContract({
+      ...stageModal.contract,
+      empenhosFluxo: updatedList,
+    });
+    void upsertEmpenhoFlowInSupabase(activeEmpresaId, updatedEmp);
+    setStageModal((prev) => ({ ...prev, open: false, contract: null, empenho: null }));
+  };
+
+  const handleTrackPartialEmpenhoInFlow = (contract: ArpContract, pe: ArpPartialEmpenho) => {
+    if (!onUpdateArpContract) return;
+    const exists = (contract.empenhosFluxo || []).some(
+      (e) => e.numeroEmpenho.trim().toUpperCase() === pe.numeroEmpenho.trim().toUpperCase()
+    );
+    if (exists) {
+      onNotifyToast("Este empenho já está sendo acompanhado na esteira de 5 etapas.", "info");
+      return;
+    }
+    const created = createEmpenhoFlowRecord({
+      contratoId: contract.id,
+      licitacaoId: contract.licitacaoId,
+      numeroEmpenho: pe.numeroEmpenho,
+      orgao: contract.orgao,
+      cnpjOrgao: contract.cnpjOrgao,
+      valorEmpenhado: pe.valorTotal,
+      prazoPagamentoContratoDias: contract.prazoPagamentoDias ?? 30,
+      dataNotaEmpenho: pe.dataEmpenho,
+      responsavelNome: currentActorName,
+      observacao: pe.observacao,
+    });
+    onUpdateArpContract({
+      ...contract,
+      empenhosFluxo: [created, ...(contract.empenhosFluxo || [])],
+    });
+    void upsertEmpenhoFlowInSupabase(activeEmpresaId, created);
+    onNotifyToast(`Empenho ${pe.numeroEmpenho} adicionado à esteira de 5 etapas!`);
+  };
 
   // Modal: New ARP Contract
   const [newArpOpen, setNewArpOpen] = useState(false);
@@ -700,40 +867,215 @@ export function AtasView({
                             Empenhos Parciais Recebidos ({contract.empenhosParciais.length})
                           </h4>
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                            {contract.empenhosParciais.map((pe) => (
-                              <div
-                                key={pe.id}
-                                className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-3"
-                              >
-                                <div className="space-y-0.5">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <strong className="text-slate-900">{pe.numeroEmpenho}</strong>
-                                    <span className="text-slate-500 tabular-nums">
-                                      · {formatShortDate(pe.dataEmpenho)}
-                                    </span>
-                                    {pe.baixadoEstoque && (
-                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                        Baixado no Estoque
+                            {contract.empenhosParciais.map((pe) => {
+                              const tracked = (contract.empenhosFluxo || []).some(
+                                (e) =>
+                                  e.numeroEmpenho.trim().toUpperCase() ===
+                                  pe.numeroEmpenho.trim().toUpperCase()
+                              );
+                              return (
+                                <div
+                                  key={pe.id}
+                                  className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-3"
+                                >
+                                  <div className="space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <strong className="text-slate-900">{pe.numeroEmpenho}</strong>
+                                      <span className="text-slate-500 tabular-nums">
+                                        · {formatShortDate(pe.dataEmpenho)}
                                       </span>
+                                      {pe.baixadoEstoque && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                          Baixado no Estoque
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-600">
+                                      {pe.itens
+                                        .map((x) => `${x.qtd} ${x.unidade} (${x.descricao.slice(0, 32)})`)
+                                        .join(" · ")}
+                                    </p>
+                                    {pe.observacao && (
+                                      <p className="text-[11px] text-slate-500">{pe.observacao}</p>
+                                    )}
+                                    {onUpdateArpContract && canManageFinancialStages && !tracked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleTrackPartialEmpenhoInFlow(contract, pe)}
+                                        className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold text-[#005FCC] hover:bg-blue-100 cursor-pointer"
+                                      >
+                                        + Acompanhar Fluxo (5 Etapas)
+                                      </button>
                                     )}
                                   </div>
-                                  <p className="text-[11px] text-slate-600">
-                                    {pe.itens
-                                      .map((x) => `${x.qtd} ${x.unidade} (${x.descricao.slice(0, 32)})`)
-                                      .join(" · ")}
-                                  </p>
-                                  {pe.observacao && (
-                                    <p className="text-[11px] text-slate-500">{pe.observacao}</p>
+                                  {canManageFinancialStages && (
+                                    <strong className="text-emerald-700 tabular-nums shrink-0">
+                                      {formatCurrency(pe.valorTotal)}
+                                    </strong>
                                   )}
                                 </div>
-                                <strong className="text-emerald-700 tabular-nums shrink-0">
-                                  {formatCurrency(pe.valorTotal)}
-                                </strong>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       )}
+
+                      {/* ESTEIRA DE EXECUÇÃO E PAGAMENTO DO EMPENHO (5 ETAPAS) */}
+                      <div className="pt-2 border-t border-slate-200/80 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-extrabold text-[#041128] flex items-center gap-1.5">
+                              <FileCheck2 className="w-4 h-4 text-[#0077FF]" />
+                              Fluxo de Empenho &amp; Recebimento (5 Etapas)
+                            </h4>
+                            <p className="text-[11px] text-slate-500">
+                              Nota de Empenho → Ordem de Fornecimento → Entrega → Atesto → Pagamento
+                              {(() => {
+                                const orgStat =
+                                  organDelayStats[normalizeOrgaoKey(contract.orgao, contract.cnpjOrgao)];
+                                return orgStat
+                                  ? ` · Mediana real do órgão: ${orgStat.medianaDiasAposAtesto} dia(s) após atesto (${orgStat.amostrasCount} amostra(s))`
+                                  : "";
+                              })()}
+                            </p>
+                          </div>
+                          {onUpdateArpContract && canManageFinancialStages && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewFlowModal({
+                                  open: true,
+                                  contract,
+                                  numeroEmpenho: "",
+                                  valorEmpenhado: saldoFin > 0 ? Number(saldoFin.toFixed(2)) : 0,
+                                  prazoPagamentoContratoDias: contract.prazoPagamentoDias ?? 30,
+                                  dataNotaEmpenho: todayLocalISO(),
+                                  observacao: "",
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5 text-[#00D4AA]" /> Novo Fluxo de Empenho
+                            </button>
+                          )}
+                        </div>
+
+                        {(!contract.empenhosFluxo || contract.empenhosFluxo.length === 0) ? (
+                          <p className="text-[11px] text-slate-400">
+                            Nenhum empenho na esteira de 5 etapas neste contrato. Clique em &quot;Novo Fluxo de Empenho&quot; ou inicie a partir de um Empenho Parcial.
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {contract.empenhosFluxo.map((emp) => {
+                              const empAlerts = empenhoFlowAlerts.filter((a) => a.empenhoId === emp.id);
+                              const nextStage =
+                                EMPENHO_STAGES.find(
+                                  (st) => !getStageEvent(emp, st.key)
+                                )?.key || "pagamento";
+
+                              return (
+                                <div
+                                  key={emp.id}
+                                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <strong className="text-slate-900">
+                                        NE {emp.numeroEmpenho}
+                                      </strong>
+                                      {canManageFinancialStages ? (
+                                        <span className="font-bold text-emerald-700 tabular-nums">
+                                          {formatCurrency(emp.valorEmpenhado)}
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] text-slate-500">
+                                          Valor restrito (RBAC)
+                                        </span>
+                                      )}
+                                      <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold text-[#005FCC]">
+                                        Prazo contrato: {emp.prazoPagamentoContratoDias}d pós-atesto
+                                      </span>
+                                      {emp.diasAtrasoReal !== null && emp.diasAtrasoReal !== undefined && (
+                                        <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-200 text-[10px] font-bold text-emerald-800 tabular-nums">
+                                          Pago em {emp.diasAtrasoReal}d após atesto
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {onUpdateArpContract &&
+                                      (canManageFinancialStages || nextStage === "entrega") &&
+                                      emp.etapaAtual !== "pagamento" && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setStageModal({
+                                              open: true,
+                                              contract,
+                                              empenho: emp,
+                                              etapa: canManageFinancialStages ? nextStage : "entrega",
+                                              dataEvento: todayLocalISO(),
+                                              responsavelNome: currentActorName,
+                                              observacao: "",
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white text-[11px] font-bold cursor-pointer"
+                                        >
+                                          Registrar Etapa
+                                        </button>
+                                      )}
+                                  </div>
+
+                                  {empAlerts.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {empAlerts.map((al) => (
+                                        <span
+                                          key={al.id}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold"
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                          {al.titulo}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                                    {EMPENHO_STAGES.map((st) => {
+                                      const ev = getStageEvent(emp, st.key);
+                                      return (
+                                        <div
+                                          key={st.key}
+                                          className={`p-2 rounded-lg border text-[11px] ${
+                                            ev
+                                              ? "bg-emerald-50/80 border-emerald-200 text-emerald-950"
+                                              : "bg-white border-slate-200 text-slate-400"
+                                          }`}
+                                        >
+                                          <strong className="block text-[10px] uppercase tracking-wider">
+                                            {st.shortLabel}
+                                          </strong>
+                                          {ev ? (
+                                            <>
+                                              <span className="block font-bold tabular-nums mt-0.5">
+                                                {formatShortDate(ev.dataEvento)}
+                                              </span>
+                                              <span className="block text-[10px] truncate">
+                                                {ev.responsavelNome}
+                                              </span>
+                                            </>
+                                          ) : (
+                                            <span className="block text-[10px] mt-0.5">Pendente</span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -1429,6 +1771,218 @@ export function AtasView({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* MODAL: NOVO FLUXO DE EMPENHO (5 ETAPAS) */}
+      {newFlowModal.open && newFlowModal.contract && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveNewEmpenhoFlow}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Iniciar Fluxo de Empenho — {newFlowModal.contract.numeroAta}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setNewFlowModal((p) => ({ ...p, open: false, contract: null }))}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Nº da Nota de Empenho *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: 2026NE000142"
+                  value={newFlowModal.numeroEmpenho}
+                  onChange={(e) =>
+                    setNewFlowModal((p) => ({ ...p, numeroEmpenho: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">Data do Empenho *</label>
+                  <input
+                    type="date"
+                    required
+                    value={newFlowModal.dataNotaEmpenho}
+                    onChange={(e) =>
+                      setNewFlowModal((p) => ({ ...p, dataNotaEmpenho: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">
+                    Prazo Pagamento Contrato (dias)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={180}
+                    value={newFlowModal.prazoPagamentoContratoDias}
+                    onChange={(e) =>
+                      setNewFlowModal((p) => ({
+                        ...p,
+                        prazoPagamentoContratoDias: Math.max(1, Number(e.target.value) || 30),
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Valor Empenhado (R$) *</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={newFlowModal.valorEmpenhado}
+                  onChange={(e) =>
+                    setNewFlowModal((p) => ({
+                      ...p,
+                      valorEmpenhado: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Observação</label>
+                <input
+                  type="text"
+                  value={newFlowModal.observacao}
+                  onChange={(e) => setNewFlowModal((p) => ({ ...p, observacao: e.target.value }))}
+                  placeholder="Opcional"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setNewFlowModal((p) => ({ ...p, open: false, contract: null }))}
+                className="px-4 py-2 rounded-xl border border-slate-300 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#0077FF] text-white font-bold cursor-pointer"
+              >
+                Salvar Empenho
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: REGISTRAR ETAPA DO EMPENHO */}
+      {stageModal.open && stageModal.contract && stageModal.empenho && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmStageAdvance}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Avançar Etapa — NE {stageModal.empenho.numeroEmpenho}
+              </h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setStageModal((p) => ({ ...p, open: false, contract: null, empenho: null }))
+                }
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Etapa *</label>
+                <select
+                  value={stageModal.etapa}
+                  onChange={(e) =>
+                    setStageModal((p) => ({
+                      ...p,
+                      etapa: e.target.value as EmpenhoStageKey,
+                    }))
+                  }
+                  disabled={!canManageFinancialStages}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold bg-white"
+                >
+                  {EMPENHO_STAGES.map((st) => (
+                    <option key={st.key} value={st.key}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">Data da Etapa *</label>
+                  <input
+                    type="date"
+                    required
+                    value={stageModal.dataEvento}
+                    onChange={(e) =>
+                      setStageModal((p) => ({ ...p, dataEvento: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-600 mb-1">Responsável *</label>
+                  <input
+                    type="text"
+                    required
+                    value={stageModal.responsavelNome}
+                    onChange={(e) =>
+                      setStageModal((p) => ({ ...p, responsavelNome: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Observação</label>
+                <input
+                  type="text"
+                  value={stageModal.observacao}
+                  onChange={(e) => setStageModal((p) => ({ ...p, observacao: e.target.value }))}
+                  placeholder="Nº da OF, protocolo de entrega ou NF/OB"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setStageModal((p) => ({ ...p, open: false, contract: null, empenho: null }))
+                }
+                className="px-4 py-2 rounded-xl border border-slate-300 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer"
+              >
+                Confirmar Etapa
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

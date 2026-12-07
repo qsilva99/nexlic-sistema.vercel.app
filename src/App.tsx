@@ -16,8 +16,11 @@ import {
   AuthScreen,
   AuditView,
   CompanyView,
+  ComplianceLgpdView,
+  ConsolidatedGroupView,
   DailyDigestModal,
   DashboardView,
+  MobileBottomNav,
   RobotAutomationView,
   Sidebar,
   SystemCheckView,
@@ -33,6 +36,7 @@ import {
   StrategicGoalsView,
 } from "./features/intelligence";
 import {
+  ExecutiveBiView,
   FinanceView,
   NfeBillingView,
   PurchasesView,
@@ -42,13 +46,16 @@ import {
   AdAuditorModal,
   BiddingRoomView,
   FullDossierModal,
+  IntegratedPipelineView,
   LegalDocModal,
   LegalProceduresView,
   NewEditalModal,
   OfferAnalyzerView,
   ProposalPdfModal,
+  ProposalsMarginView,
   PublicOrgCrmView,
   RejectApprovalModal,
+  RiskAnalysisView,
   WhatsappApprovalModal,
   WorkspaceView,
 } from "./features/tenders";
@@ -58,7 +65,11 @@ import { useInventory } from "./hooks/useInventory";
 import { useTenders } from "./hooks/useTenders";
 import { useWorkspaceData } from "./hooks/useWorkspaceData";
 import { INITIAL_COMPANY } from "./data/seed";
-import { setDailyDigestLastShown, getTodayIsoLocal } from "./lib/dailyDigest";
+import {
+  formatDailyDigestExternalText,
+  getTodayIsoLocal,
+  setDailyDigestLastShown,
+} from "./lib/dailyDigest";
 import { HUMAN_AUTHORIZATION_REQUIRED_ACTIONS } from "./lib/automationEngine";
 import { upsertRobotMonitorInSupabase } from "./lib/erpCoreSync";
 import { buildMonitorListFromWorkspace } from "./lib/robotMonitor";
@@ -333,9 +344,12 @@ function AppContent() {
           onOpenDailyDigest={() => ws.setDailyDigestOpen(true)}
           unreadNotificationsCount={ws.unreadCoreNotificationsCount}
           onOpenNotifications={() => ws.setActiveTab("tarefas-notificacoes")}
+          empresas={empresas}
+          activeEmpresaId={activeEmpresaId}
+          onSwitchEmpresa={switchEmpresa}
         />
 
-        <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-8 overflow-x-hidden">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 sm:p-6 lg:p-8 pb-20 lg:pb-8 overflow-x-hidden">
           {supabaseIssueBanner && (
             <div className="mb-5 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
               <div className="flex items-start gap-2.5 min-w-0">
@@ -511,6 +525,84 @@ function AppContent() {
               onOpenPriceBankLookup={(q) =>
                 ws.setPriceBankLookupModal({ open: true, initialQuery: q || "" })
               }
+              radarCnaeFilter={ws.radarCnaeFilter}
+              onChangeCnaeFilter={ws.setRadarCnaeFilter}
+              companyCnae={ws.company.cnaePrincipal}
+              radarHistory={es.suite.radarHistory}
+              apiFetch={apiFetch}
+              activeEmpresaId={activeEmpresaId}
+              activeRole={activeRole}
+              company={ws.company}
+              globalParams={ws.globalParams}
+              complianceDocs={ws.complianceDocs}
+              catalogProducts={es.suite.catalogProducts}
+              priceBankDataset={ws.priceBankDataset}
+              onUpdateGlobalParams={ws.handleUpdateGlobalParams}
+            />
+          )}
+
+          {ws.activeTab === "esteira-integrada" && (
+            <IntegratedPipelineView
+              activeRole={activeRole}
+              tenders={tnd.tenders}
+              complianceDocs={ws.complianceDocs}
+              offerAnalyses={tnd.offerAnalyses}
+              riskAssessments={es.suite.riskAssessments || []}
+              marginSimulations={es.suite.marginSimulations || []}
+              commercialProposals={es.suite.commercialProposals || []}
+              legalProcedures={es.suite.legalProcedures}
+              arpContracts={ws.arpContracts}
+              logisticsDeliveries={es.suite.logisticsDeliveries}
+              priceBankProducts={ws.priceBankDataset.products}
+              onNavigateTab={(tab, tenderId) => {
+                if (tenderId) {
+                  tnd.setSelectedTenderId(tenderId);
+                  tnd.setBiddingTenderId(tenderId);
+                }
+                ws.setActiveTab(tab);
+              }}
+            />
+          )}
+
+          {ws.activeTab === "gestao-risco" && (
+            <RiskAnalysisView
+              activeRole={activeRole}
+              currentActorName={currentActorName}
+              company={ws.company}
+              tenders={tnd.tenders}
+              complianceDocs={ws.complianceDocs}
+              inventory={inv.inventory}
+              globalParams={ws.globalParams}
+              portalFees={ws.portalFees}
+              offerAnalyses={tnd.offerAnalyses}
+              savedAssessments={es.suite.riskAssessments || []}
+              onSaveAssessment={es.saveRiskAssessment}
+              onCreateTask={ws.handleCoreAddTask}
+              apiFetch={apiFetch}
+              onNotifyToast={showToast}
+            />
+          )}
+
+          {ws.activeTab === "propostas-margem" && (
+            <ProposalsMarginView
+              activeRole={activeRole}
+              currentActorName={currentActorName}
+              company={ws.company}
+              tenders={tnd.tenders}
+              complianceDocs={ws.complianceDocs}
+              globalParams={ws.globalParams}
+              portalFees={ws.portalFees}
+              marginSimulations={es.suite.marginSimulations || []}
+              commercialProposals={es.suite.commercialProposals || []}
+              onSaveMarginSimulation={es.saveMarginSimulation}
+              onDeleteMarginSimulation={es.deleteMarginSimulation}
+              onSaveCommercialProposal={es.saveCommercialProposal}
+              onDeleteCommercialProposal={es.deleteCommercialProposal}
+              onOpenProposalModal={(tid) => {
+                tnd.setSelectedTenderId(tid);
+                tnd.setProposalModal({ open: true, validadeDias: 60 });
+              }}
+              onNotifyToast={showToast}
             />
           )}
 
@@ -599,6 +691,9 @@ function AppContent() {
               onOpenPriceBankLookup={(q) =>
                 ws.setPriceBankLookupModal({ open: true, initialQuery: q || "" })
               }
+              priceBank={ws.priceBankDataset}
+              autoOpenRfqTenderId={tnd.pendingRfqPipelineTenderId}
+              onConsumeAutoOpenRfq={() => tnd.setPendingRfqPipelineTenderId(null)}
               onNotifyToast={showToast}
             />
           )}
@@ -633,6 +728,7 @@ function AppContent() {
               activeRole={activeRole}
               portalFees={ws.portalFees}
               globalParams={ws.globalParams}
+              company={ws.company}
               suppliers={inv.suppliers}
               deliveryCity={ws.company.endereco}
               supabaseConnected={Boolean(supabaseUser)}
@@ -662,6 +758,7 @@ function AppContent() {
               onOpenPriceBankLookup={(q) =>
                 ws.setPriceBankLookupModal({ open: true, initialQuery: q || "" })
               }
+              apiFetch={apiFetch}
               onNotifyToast={showToast}
             />
           )}
@@ -727,10 +824,14 @@ function AppContent() {
               tenders={tnd.tenders}
               inventory={inv.inventory}
               onCreateArpContract={ws.handleCreateArpContract}
+              onUpdateArpContract={ws.handleUpdateArpContract}
               onDeleteArpContract={ws.handleDeleteArpContract}
               onRegisterPartialEmpenho={ws.handleRegisterPartialEmpenho}
               onLogReequilibrio={ws.handleLogReequilibrio}
               onNotifyToast={showToast}
+              activeRole={activeRole}
+              activeEmpresaId={activeEmpresaId}
+              currentActorName={currentActorName}
               initialFilter={ws.atasFilterTrigger}
             />
           )}
@@ -823,6 +924,13 @@ function AppContent() {
               onOpenPriceBankLookup={(q) =>
                 ws.setPriceBankLookupModal({ open: true, initialQuery: q || "" })
               }
+              complianceDocs={ws.complianceDocs}
+              onOpenComplianceExigencias={(tenderId) => {
+                tnd.setSelectedTenderId(tenderId);
+                tnd.setAnalysisSubTab("exigencias");
+                ws.setActiveTab("analisador");
+              }}
+              arpContracts={ws.arpContracts}
               onNotifyToast={showToast}
               initialFilter={ws.financeFilterTrigger}
             />
@@ -887,6 +995,7 @@ function AppContent() {
           {ws.activeTab === "tarefas-notificacoes" && (
             <TaskNotificationCenterView
               activeRole={activeRole}
+              activeEmpresaId={activeEmpresaId}
               authUser={authUser}
               users={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
               tenders={tnd.tenders}
@@ -907,6 +1016,15 @@ function AppContent() {
               onOpenTender={(tid) => {
                 tnd.setSelectedTenderId(tid);
                 ws.setActiveTab("analisador");
+              }}
+              apiFetch={apiFetch}
+              onBuildDailyDigestSummary={() => {
+                const formatted = formatDailyDigestExternalText(ws.dailyDigestPayload);
+                return {
+                  dateIso: ws.dailyDigestPayload.dateIso,
+                  title: formatted.title,
+                  message: formatted.message,
+                };
               }}
               onNotify={showToast}
             />
@@ -1030,6 +1148,7 @@ function AppContent() {
                 }
                 ws.setActiveTab(tab);
               }}
+              apiFetch={apiFetch}
             />
           )}
 
@@ -1162,14 +1281,71 @@ function AppContent() {
               apiFetch={apiFetch}
             />
           )}
+
+          {ws.activeTab === "bi-executivo" && (
+            <ExecutiveBiView
+              activeRole={activeRole}
+              company={ws.company}
+              tenders={tnd.tenders}
+              arpContracts={ws.arpContracts}
+              financialRecords={fin.financialRecords}
+              issuedNfes={fin.issuedNfes}
+              users={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
+              onNotifyToast={showToast}
+            />
+          )}
+
+          {ws.activeTab === "compliance-lgpd" && (
+            <ComplianceLgpdView
+              activeRole={activeRole}
+              company={ws.company}
+              complianceDocs={ws.complianceDocs}
+              auditLogs={ws.auditLogs}
+              sanctionsChecks={es.suite.sanctionsChecks || []}
+              lgpdConfig={
+                es.suite.lgpdConfig || {
+                  encarregadoDpo: ws.company.representante || "",
+                  emailDpo: ws.company.email || "",
+                  retencaoDiasLogs: 365,
+                  retencaoDiasPropostas: 1825,
+                  anonimizarDadosPessoaisExport: false,
+                }
+              }
+              onSaveSanctionCheck={es.saveSanctionCheck}
+              onSaveLgpdConfig={es.saveLgpdConfig}
+              onNavigateTab={(tab) => ws.setActiveTab(tab)}
+              apiFetch={apiFetch}
+              onNotifyToast={showToast}
+            />
+          )}
+
+          {ws.activeTab === "consolidado-grupo" && (
+            <ConsolidatedGroupView
+              activeRole={activeRole}
+              empresas={empresas}
+              activeEmpresaId={activeEmpresaId}
+              onSwitchEmpresa={switchEmpresa}
+              onNavigateTab={(tab) => ws.setActiveTab(tab)}
+            />
+          )}
         </main>
       </div>
+
+      <MobileBottomNav
+        activeTab={ws.activeTab}
+        onSelectTab={(tab) => {
+          ws.setActiveTab(tab);
+          ws.setMobileMenuOpen(false);
+        }}
+        onOpenMenu={() => ws.setMobileMenuOpen(true)}
+      />
 
       {/* MODAIS */}
       <PncpDetailModal
         opportunity={ws.selectedRadarOpportunity}
         onClose={() => ws.setSelectedRadarOpportunity(null)}
         onImportWithItems={tnd.handleImportRadarWithItems}
+        onPrepareRfqPipeline={tnd.handlePrepareEditalRfqPipeline}
         getAuthHeaders={getPncpAuthHeaders}
         apiFetch={apiFetch}
         inventory={inv.inventory}

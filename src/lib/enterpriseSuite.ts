@@ -41,6 +41,18 @@ export function createEmptyEnterpriseSuiteState(): EnterpriseSuiteState {
     corporateDocs: [],
     competitiveOutcomes: [],
     strategicGoals: [],
+    riskAssessments: [],
+    marginSimulations: [],
+    commercialProposals: [],
+    radarHistory: [],
+    sanctionsChecks: [],
+    lgpdConfig: {
+      encarregadoDpo: "",
+      emailDpo: "",
+      retencaoDiasLogs: 1825,
+      retencaoDiasPropostas: 1825,
+      anonimizarDadosPessoaisExport: true,
+    },
     updatedAt: new Date().toISOString(),
   };
 }

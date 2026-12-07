@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -22,6 +22,15 @@ import {
 import { canRoleViewApproval, sanitizeApprovalForRole } from "../lib/erpCoreSync";
 import { HUMAN_AUTHORIZATION_REQUIRED_ACTIONS } from "../lib/automationEngine";
 import { addLocalDays, todayLocalISO } from "../lib/dates";
+import {
+  dispatchDailyDigestExternalAlert,
+  fetchExternalAlertChannelStatus,
+  listNotifications,
+  markAllHubNotificationsRead,
+  markHubNotificationRead,
+  subscribeNotificationHub,
+  testExternalAlertChannel,
+} from "../services/notificationHub";
 import type {
   ActiveRole,
   CoreApproval,
@@ -32,12 +41,14 @@ import type {
   CoreTaskStatus,
   EventSeverityDb,
   NotificationChannelPrefs,
+  NotificationHubItem,
   RbacUser,
   Tender,
 } from "../types";
 
 interface TaskNotificationCenterViewProps {
   activeRole: ActiveRole;
+  activeEmpresaId?: string;
   authUser: RbacUser;
   users: RbacUser[];
   tenders: Tender[];
@@ -65,6 +76,8 @@ interface TaskNotificationCenterViewProps {
     justificativa: string
   ) => void;
   onOpenTender?: (tenderId: string) => void;
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  onBuildDailyDigestSummary?: () => { dateIso: string; title: string; message: string } | null;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -94,6 +107,7 @@ const SEVERITY_BADGE: Record<EventSeverityDb, string> = {
 
 export function TaskNotificationCenterView({
   activeRole,
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
   authUser,
   users,
   tenders,
@@ -112,6 +126,8 @@ export function TaskNotificationCenterView({
   onSaveNotificationPrefs,
   onDecideApproval,
   onOpenTender,
+  apiFetch,
+  onBuildDailyDigestSummary,
   onNotify,
 }: TaskNotificationCenterViewProps) {
   const [subTab, setSubTab] = useState<CenterSubTab>("tarefas");
@@ -138,6 +154,15 @@ export function TaskNotificationCenterView({
 
   // Notifications state
   const [notifBox, setNotifBox] = useState<"caixa" | "historico" | "preferencias">("caixa");
+  const [externalStatus, setExternalStatus] = useState<{
+    webhookConfigured: boolean;
+    emailConfigured: boolean;
+    anyConfigured: boolean;
+    providerSummary: string;
+  } | null>(null);
+  const [testingExternal, setTestingExternal] = useState(false);
+  const [sendingDigestExternal, setSendingDigestExternal] = useState(false);
+  const [externalTestFeedback, setExternalTestFeedback] = useState<string | null>(null);
   const [notifSeverity, setNotifSeverity] = useState<string>("TODAS");
   const [notifUnreadOnly, setNotifUnreadOnly] = useState(false);
   const [resolveTargetId, setResolveTargetId] = useState<string | null>(null);
@@ -150,6 +175,34 @@ export function TaskNotificationCenterView({
   // Approvals state
   const [approvalFilter, setApprovalFilter] = useState<"pendentes" | "historico">("pendentes");
   const [approvalNoteById, setApprovalNoteById] = useState<Record<string, string>>({});
+  const [hubNotifications, setHubNotifications] = useState<NotificationHubItem[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void listNotifications(activeEmpresaId).then((items) => {
+      if (active) setHubNotifications(items);
+    });
+    const unsubscribe = subscribeNotificationHub((empId, items) => {
+      if (active && empId === activeEmpresaId) {
+        setHubNotifications(items);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeEmpresaId]);
+
+  useEffect(() => {
+    setDraftPrefs(prefs);
+  }, [prefs]);
+
+  useEffect(() => {
+    if (!apiFetch || notifBox !== "preferencias") return;
+    void fetchExternalAlertChannelStatus(apiFetch).then((st) => {
+      if (st) setExternalStatus(st);
+    });
+  }, [apiFetch, notifBox]);
 
   const visibleTasks = useMemo(() => {
     const q = taskSearch.trim().toLowerCase();
@@ -1091,6 +1144,87 @@ export function TaskNotificationCenterView({
                 </div>
               </div>
 
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-slate-900">
+                      Dispatcher Externo (Servidor / Edge Function)
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Status no servidor:{" "}
+                      <strong>{externalStatus ? externalStatus.providerSummary : "verificando..."}</strong>
+                      . Configure <code>ALERT_WEBHOOK_URL</code> e/ou{" "}
+                      <code>RESEND_API_KEY</code> + <code>ALERT_EMAIL_TO</code> nos Secrets do servidor e da Edge Function.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {activeRole === "admin" && apiFetch && (
+                      <button
+                        type="button"
+                        disabled={testingExternal}
+                        onClick={async () => {
+                          setTestingExternal(true);
+                          setExternalTestFeedback(null);
+                          try {
+                            const res = await testExternalAlertChannel(apiFetch);
+                            const msg =
+                              res.status === "não configurado"
+                                ? `Canal externo: não configurado. ${res.message || ""}`
+                                : res.message || `Status: ${res.status || "concluído"}`;
+                            setExternalTestFeedback(msg);
+                            onNotify(
+                              msg,
+                              res.ok ? "success" : res.status === "não configurado" ? "info" : "error"
+                            );
+                          } finally {
+                            setTestingExternal(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 text-[#005FCC] text-xs font-bold cursor-pointer"
+                      >
+                        {testingExternal ? "Testando envio..." : "Testar Envio de Alerta Externo"}
+                      </button>
+                    )}
+                    {apiFetch && onBuildDailyDigestSummary && (
+                      <button
+                        type="button"
+                        disabled={sendingDigestExternal}
+                        onClick={async () => {
+                          const summary = onBuildDailyDigestSummary();
+                          if (!summary) return;
+                          setSendingDigestExternal(true);
+                          try {
+                            const res = await dispatchDailyDigestExternalAlert(apiFetch, {
+                              ...summary,
+                              manual: true,
+                            });
+                            const msg =
+                              res.status === "não configurado"
+                                ? "Resumo diário não enviado: canais externos não configurados."
+                                : res.message || "Resumo diário processado.";
+                            setExternalTestFeedback(msg);
+                            onNotify(
+                              msg,
+                              res.sent ? "success" : res.status === "não configurado" ? "info" : "error"
+                            );
+                          } finally {
+                            setSendingDigestExternal(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        {sendingDigestExternal ? "Enviando resumo..." : "Enviar Resumo Diário Agora"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {externalTestFeedback && (
+                  <p className="text-[11px] font-semibold text-slate-800 bg-white px-3 py-2 rounded-lg border border-slate-200">
+                    {externalTestFeedback}
+                  </p>
+                )}
+              </div>
+
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -1105,7 +1239,68 @@ export function TaskNotificationCenterView({
               </div>
             </div>
           ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
+            <div className="space-y-4">
+              {hubNotifications.length > 0 && notifBox === "caixa" && (
+                <div className="bg-white rounded-2xl border border-blue-200/90 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="text-xs font-extrabold text-[#041128] flex items-center gap-1.5">
+                      <Bell className="w-4 h-4 text-[#0077FF]" />
+                      Alertas Unificados (Radar de Aderência &amp; Fluxo de Empenho —{" "}
+                      {hubNotifications.filter((h) => !h.lida).length} não lido(s))
+                    </strong>
+                    {hubNotifications.some((h) => !h.lida) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void markAllHubNotificationsRead(activeEmpresaId).then(setHubNotifications);
+                        }}
+                        className="text-[11px] font-bold text-[#005FCC] hover:underline cursor-pointer"
+                      >
+                        Marcar alertas do Hub como lidos
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2 max-h-60 overflow-y-auto">
+                    {hubNotifications.slice(0, 15).map((h) => (
+                      <div
+                        key={h.id}
+                        className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                          h.lida
+                            ? "bg-slate-50 border-slate-200 text-slate-600"
+                            : h.severidade === "critical"
+                              ? "bg-rose-50 border-rose-200 text-rose-950"
+                              : "bg-amber-50 border-amber-200 text-amber-950"
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 rounded bg-white/80 border border-slate-200 text-[10px] font-bold uppercase">
+                              {h.modulo}
+                            </span>
+                            <strong className="text-xs">{h.titulo}</strong>
+                          </div>
+                          <p className="text-[11px] opacity-90">{h.mensagem}</p>
+                        </div>
+                        {!h.lida && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void markHubNotificationRead(activeEmpresaId, h.id, true).then(
+                                setHubNotifications
+                              );
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                          >
+                            Lida
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
               {visibleNotifications.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
                   Nenhuma notificação encontrada nesta visualização.
@@ -1230,6 +1425,7 @@ export function TaskNotificationCenterView({
                   </div>
                 ))
               )}
+              </div>
             </div>
           )}
         </div>

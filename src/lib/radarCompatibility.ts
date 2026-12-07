@@ -282,3 +282,40 @@ export function evaluateOpportunityCompatibility(
     deadline,
   };
 }
+
+export function matchesCnaeFilter(
+  op: RadarOpportunity,
+  cnaeInput?: string,
+  companyCnaes: string[] = []
+): { matched: boolean; matchedTerms: string[] } {
+  const rawTerms = [
+    ...(cnaeInput ? [cnaeInput] : []),
+    ...companyCnaes,
+  ]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+
+  if (rawTerms.length === 0) return { matched: false, matchedTerms: [] };
+
+  const haystack = normalizeRadarText(
+    `${op.objeto} ${op.informacaoComplementar || ""} ${op.categoria}`
+  );
+  const matchedTerms: string[] = [];
+
+  for (const term of rawTerms) {
+    const norm = normalizeRadarText(term);
+    if (!norm) continue;
+    const digits = norm.replace(/\D/g, "");
+    const words = norm
+      .split(/[\s/-]+/)
+      .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+    const hasWordHit = words.some((w) => haystack.includes(w));
+    const hasCodeHit = digits.length >= 4 && haystack.includes(digits);
+    if (hasWordHit || hasCodeHit || haystack.includes(norm)) {
+      if (!matchedTerms.includes(term)) matchedTerms.push(term);
+    }
+  }
+
+  return { matched: matchedTerms.length > 0, matchedTerms };
+}
+

@@ -10,13 +10,19 @@ import {
 } from "../services/enterpriseSuiteSync";
 import type {
   CatalogProduct,
+  CommercialProposalRecord,
   CompetitiveBidOutcome,
+  ComplianceSanctionCheckRecord,
   CorporateDocument,
   EnterpriseSuiteState,
   LegalProcedure,
+  LgpdGovernanceConfig,
   LogisticsDelivery,
+  MarginSimulationRecord,
   PublicOrgProfile,
+  RadarSearchHistoryEntry,
   StrategicGoal,
+  TenderRiskAssessment,
   WarrantyServiceTicket,
 } from "../types";
 
@@ -45,6 +51,11 @@ export function useEnterpriseSuite() {
         remote.corporateDocs.length > 0 ||
         remote.competitiveOutcomes.length > 0 ||
         remote.strategicGoals.length > 0 ||
+        (remote.riskAssessments?.length || 0) > 0 ||
+        (remote.marginSimulations?.length || 0) > 0 ||
+        (remote.commercialProposals?.length || 0) > 0 ||
+        (remote.radarHistory?.length || 0) > 0 ||
+        (remote.sanctionsChecks?.length || 0) > 0 ||
         Object.keys(remote.warrantySerialMeta || {}).length > 0;
       if (remoteHasData) {
         setState(remote);
@@ -361,6 +372,130 @@ export function useEnterpriseSuite() {
     [commitState, showToast]
   );
 
+  // EVOLUÇÃO M4 — GESTÃO DE RISCOS
+  const saveRiskAssessment = useCallback(
+    (assessment: TenderRiskAssessment) => {
+      commitState((prev) => {
+        const list = prev.riskAssessments || [];
+        const exists = list.some((r) => r.licitacaoId === assessment.licitacaoId);
+        return {
+          ...prev,
+          riskAssessments: exists
+            ? list.map((r) => (r.licitacaoId === assessment.licitacaoId ? assessment : r))
+            : [assessment, ...list],
+        };
+      });
+      emitAuthAudit("Gestão de Riscos", `Atualizou matriz de risco (${assessment.nivelGeral}) — ${assessment.numeroPregao}`, {
+        modulo: "Gestão de Riscos",
+        operacao: "UPDATE",
+        registro_id: assessment.id,
+      });
+    },
+    [commitState, emitAuthAudit]
+  );
+
+  // EVOLUÇÃO M6 — SIMULAÇÕES DE MARGEM
+  const saveMarginSimulation = useCallback(
+    (sim: MarginSimulationRecord) => {
+      commitState((prev) => ({
+        ...prev,
+        marginSimulations: [sim, ...(prev.marginSimulations || [])].slice(0, 120),
+      }));
+      emitAuthAudit("Propostas & Margem", `Registrou simulação "${sim.cenarioNome}" (${sim.numeroPregao})`, {
+        modulo: "Propostas & Margem",
+        operacao: "CREATE",
+        registro_id: sim.id,
+      });
+      showToast("Simulação de margem salva no histórico!");
+    },
+    [commitState, emitAuthAudit, showToast]
+  );
+
+  const deleteMarginSimulation = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        marginSimulations: (prev.marginSimulations || []).filter((m) => m.id !== id),
+      }));
+    },
+    [commitState]
+  );
+
+  // EVOLUÇÃO M5 — PROPOSTAS COMERCIAIS VERSIONADAS
+  const saveCommercialProposal = useCallback(
+    (proposal: CommercialProposalRecord) => {
+      commitState((prev) => {
+        const list = prev.commercialProposals || [];
+        const exists = list.some((p) => p.id === proposal.id);
+        return {
+          ...prev,
+          commercialProposals: exists
+            ? list.map((p) => (p.id === proposal.id ? proposal : p))
+            : [proposal, ...list],
+        };
+      });
+      emitAuthAudit("Propostas & Margem", `Salvou proposta v${proposal.versaoAtual} (${proposal.numeroPregao})`, {
+        modulo: "Propostas & Margem",
+        operacao: "UPDATE",
+        registro_id: proposal.id,
+      });
+      showToast(`Proposta v${proposal.versaoAtual} registrada!`);
+    },
+    [commitState, emitAuthAudit, showToast]
+  );
+
+  const deleteCommercialProposal = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        commercialProposals: (prev.commercialProposals || []).filter((p) => p.id !== id),
+      }));
+    },
+    [commitState]
+  );
+
+  // EVOLUÇÃO M1 — HISTÓRICO DE OPORTUNIDADES DO RADAR
+  const appendRadarHistory = useCallback(
+    (entry: RadarSearchHistoryEntry) => {
+      commitState((prev) => ({
+        ...prev,
+        radarHistory: [entry, ...(prev.radarHistory || [])].slice(0, 60),
+      }));
+    },
+    [commitState]
+  );
+
+  // EVOLUÇÃO M12 — SANÇÕES OFICIAIS & LGPD
+  const saveSanctionCheck = useCallback(
+    (check: ComplianceSanctionCheckRecord) => {
+      commitState((prev) => ({
+        ...prev,
+        sanctionsChecks: [check, ...(prev.sanctionsChecks || [])].slice(0, 50),
+      }));
+      emitAuthAudit("Compliance & LGPD", `Consulta sanções ${check.cnpj}: ${check.status}`, {
+        modulo: "Compliance & LGPD",
+        operacao: "SYSTEM",
+        registro_id: check.id,
+      });
+    },
+    [commitState, emitAuthAudit]
+  );
+
+  const saveLgpdConfig = useCallback(
+    (config: LgpdGovernanceConfig) => {
+      commitState((prev) => ({
+        ...prev,
+        lgpdConfig: config,
+      }));
+      emitAuthAudit("Compliance & LGPD", "Atualizou governança e retenção LGPD", {
+        modulo: "Compliance & LGPD",
+        operacao: "UPDATE",
+      });
+      showToast("Política LGPD atualizada!");
+    },
+    [commitState, emitAuthAudit, showToast]
+  );
+
   return {
     suite: state || createEmptyEnterpriseSuiteState(),
     savePublicOrg,
@@ -381,5 +516,13 @@ export function useEnterpriseSuite() {
     deleteCompetitiveOutcome,
     saveStrategicGoal,
     deleteStrategicGoal,
+    saveRiskAssessment,
+    saveMarginSimulation,
+    deleteMarginSimulation,
+    saveCommercialProposal,
+    deleteCommercialProposal,
+    appendRadarHistory,
+    saveSanctionCheck,
+    saveLgpdConfig,
   };
 }

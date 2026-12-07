@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import { todayLocalISO, toLocalISO } from "./dates";
+import { readTenantLocalJson, writeTenantLocalJson } from "./tenantStorage";
 import type {
   ActiveRole,
   ArpContract,
@@ -45,33 +46,27 @@ export function createEmptyPriceBankState(): PriceBankState {
   };
 }
 
-export function loadPriceBankStateLocal(): PriceBankState {
-  try {
-    const raw = localStorage.getItem(PRICE_BANK_STORAGE_KEY);
-    if (!raw) return createEmptyPriceBankState();
-    const parsed = JSON.parse(raw) as Partial<PriceBankState>;
-    return {
-      customRecords: Array.isArray(parsed.customRecords) ? parsed.customRecords : [],
-      productOverrides:
-        parsed.productOverrides && typeof parsed.productOverrides === "object"
-          ? parsed.productOverrides
-          : {},
-      validatedProductIds: Array.isArray(parsed.validatedProductIds)
-        ? parsed.validatedProductIds
-        : [],
-      auditTrail: Array.isArray(parsed.auditTrail) ? parsed.auditTrail : [],
-    };
-  } catch {
-    return createEmptyPriceBankState();
-  }
+export function loadPriceBankStateLocal(empresaId?: string): PriceBankState {
+  const parsed = readTenantLocalJson<Partial<PriceBankState>>(
+    PRICE_BANK_STORAGE_KEY,
+    createEmptyPriceBankState(),
+    empresaId
+  );
+  return {
+    customRecords: Array.isArray(parsed?.customRecords) ? parsed.customRecords : [],
+    productOverrides:
+      parsed?.productOverrides && typeof parsed.productOverrides === "object"
+        ? parsed.productOverrides
+        : {},
+    validatedProductIds: Array.isArray(parsed?.validatedProductIds)
+      ? parsed.validatedProductIds
+      : [],
+    auditTrail: Array.isArray(parsed?.auditTrail) ? parsed.auditTrail : [],
+  };
 }
 
-export function persistPriceBankStateLocal(state: PriceBankState): void {
-  try {
-    localStorage.setItem(PRICE_BANK_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore storage errors
-  }
+export function persistPriceBankStateLocal(state: PriceBankState, empresaId?: string): void {
+  writeTenantLocalJson(PRICE_BANK_STORAGE_KEY, state, empresaId);
 }
 
 export function normalizePriceText(raw: string): string {
