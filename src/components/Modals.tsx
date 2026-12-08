@@ -810,8 +810,8 @@ export function LegalDocModal({
   const activeDocTitle = docTypes.find((d) => d.id === docType)?.label || "Documento Legal";
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl space-y-4 my-6">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:block print:overflow-visible print:p-0 print:bg-transparent">
+      <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl space-y-4 my-6 print:overflow-visible print:shadow-none print:my-0 print:max-w-none print:p-0">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 no-print">
           <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <Scale className="w-5 h-5 text-[#0077FF]" /> Gerador de Peças Jurídicas & Declarações
@@ -849,7 +849,7 @@ export function LegalDocModal({
           />
         )}
 
-        <div id="printable-area" className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+        <div id="printable-area" className="border border-slate-200 rounded-xl bg-white overflow-hidden print:overflow-visible print:border-none print:rounded-none">
           <div className="p-4 sm:p-5 border-b-2 border-[#041128] bg-slate-50/70 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <BrandLogo
@@ -955,8 +955,8 @@ export function ProposalPdfModal({
   });
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden my-8">
+    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:block print:overflow-visible print:p-0 print:bg-transparent">
+      <div className="bg-white rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden my-8 print:overflow-visible print:shadow-none print:my-0 print:max-w-none print:rounded-none">
         <div className="p-4 bg-[#041128] text-white flex flex-wrap items-center justify-between gap-3 no-print border-b border-[#122B59]">
           <span className="font-bold text-sm flex items-center gap-2">
             <Printer className="w-4 h-4 text-[#00D4AA]" /> Proposta Comercial & Declarações
@@ -1008,7 +1008,7 @@ export function ProposalPdfModal({
 
         <div
           id="printable-area"
-          className="p-8 sm:p-10 text-slate-900 space-y-6 text-xs leading-relaxed max-h-[82vh] overflow-y-auto print:max-h-none"
+          className="p-8 sm:p-10 text-slate-900 space-y-6 text-xs leading-relaxed max-h-[82vh] overflow-y-auto print:max-h-none print:overflow-visible print:p-0"
         >
           {/* BLOCO A: PROPOSTA COMERCIAL OFICIAL */}
           <div className="space-y-5">
@@ -1088,8 +1088,11 @@ export function ProposalPdfModal({
                           onChange={(e) =>
                             onUpdateMarcaModelo(tender.id, item.id, e.target.value)
                           }
-                          className="w-full px-1.5 py-1 border border-slate-300 rounded text-[11px] font-bold print:border-none print:p-0"
+                          className="w-full px-1.5 py-1 border border-slate-300 rounded text-[11px] font-bold print:hidden"
                         />
+                        <span className="hidden print:inline font-bold">
+                          {item.marcaModelo?.trim() || "Conforme edital"}
+                        </span>
                       </td>
                       <td className="border border-slate-400 p-2 text-center">{item.unidade}</td>
                       <td className="border border-slate-400 p-2 text-center tabular-nums">
@@ -1132,7 +1135,7 @@ export function ProposalPdfModal({
               {company.agencia || "-"} | CC: {company.conta || "-"} | Chave PIX: {company.pix || "-"}
             </div>
 
-            <div className="pt-6 text-center">
+            <div className="pt-6 text-center print-avoid-break">
               <p className="mb-4">{formattedTodayLong}</p>
               {repSignature && (
                 <img
@@ -1151,7 +1154,7 @@ export function ProposalPdfModal({
           </div>
 
           {/* BLOCO B: DECLARAÇÕES UNIFICADAS (LEI Nº 14.133/2021) */}
-          <div className="pt-8 mt-8 border-t-2 border-dashed border-slate-300 print:break-before-page print:border-none print:pt-0 print:mt-0 space-y-5">
+          <div className="pt-8 mt-8 border-t-2 border-dashed border-slate-300 print-break-before print:break-before-page print:border-none print:pt-0 print:mt-0 space-y-5">
             <div className="border-b-2 border-[#041128] pb-3 flex items-center justify-between gap-4">
               <div>
                 <h2 className="text-sm sm:text-base font-extrabold uppercase text-[#041128]">
@@ -1177,30 +1180,30 @@ export function ProposalPdfModal({
             </p>
 
             <ol className="list-decimal pl-5 space-y-2.5 text-[11px] leading-relaxed text-justify text-slate-800">
-              <li>
+              <li className="print-avoid-break">
                 <strong>Declaração de Habilitação (Art. 63, inciso I, da Lei nº 14.133/2021):</strong>{" "}
                 que atende plenamente aos requisitos de habilitação jurídica, fiscal, social,
                 trabalhista e econômico-financeira exigidos no Edital e seus anexos, respondendo pela
                 veracidade das informações prestadas.
               </li>
-              <li>
+              <li className="print-avoid-break">
                 <strong>Declaração de Menor (Art. 7º, inciso XXXIII, da CF/88 e Art. 68, VI, da Lei nº 14.133/2021):</strong>{" "}
                 que não emprega menor de dezoito anos em trabalho noturno, perigoso ou insalubre e não
                 emprega menor de dezesseis anos, salvo na condição de aprendiz, a partir de quatorze anos.
               </li>
-              <li>
+              <li className="print-avoid-break">
                 <strong>Declaração de Inexistência de Fatos Impeditivos:</strong> que até a presente
                 data inexistem fatos supervenientes impeditivos para sua habilitação no presente
                 processo licitatório, não estando declarada inidônea ou suspensa de contratar com a
                 Administração Pública (art. 14 e art. 156 da Lei nº 14.133/2021).
               </li>
-              <li>
+              <li className="print-avoid-break">
                 <strong>Reserva de Cargos e Integralidade de Custos (Art. 63, IV e § 1º):</strong>{" "}
                 que cumpre as exigências de reserva de cargos para pessoa com deficiência e reabilitado
                 da Previdência Social, bem como que a proposta apresentada compreende a integralidade dos
                 custos para atendimento dos direitos trabalhistas vigentes.
               </li>
-              <li>
+              <li className="print-avoid-break">
                 <strong>Declaração de Porte ME/EPP (LC nº 123/2006 e Art. 4º da Lei nº 14.133/2021):</strong>{" "}
                 que se enquadra como <strong>{company.enquadramento}</strong>, fazendo jus ao tratamento
                 diferenciado e favorecido previsto na Lei Complementar nº 123/2006, sem extrapolação dos
@@ -1208,7 +1211,7 @@ export function ProposalPdfModal({
               </li>
             </ol>
 
-            <div className="pt-6 text-center">
+            <div className="pt-6 text-center print-avoid-break">
               <p className="mb-4">{formattedTodayLong}</p>
               {repSignature && (
                 <img
@@ -1358,8 +1361,8 @@ export function FullDossierModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl max-w-5xl w-full shadow-2xl overflow-hidden my-6">
+    <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:block print:overflow-visible print:p-0 print:bg-transparent">
+      <div className="bg-white rounded-2xl max-w-5xl w-full shadow-2xl overflow-hidden my-6 print:overflow-visible print:shadow-none print:my-0 print:max-w-none print:rounded-none">
         <div className="p-4 bg-[#041128] text-white flex flex-wrap items-center justify-between gap-3 no-print border-b border-[#122B59]">
           <div className="flex items-center gap-2">
             <FileArchive className="w-4 h-4 text-[#00D4AA]" />
@@ -1399,7 +1402,7 @@ export function FullDossierModal({
 
         <div
           id="printable-area"
-          className="p-6 sm:p-10 text-slate-900 space-y-6 text-xs leading-relaxed max-h-[82vh] overflow-y-auto print:max-h-none"
+          className="p-6 sm:p-10 text-slate-900 space-y-6 text-xs leading-relaxed max-h-[82vh] overflow-y-auto print:max-h-none print:overflow-visible print:p-0"
         >
           {/* CABEÇALHO OFICIAL */}
           <div className="border-b-2 border-[#041128] pb-4 flex flex-wrap items-start justify-between gap-4">

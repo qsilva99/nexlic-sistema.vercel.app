@@ -105,6 +105,8 @@ export interface AiHealthStatus {
   hasGeminiKey?: boolean;
   hasSupabaseUrl?: boolean;
   hasSupabaseAnonKey?: boolean;
+  missingEnvVars?: string[];
+  supabaseProjectRef?: string | null;
   runtime?: string;
   htmlReturned?: boolean;
   httpStatus?: number;
@@ -122,16 +124,16 @@ export interface AiHealthStatus {
   message?: string;
 }
 
-export async function checkAiHealth(): Promise<AiHealthStatus> {
+async function fetchHealthOnce(timeoutMs = 7000): Promise<AiHealthStatus> {
   const checkedAt = new Date().toISOString();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
     const resp = await fetch("/api/health", {
       headers: { Accept: "application/json" },
+      cache: "no-store",
       signal: controller.signal,
     });
-    clearTimeout(timer);
     const raw = await resp.text();
     const htmlReturned = isHtmlPayload(resp, raw);
     if (htmlReturned) {
@@ -144,7 +146,7 @@ export async function checkAiHealth(): Promise<AiHealthStatus> {
         htmlReturned: true,
         httpStatus: resp.status,
         checkedAt,
-        message: `${AI_SERVER_UNREACHABLE_MSG} (HTTP ${resp.status} retornou text/html em modo estático ou sem proxy para /api/*).`,
+        message: `Esta URL está servindo apenas o frontend estático (HTTP ${resp.status} retornou text/html em /api/health sem backend Express ativo). Abra o NEXLIC pela URL do servidor AI Studio/Express.`,
       };
     }
 
@@ -158,11 +160,13 @@ export async function checkAiHealth(): Promise<AiHealthStatus> {
       return {
         online: false,
         aiConfigured: false,
+        htmlReturned: false,
         httpStatus: resp.status,
         checkedAt,
-        message: AI_SERVER_UNREACHABLE_MSG,
+        message: `${AI_SERVER_UNREACHABLE_MSG} (HTTP ${resp.status}).`,
       };
     }
+
     const hasGeminiKey =
       typeof parsed.hasGeminiKey === "boolean"
         ? parsed.hasGeminiKey
@@ -179,6 +183,35 @@ export async function checkAiHealth(): Promise<AiHealthStatus> {
         : typeof parsed.supabaseAnonKeyConfigured === "boolean"
           ? parsed.supabaseAnonKeyConfigured
           : undefined;
+    const missingEnvVars = Array.isArray(parsed.missingEnvVars)
+      ? parsed.missingEnvVars.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
+    if (missingEnvVars.length === 0) {
+      if (hasSupabaseUrl === false) missingEnvVars.push("VITE_SUPABASE_URL");
+      if (hasSupabaseAnonKey === false) missingEnvVars.push("VITE_SUPABASE_ANON_KEY");
+      if (!hasGeminiKey) missingEnvVars.push("GEMINI_API_KEY");
+    }
+
+    const supabaseKeyDiagnostics =
+      parsed.supabaseKeyDiagnostics && typeof parsed.supabaseKeyDiagnostics === "object"
+        ? (parsed.supabaseKeyDiagnostics as Record<string, unknown>)
+        : undefined;
+
+    const supabaseConnStatus =
+      supabaseKeyDiagnostics?.connection && typeof supabaseKeyDiagnostics.connection === "object"
+        ? String((supabaseKeyDiagnostics.connection as Record<string, unknown>).status || "")
+        : "";
+
+    let diagnosticMessage =
+      typeof parsed.message === "string" && parsed.message.trim() ? parsed.message.trim() : "";
+    if (!diagnosticMessage) {
+      if (missingEnvVars.length > 0) {
+        diagnosticMessage = `Servidor Express conectado, mas faltam Secrets no servidor: ${missingEnvVars.join(", ")}.`;
+      } else if (supabaseConnStatus === "invalid_key" || supabaseConnStatus === "project_mismatch") {
+        diagnosticMessage =
+          "Servidor conectado, mas VITE_SUPABASE_ANON_KEY ou VITE_SUPABASE_URL está inválida/divergente nos Secrets do servidor.";
+      }
+    }
 
     return {
       online: true,
@@ -186,6 +219,9 @@ export async function checkAiHealth(): Promise<AiHealthStatus> {
       hasGeminiKey,
       hasSupabaseUrl,
       hasSupabaseAnonKey,
+      missingEnvVars,
+      supabaseProjectRef:
+        typeof parsed.supabaseProjectRef === "string" ? parsed.supabaseProjectRef : null,
       runtime: typeof parsed.runtime === "string" ? parsed.runtime : undefined,
       htmlReturned: false,
       httpStatus: resp.status,
@@ -209,24 +245,47 @@ export async function checkAiHealth(): Promise<AiHealthStatus> {
       geminiUsedFallback:
         typeof parsed.geminiUsedFallback === "boolean" ? parsed.geminiUsedFallback : undefined,
       geminiError: typeof parsed.geminiError === "string" ? parsed.geminiError : undefined,
-      supabaseKeyDiagnostics:
-        parsed.supabaseKeyDiagnostics && typeof parsed.supabaseKeyDiagnostics === "object"
-          ? (parsed.supabaseKeyDiagnostics as Record<string, unknown>)
-          : undefined,
+      supabaseKeyDiagnostics,
       checkedAt,
-      message:
-        typeof parsed.message === "string" && parsed.message.trim()
-          ? parsed.message.trim()
-          : !hasGeminiKey
-            ? "Servidor online, mas GEMINI_API_KEY não configurada nos Secrets."
-            : undefined,
+      message: diagnosticMessage || undefined,
     };
-  } catch {
-    return {
-      online: false,
-      aiConfigured: false,
-      checkedAt,
-      message: AI_SERVER_UNREACHABLE_MSG,
-    };
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+export async function checkAiHealth(options?: {
+  retries?: number;
+  retryDelayMs?: number;
+  timeoutMs?: number;
+}): Promise<AiHealthStatus> {
+  const maxRetries = Math.max(0, options?.retries ?? 1);
+  const retryDelayMs = Math.max(100, options?.retryDelayMs ?? 450);
+  const timeoutMs = Math.max(1500, options?.timeoutMs ?? 7000);
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const status = await fetchHealthOnce(timeoutMs);
+      if (status.online || status.htmlReturned || attempt >= maxRetries) {
+        return status;
+      }
+    } catch {
+      if (attempt >= maxRetries) {
+        return {
+          online: false,
+          aiConfigured: false,
+          checkedAt: new Date().toISOString(),
+          message: AI_SERVER_UNREACHABLE_MSG,
+        };
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+  }
+
+  return {
+    online: false,
+    aiConfigured: false,
+    checkedAt: new Date().toISOString(),
+    message: AI_SERVER_UNREACHABLE_MSG,
+  };
 }

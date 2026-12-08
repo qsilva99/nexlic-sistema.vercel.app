@@ -2184,7 +2184,11 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         setUasgLookupError("");
         return null;
       }
-      if (uasgInfo && uasgInfo.codigo === clean) {
+      const cleanKey = clean.replace(/^0+/, "") || clean;
+      const currentKey = uasgInfo?.codigo
+        ? uasgInfo.codigo.replace(/\D/g, "").replace(/^0+/, "") || uasgInfo.codigo
+        : "";
+      if (uasgInfo && currentKey === cleanKey) {
         return uasgInfo;
       }
       setUasgLoading(true);
@@ -2193,29 +2197,47 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         const res = await apiFetch(`/api/uasg/${encodeURIComponent(clean)}`, { signal });
         if (res.status === 404) {
           setUasgInfo(null);
-          setUasgLookupError("UASG não localizada");
-          return null;
-        }
-        const parsed = await safeParseApiResponse<{ uasg?: UasgInfo; error?: string }>(res, {
-          defaultError: "Falha ao consultar UASG.",
-        });
-        if (!parsed.uasg) {
-          setUasgInfo(null);
           setUasgLookupError(
-            "Não foi possível consultar nome da UASG no SIASG agora (usando busca direta por código)."
+            `UASG ${clean} não localizada no Compras.gov.br (SIASG). Verifique os dígitos (com ou sem zero à esquerda) ou busque pelo nome/CNPJ do órgão.`
           );
           return null;
         }
-        setUasgInfo(parsed.uasg);
+        const parsed = await safeParseApiResponse<
+          Partial<UasgInfo> & { uasg?: UasgInfo; error?: string }
+        >(res, {
+          defaultError: "Falha ao consultar UASG.",
+        });
+        const resolved: UasgInfo | null =
+          parsed.uasg && parsed.uasg.codigo
+            ? parsed.uasg
+            : parsed.codigo
+              ? {
+                  codigo: String(parsed.codigo),
+                  nome: String(parsed.nome || "Unidade Gestora"),
+                  orgaoNome: String(parsed.orgaoNome || ""),
+                  cnpj: String(parsed.cnpj || ""),
+                  municipio: String(parsed.municipio || ""),
+                  uf: String(parsed.uf || ""),
+                  ativo: parsed.ativo !== false,
+                }
+              : null;
+        if (!resolved) {
+          setUasgInfo(null);
+          setUasgLookupError(
+            "Não foi possível consultar nome da UASG no SIASG agora (usando busca direta por código no PNCP)."
+          );
+          return null;
+        }
+        setUasgInfo(resolved);
         setUasgLookupError("");
-        return parsed.uasg;
+        return resolved;
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") throw err;
         setUasgInfo(null);
         const msg = err instanceof Error ? err.message : "";
         setUasgLookupError(
-          msg && msg.includes("não localizada")
-            ? "UASG não localizada"
+          msg && /não localizada/i.test(msg)
+            ? `UASG ${clean} não localizada no Compras.gov.br (SIASG). Verifique os dígitos ou busque pelo nome/CNPJ do órgão.`
             : "Consulta SIASG indisponível no momento (usando filtro direto por UASG no PNCP)."
         );
         return null;
@@ -2313,10 +2335,10 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         !munVal || ufVal === "TODOS" || normCity(cityName) === normCity(munVal.nome);
       const matchUasgCode = (itemUasg?: string) => {
         if (!uasgDigits) return true;
-        const codeNorm = String(itemUasg || "")
-          .replace(/\D/g, "")
-          .replace(/^0+/, "");
-        return Boolean(codeNorm && codeNorm === uasgStripped);
+        const targetKey = uasgStripped || uasgDigits;
+        const codeDigits = String(itemUasg || "").replace(/\D/g, "");
+        const codeNorm = codeDigits.replace(/^0+/, "") || codeDigits;
+        return Boolean(codeNorm && codeNorm === targetKey);
       };
 
       const parsedMin =
@@ -3193,15 +3215,21 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       showToast("Informe o código numérico da UASG para monitorar.", "info");
       return;
     }
+    const normalizedClean = clean.replace(/^0+/, "") || clean;
     const existing = radarWatchlists.find(
       (w) =>
-        w.uasg && w.uasg.replace(/\D/g, "").replace(/^0+/, "") === clean.replace(/^0+/, "")
+        w.uasg &&
+        (w.uasg.replace(/\D/g, "").replace(/^0+/, "") || w.uasg.replace(/\D/g, "")) ===
+          normalizedClean
     );
     if (existing) {
       showToast(`UASG ${clean} já está na sua lista de monitoramento.`, "info");
       return;
     }
-    let resolvedName = uasgInfo?.codigo === clean ? uasgInfo.nome : "";
+    const uasgInfoKey = uasgInfo?.codigo
+      ? uasgInfo.codigo.replace(/\D/g, "").replace(/^0+/, "") || uasgInfo.codigo
+      : "";
+    let resolvedName = uasgInfoKey === normalizedClean ? uasgInfo?.nome || "" : "";
     if (!resolvedName) {
       try {
         const info = await resolveUasgInfo(clean);
@@ -4876,6 +4904,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     handleMonitorUasg,
     handleFilterByUasg,
     handleSearchMyUasgs,
+    resolveUasgInfo,
     handleClearRadarFilters,
     handleApplyRadarWatchlist,
     handleExportAuditCSV,

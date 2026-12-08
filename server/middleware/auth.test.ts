@@ -7,6 +7,14 @@ import {
   type SupabaseSettingsProbeFn,
 } from "./auth.ts";
 import { mapUpstreamErrorToProxyResponse, UpstreamHttpError } from "../routes/pncp.ts";
+import {
+  AiModelError,
+  generateModelWithTimeoutAndFallback,
+  parseModelJson,
+  probeGeminiHealthWithCache,
+  resetGeminiRuntimeCachesForTest,
+  validatePdfBase64Payload,
+} from "../services/gemini.ts";
 
 function makeJwtToken(
   expOffsetSeconds = 3600,
@@ -371,3 +379,95 @@ describe("verifySupabaseAccessToken & PNCP proxy error mapping", () => {
     assert.equal(mappedTimeout.code, "UPSTREAM_TIMEOUT");
   });
 });
+
+describe("Gemini PDF validation & JSON parsing", () => {
+  it("rejeita base64 sem assinatura %PDF- e aceita PDF valido com prefixo data URI", () => {
+    const fakeTxt = Buffer.from("conteudo nao eh pdf", "utf8").toString("base64");
+    assert.throws(() => validatePdfBase64Payload(fakeTxt, "edital"), (err: unknown) => {
+      assert.ok(err instanceof AiModelError);
+      assert.equal(err.statusCode, 400);
+      assert.match(err.message, /%PDF-/);
+      return true;
+    });
+
+    const validPdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF", "latin1").toString("base64");
+    const cleaned = validatePdfBase64Payload(`data:application/pdf;base64,${validPdfBytes}`, "edital");
+    assert.equal(cleaned, validPdfBytes);
+  });
+
+  it("extrai objeto JSON mesmo envolvido em fences markdown ou texto auxiliar", () => {
+    const raw = "Aqui esta a analise:\n```json\n{\"veredito\":\"PARTICIPAR\",\"score\":85}\n```\nFim.";
+    const parsed = parseModelJson(raw);
+    assert.equal(parsed.veredito, "PARTICIPAR");
+    assert.equal(parsed.score, 85);
+  });
+
+  it("aplica cooldown no modelo primario apos 429 RESOURCE_EXHAUSTED e pula direto para o fallback", async () => {
+    resetGeminiRuntimeCachesForTest();
+    const calledModels: string[] = [];
+    const fakeAi = {
+      models: {
+        generateContent: async ({ model }: { model: string }) => {
+          calledModels.push(model);
+          if (model === "gemini-4-hydrogen") {
+            const err = Object.assign(
+              new Error(
+                '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"65780s"}]}}'
+              ),
+              { status: 429 }
+            );
+            throw err;
+          }
+          return { text: '{"ok":true}' };
+        },
+      },
+    } as never;
+
+    const first = await generateModelWithTimeoutAndFallback(fakeAi, { contents: "teste 1" });
+    assert.equal(first.modelUsed, "gemini-3.1-flash-lite");
+    assert.equal(first.usedFallback, true);
+    assert.deepEqual(calledModels, ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]);
+
+    // 2a chamada deve pular direto para gemini-3.1-flash-lite sem bater 429 novamente
+    const second = await generateModelWithTimeoutAndFallback(fakeAi, { contents: "teste 2" });
+    assert.equal(second.modelUsed, "gemini-3.1-flash-lite");
+    assert.equal(second.usedFallback, true);
+    assert.deepEqual(calledModels, [
+      "gemini-4-hydrogen",
+      "gemini-3.1-flash-lite",
+      "gemini-3.1-flash-lite",
+    ]);
+    resetGeminiRuntimeCachesForTest();
+  });
+
+  it("probeGeminiHealthWithCache valida modelo via metadados sem gastar cota de generateContent", async () => {
+    resetGeminiRuntimeCachesForTest();
+    const prevKey = process.env.GEMINI_API_KEY;
+    const originalFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+    process.env.GEMINI_API_KEY = "AIzaTestMetadataOnlyKey123";
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify({ name: "models/gemini-4-hydrogen" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const probe = await probeGeminiHealthWithCache();
+      assert.equal(probe.geminiReachable, true);
+      assert.equal(probe.geminiModel, "gemini-4-hydrogen");
+      assert.equal(requestedUrls.length, 1);
+      assert.match(requestedUrls[0], /\/v1beta\/models\/gemini-4-hydrogen$/);
+      assert.doesNotMatch(requestedUrls[0], /generateContent/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+      resetGeminiRuntimeCachesForTest();
+    }
+  });
+});
+
+

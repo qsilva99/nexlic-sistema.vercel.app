@@ -177,6 +177,7 @@ export function OfferAnalyzerView({
     }>;
   } | null>(null);
   const [loadingPncp, setLoadingPncp] = useState(false);
+  const [pdfReading, setPdfReading] = useState(false);
   const [analyzingMode, setAnalyzingMode] = useState<AnalyzerActionMode | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
   const [activeAnalysis, setActiveAnalysis] = useState<OfferAnalysisRecord | null>(
@@ -194,17 +195,34 @@ export function OfferAnalyzerView({
   const canViewFinancial = activeRole !== "tecnico";
   const analyzing = analyzingMode !== null;
 
+  const formatAnalyzerError = (err: unknown, fallbackMsg: string): string => {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return "A análise excedeu o tempo limite (140s). Tente um PDF menor, divida o documento ou cole apenas os trechos principais do edital.";
+    }
+    const raw = err instanceof Error ? err.message : String(err || "");
+    if (!raw.trim()) return fallbackMsg;
+    if (/failed to fetch|networkerror|load failed/i.test(raw)) {
+      return "Falha de comunicação com o servidor ao enviar o edital. Verifique sua conexão e se o servidor Express está online.";
+    }
+    return raw;
+  };
+
   const handlePdfUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (file.size <= 0) {
+      setErrorMsg("O arquivo selecionado está vazio (0 bytes). Escolha um edital válido.");
+      return;
+    }
     if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg("O arquivo do edital deve ter no máximo 10 MB.");
+      setErrorMsg("O arquivo do edital deve ter no máximo 10 MB. Envie um PDF menor ou cole apenas o texto principal.");
       return;
     }
     setErrorMsg(null);
     const lower = file.name.toLowerCase();
     if (lower.endsWith(".docx") || lower.endsWith(".txt") || file.type === "text/plain") {
+      setPdfReading(true);
       try {
         const extracted = await extractReadableTextFromUploadFile(file);
         if (!extracted || extracted.trim().length < 25) {
@@ -218,14 +236,44 @@ export function OfferAnalyzerView({
         onNotifyToast?.(`Texto extraído de "${file.name}" e carregado para análise.`, "success");
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Falha ao ler arquivo DOCX/TXT.");
+      } finally {
+        setPdfReading(false);
       }
       return;
     }
 
+    const isPdf = lower.endsWith(".pdf") || file.type === "application/pdf";
+    if (!isPdf) {
+      setErrorMsg("Tipo de arquivo não suportado. Envie apenas PDF, DOCX ou TXT.");
+      return;
+    }
+
+    setPdfReading(true);
     setPdfFileName(file.name);
+    setPdfBase64("");
     const reader = new FileReader();
     reader.onload = () => {
-      setPdfBase64(String(reader.result || ""));
+      const encoded = typeof reader.result === "string" ? reader.result : "";
+      setPdfReading(false);
+      if (!encoded || !encoded.includes(",")) {
+        setPdfFileName("");
+        setPdfBase64("");
+        setErrorMsg("Não foi possível ler o conteúdo do PDF selecionado. Tente reexportar o arquivo.");
+        return;
+      }
+      setPdfBase64(encoded);
+    };
+    reader.onerror = () => {
+      setPdfReading(false);
+      setPdfFileName("");
+      setPdfBase64("");
+      setErrorMsg("Falha ao ler o arquivo PDF do dispositivo. Verifique permissões ou se o arquivo não está corrompido.");
+    };
+    reader.onabort = () => {
+      setPdfReading(false);
+      setPdfFileName("");
+      setPdfBase64("");
+      setErrorMsg("A leitura do arquivo PDF foi interrompida.");
     };
     reader.readAsDataURL(file);
   };
@@ -255,7 +303,7 @@ export function OfferAnalyzerView({
       });
       setPncpPreview(parsed);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Erro ao consultar PNCP.");
+      setErrorMsg(formatAnalyzerError(err, "Erro ao consultar PNCP."));
     } finally {
       setLoadingPncp(false);
     }
@@ -264,6 +312,11 @@ export function OfferAnalyzerView({
   const runAnalysisWithMode = async (mode: AnalyzerActionMode) => {
     setErrorMsg(null);
 
+    if (pdfReading) {
+      setErrorMsg("Aguarde concluir o carregamento do arquivo PDF antes de analisar.");
+      return;
+    }
+
     const hasInputForMode =
       (sourceMode === "texto" && rawText.trim().length >= 25) ||
       (sourceMode === "pdf" && Boolean(pdfBase64)) ||
@@ -271,9 +324,9 @@ export function OfferAnalyzerView({
 
     if (!hasInputForMode) {
       if (sourceMode === "texto") {
-        setErrorMsg("Cole pelo menos um trecho descritivo do edital ou aviso de contratação.");
+        setErrorMsg("Cole pelo menos um trecho descritivo do edital ou aviso de contratação (mín. 25 caracteres).");
       } else if (sourceMode === "pdf") {
-        setErrorMsg("Selecione o arquivo PDF do edital antes de analisar.");
+        setErrorMsg("Selecione um arquivo PDF válido do edital antes de analisar.");
       } else {
         setErrorMsg("Informe o link do PNCP ou o número de controle PNCP.");
       }
@@ -374,13 +427,21 @@ export function OfferAnalyzerView({
                 companyContextSummary,
               };
 
-      const resp = await doApiFetch("/api/offer-analyzer/analyze", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
+      const controller = new AbortController();
+      const timeoutTimer = window.setTimeout(() => controller.abort(), 140_000);
+      let resp: Response;
+      try {
+        resp = await doApiFetch("/api/offer-analyzer/analyze", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutTimer);
+      }
       const parsedResp = await safeParseApiResponse<{
         analysis?: Record<string, unknown>;
         error?: string;
@@ -469,7 +530,7 @@ export function OfferAnalyzerView({
       };
       onNotifyToast?.(labelMap[mode], "success");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Erro inesperado ao analisar oferta.";
+      const msg = formatAnalyzerError(err, "Erro inesperado ao analisar oferta.");
       setErrorMsg(msg);
       onNotifyToast?.(msg, "error");
     } finally {
@@ -719,7 +780,9 @@ export function OfferAnalyzerView({
             <label className="block p-5 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-center cursor-pointer space-y-1">
               <Upload className="w-6 h-6 text-[#005FCC] mx-auto" />
               <span className="block text-xs font-bold text-slate-800">
-                {pdfFileName || "Clique para enviar o PDF, DOCX ou TXT do Edital (máx. 10 MB)"}
+                {pdfReading
+                  ? `Carregando "${pdfFileName}"...`
+                  : pdfFileName || "Clique para enviar o PDF, DOCX ou TXT do Edital (máx. 10 MB)"}
               </span>
               <input
                 type="file"
@@ -796,7 +859,7 @@ export function OfferAnalyzerView({
           <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
-            disabled={analyzing}
+            disabled={analyzing || pdfReading}
             onClick={() => void runAnalysisWithMode("resumo")}
             className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -810,7 +873,7 @@ export function OfferAnalyzerView({
 
           <button
             type="button"
-            disabled={analyzing}
+            disabled={analyzing || pdfReading}
             onClick={() => void runAnalysisWithMode("viabilidade")}
             className="px-4 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -824,7 +887,7 @@ export function OfferAnalyzerView({
 
           <button
             type="button"
-            disabled={analyzing}
+            disabled={analyzing || pdfReading}
             onClick={() => void runAnalysisWithMode("checklist")}
             className="px-4 py-2.5 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 text-[#041128] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -838,7 +901,7 @@ export function OfferAnalyzerView({
 
           <button
             type="submit"
-            disabled={analyzing}
+            disabled={analyzing || pdfReading}
             className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-2 shadow-xs cursor-pointer whitespace-nowrap shrink-0"
           >
             {analyzingMode === "completa" ? (

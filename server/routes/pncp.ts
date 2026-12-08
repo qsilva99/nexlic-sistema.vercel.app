@@ -153,11 +153,25 @@ export function createPncpRouter(): Router {
       return;
     }
 
-    const cacheKey = codigoRaw;
-    const cached = uasgLookupCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      res.json({ ...(cached.payload as Record<string, unknown>), cached: true });
-      return;
+    const stripped = codigoRaw.replace(/^0+/, "");
+    const padded6 = codigoRaw.length < 6 ? codigoRaw.padStart(6, "0") : "";
+    const candidates = Array.from(
+      new Set([codigoRaw, padded6, stripped].filter((v) => Boolean(v)))
+    );
+
+    const cacheKeysToCheck = Array.from(
+      new Set([codigoRaw, padded6, stripped].filter((v) => Boolean(v)))
+    );
+    for (const key of cacheKeysToCheck) {
+      const cached = uasgLookupCache.get(key);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({
+          ...(cached.payload as Record<string, unknown>),
+          uasg: cached.payload,
+          cached: true,
+        });
+        return;
+      }
     }
 
     const fetchUasgWithStatus = async (statusUasg: boolean, codigoQuery: string) => {
@@ -197,26 +211,30 @@ export function createPncpRouter(): Router {
     };
 
     try {
-      let rows = await fetchUasgWithStatus(true, codigoRaw);
-      if (rows.length === 0) {
-        const unpadded = codigoRaw.replace(/^0+/, "");
-        if (unpadded && unpadded !== codigoRaw) {
-          rows = await fetchUasgWithStatus(true, unpadded);
-        }
+      let rows: Array<Record<string, unknown>> = [];
+      for (const candidate of candidates) {
+        rows = await fetchUasgWithStatus(true, candidate);
+        if (rows.length > 0) break;
       }
       if (rows.length === 0) {
-        rows = await fetchUasgWithStatus(false, codigoRaw);
+        for (const candidate of candidates) {
+          rows = await fetchUasgWithStatus(false, candidate);
+          if (rows.length > 0) break;
+        }
       }
 
       if (rows.length === 0) {
-        res.status(404).json({ error: "UASG não localizada" });
+        res.status(404).json({
+          error: `UASG ${codigoRaw} não localizada no Compras.gov.br (SIASG).`,
+        });
         return;
       }
 
       const row = rows[0];
       const cnpjRaw = String(row.cnpjCpfUasg || row.cnpjOrgao || row.cnpj || "").replace(/\D/g, "");
+      const canonicalCode = String(row.codigoUasg || padded6 || codigoRaw).trim();
       const payload = {
-        codigo: String(row.codigoUasg || codigoRaw),
+        codigo: canonicalCode,
         nome: String(row.nomeUasg || row.uasg || "Unidade Gestora"),
         orgaoNome: String(row.nomeOrgao || row.orgao || ""),
         cnpj: /^\d{14}$/.test(cnpjRaw) ? cnpjRaw : "",
@@ -224,11 +242,14 @@ export function createPncpRouter(): Router {
         uf: String(row.siglaUf || row.uf || "").toUpperCase(),
         ativo: row.statusUasg !== false,
       };
-      uasgLookupCache.set(cacheKey, {
+      const cacheEntry = {
         expiresAt: Date.now() + UASG_CACHE_TTL_MS,
         payload,
-      });
-      res.json({ ...payload, cached: false });
+      };
+      for (const key of new Set([...cacheKeysToCheck, canonicalCode, canonicalCode.replace(/^0+/, "")])) {
+        if (key) uasgLookupCache.set(key, cacheEntry);
+      }
+      res.json({ ...payload, uasg: payload, cached: false });
     } catch (error) {
       sendMappedUpstreamError(res, error, "Compras.gov.br (SIASG)");
     }
@@ -320,16 +341,27 @@ export function createPncpRouter(): Router {
       };
 
       let effectivePageSize = pageSize;
+      let usedCnpjFilter = Boolean(cnpjOrgaoFilter);
       let settled = await Promise.allSettled(
         modCodes.map((code) => fetchModalidade(code, effectivePageSize, true))
       );
-      if (settled.every((r) => r.status === "rejected") && cnpjOrgaoFilter) {
+      const totalRowsInSettled = settled.reduce(
+        (acc, r) => (r.status === "fulfilled" ? acc + r.value.rows.length : acc),
+        0
+      );
+      if (
+        cnpjOrgaoFilter &&
+        (settled.every((r) => r.status === "rejected") ||
+          (page === 1 && Boolean(uasgFilter) && totalRowsInSettled === 0))
+      ) {
+        usedCnpjFilter = false;
         settled = await Promise.allSettled(
           modCodes.map((code) => fetchModalidade(code, effectivePageSize, false))
         );
       }
       if (settled.every((r) => r.status === "rejected") && effectivePageSize > 25) {
         effectivePageSize = 25;
+        usedCnpjFilter = false;
         settled = await Promise.allSettled(
           modCodes.map((code) => fetchModalidade(code, 25, false))
         );
@@ -454,7 +486,7 @@ export function createPncpRouter(): Router {
               (itemUasgDigits === uasgFilter ||
                 (uasgNormalized !== "" && itemUasgNorm === uasgNormalized)));
           const matchCnpj =
-            !cnpjOrgaoFilter || item.cnpjOrgao === cnpjOrgaoFilter || matchUasg;
+            !usedCnpjFilter || !cnpjOrgaoFilter || item.cnpjOrgao === cnpjOrgaoFilter || matchUasg;
           return matchPortal && matchNiche && matchKw && matchOrgao && matchUasg && matchCnpj;
         });
 

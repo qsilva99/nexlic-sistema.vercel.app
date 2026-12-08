@@ -64,6 +64,19 @@ export const apiGeneralRateLimit = createJsonRateLimiter({
   errorMessage: "Muitas requisições em sequência na API. Aguarde 1 minuto para continuar.",
 });
 
+export function apiGeneralRateLimitWithHealthSkip(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  const cleanPath = (req.path || "").replace(/\/+$/, "");
+  if (cleanPath === "/health" || cleanPath === "/auth/status") {
+    next();
+    return;
+  }
+  apiGeneralRateLimit(req, res, next);
+}
+
 export const pncpRateLimit = createJsonRateLimiter({
   windowMs: 60 * 1000,
   limit: 30,

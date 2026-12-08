@@ -78,6 +78,7 @@ interface TopHeaderProps {
   onSignOut: () => void;
   globalSearchItems?: GlobalSearchItem[];
   onSelectSearchItem?: (item: GlobalSearchItem) => void;
+  onOpenCommandPalette?: () => void;
   dailyDigestCount?: number;
   onOpenDailyDigest?: () => void;
   unreadNotificationsCount?: number;
@@ -105,6 +106,7 @@ export function TopHeader({
   onSignOut,
   globalSearchItems = [],
   onSelectSearchItem,
+  onOpenCommandPalette,
   dailyDigestCount = 0,
   onOpenDailyDigest,
   unreadNotificationsCount = 0,
@@ -128,18 +130,50 @@ export function TopHeader({
   const [searchFocused, setSearchFocused] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
+  const [checkingAiHealth, setCheckingAiHealth] = useState(false);
+  const aiHealthRef = useRef<AiHealthStatus | null>(null);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    aiHealthRef.current = aiHealth;
+  }, [aiHealth]);
+
+  const refreshAiHealth = async (manual = false) => {
+    setCheckingAiHealth(true);
+    try {
+      const next = await checkAiHealth({ retries: manual ? 2 : 1, retryDelayMs: 500 });
+      // Evita que oscilação momentânea derrube o indicador se antes estava online sem resposta HTML
+      if (aiHealthRef.current?.online && !next.online && !next.htmlReturned && !manual) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const confirmed = await checkAiHealth({ retries: 1, retryDelayMs: 500 });
+        setAiHealth(confirmed);
+        return;
+      }
+      setAiHealth(next);
+    } finally {
+      setCheckingAiHealth(false);
+    }
+  };
+
+  useEffect(() => {
     let active = true;
-    const runCheck = () => {
-      void checkAiHealth().then((status) => {
-        if (active) setAiHealth(status);
-      });
+    const runCheck = async () => {
+      const next = await checkAiHealth({ retries: 1, retryDelayMs: 450 });
+      if (!active) return;
+      if (aiHealthRef.current?.online && !next.online && !next.htmlReturned) {
+        await new Promise((r) => setTimeout(r, 1200));
+        if (!active) return;
+        const confirmed = await checkAiHealth({ retries: 1, retryDelayMs: 450 });
+        if (active) setAiHealth(confirmed);
+        return;
+      }
+      setAiHealth(next);
     };
-    runCheck();
-    const timer = window.setInterval(runCheck, 60_000);
+    void runCheck();
+    const timer = window.setInterval(() => {
+      void runCheck();
+    }, 60_000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -150,6 +184,10 @@ export function TopHeader({
     const handleKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        if (onOpenCommandPalette) {
+          onOpenCommandPalette();
+          return;
+        }
         setMobileSearchOpen(true);
         setTimeout(() => searchInputRef.current?.focus(), 30);
       } else if (e.key === "Escape") {
@@ -159,7 +197,7 @@ export function TopHeader({
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, []);
+  }, [onOpenCommandPalette]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -233,8 +271,19 @@ export function TopHeader({
               ref={searchInputRef}
               type="search"
               value={searchQuery}
-              onFocus={() => setSearchFocused(true)}
+              onFocus={(e) => {
+                if (onOpenCommandPalette) {
+                  e.currentTarget.blur();
+                  onOpenCommandPalette();
+                  return;
+                }
+                setSearchFocused(true);
+              }}
               onChange={(e) => {
+                if (onOpenCommandPalette) {
+                  onOpenCommandPalette();
+                  return;
+                }
                 setSearchQuery(e.target.value);
                 setSearchFocused(true);
               }}
@@ -299,7 +348,13 @@ export function TopHeader({
 
           <button
             type="button"
-            onClick={() => setMobileSearchOpen((prev) => !prev)}
+            onClick={() => {
+              if (onOpenCommandPalette) {
+                onOpenCommandPalette();
+              } else {
+                setMobileSearchOpen((prev) => !prev);
+              }
+            }}
             className="md:hidden p-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
             aria-label="Abrir busca global"
           >
@@ -347,17 +402,18 @@ export function TopHeader({
           {aiHealth && (
             <button
               type="button"
+              disabled={checkingAiHealth}
               onClick={() => {
-                void checkAiHealth().then(setAiHealth);
+                void refreshAiHealth(true);
               }}
               title={
                 aiHealth.online
-                  ? `Servidor de IA online${aiHealth.geminiModel ? ` (${aiHealth.geminiModel})` : ""}${!aiHealth.aiConfigured ? " • Chave GEMINI_API_KEY pendente" : ""} • Clique para atualizar`
-                  : AI_SERVER_UNREACHABLE_MSG
+                  ? `Servidor Express & IA online${aiHealth.geminiModel ? ` (${aiHealth.geminiModel})` : ""}${aiHealth.message ? ` • ${aiHealth.message}` : ""} • Clique para atualizar`
+                  : aiHealth.message || AI_SERVER_UNREACHABLE_MSG
               }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition whitespace-nowrap cursor-pointer disabled:opacity-70 ${
                 aiHealth.online
-                  ? aiHealth.aiConfigured
+                  ? aiHealth.aiConfigured && !(aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0)
                     ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
                     : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"
                   : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100"
@@ -366,14 +422,18 @@ export function TopHeader({
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
                   aiHealth.online
-                    ? aiHealth.aiConfigured
+                    ? aiHealth.aiConfigured && !(aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0)
                       ? "bg-emerald-500"
                       : "bg-amber-500"
                     : "bg-rose-500 animate-pulse"
                 }`}
               />
               <span className="hidden sm:inline">
-                Servidor de IA: {aiHealth.online ? "online" : "offline"}
+                {aiHealth.online
+                  ? aiHealth.aiConfigured
+                    ? "Servidor de IA: online"
+                    : "IA: configurar Secret"
+                  : "Servidor de IA: offline"}
               </span>
               <span className="sm:hidden">IA: {aiHealth.online ? "on" : "off"}</span>
             </button>
@@ -499,22 +559,43 @@ export function TopHeader({
           )}
         </div>
       )}
-      {/* AVISO DISCRETO QUANDO SERVIDOR DE IA ESTIVER OFFLINE */}
+      {/* AVISO CLARO QUANDO SERVIDOR ESTIVER OFFLINE OU COM SECRETS AUSENTES */}
       {aiHealth && !aiHealth.online && (
         <div className="px-4 sm:px-6 lg:px-8 py-1.5 bg-rose-50 border-t border-rose-200 text-rose-900 text-[11px] flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 font-semibold">
             <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-            {AI_SERVER_UNREACHABLE_MSG}
+            {aiHealth.message || AI_SERVER_UNREACHABLE_MSG}
           </span>
           <button
             type="button"
-            onClick={() => void checkAiHealth().then(setAiHealth)}
-            className="text-[11px] font-bold underline text-rose-800 hover:text-rose-950 cursor-pointer"
+            disabled={checkingAiHealth}
+            onClick={() => void refreshAiHealth(true)}
+            className="text-[11px] font-bold underline text-rose-800 hover:text-rose-950 cursor-pointer disabled:opacity-60"
           >
-            Testar conexão novamente
+            {checkingAiHealth ? "Verificando..." : "Testar conexão novamente"}
           </button>
         </div>
       )}
+      {aiHealth &&
+        aiHealth.online &&
+        ((aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0) ||
+          (aiHealth.supabaseKeyDiagnostics as { connection?: { status?: string } } | undefined)?.connection?.status === "invalid_key") && (
+          <div className="px-4 sm:px-6 lg:px-8 py-1.5 bg-amber-50 border-t border-amber-200 text-amber-950 text-[11px] flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              {aiHealth.message ||
+                `Backend Express conectado, porém faltam Secrets no servidor: ${(aiHealth.missingEnvVars || []).join(", ")}.`}
+            </span>
+            <button
+              type="button"
+              disabled={checkingAiHealth}
+              onClick={() => void refreshAiHealth(true)}
+              className="text-[11px] font-bold underline text-amber-900 hover:text-amber-950 cursor-pointer disabled:opacity-60"
+            >
+              {checkingAiHealth ? "Verificando..." : "Reverificar Secrets"}
+            </button>
+          </div>
+        )}
     </header>
   );
 }

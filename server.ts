@@ -8,7 +8,7 @@ import {
   requireAuth,
 } from "./server/middleware/auth.ts";
 import {
-  apiGeneralRateLimit,
+  apiGeneralRateLimitWithHealthSkip,
   createCorsMiddleware,
   createHelmetMiddleware,
   pncpRateLimit,
@@ -24,6 +24,7 @@ import { createHealthRouter } from "./server/routes/health.ts";
 import { createPncpRouter } from "./server/routes/pncp.ts";
 import { createReceitaRouter } from "./server/routes/receita.ts";
 import { createRobotRouter } from "./server/routes/robot.ts";
+import { createSearchRouter } from "./server/routes/search.ts";
 import { createSystemCheckRouter } from "./server/routes/systemCheck.ts";
 import { createConnectorsRouter } from "./server/routes/connectors.ts";
 import { createNotificationsRouter } from "./server/routes/notifications.ts";
@@ -76,7 +77,7 @@ async function startServer() {
   app.use("/api/receita", receitaRateLimit);
   app.use("/api/robot", robotRateLimit);
   app.use("/api/webhooks", webhookRateLimit);
-  app.use("/api", apiGeneralRateLimit);
+  app.use("/api", apiGeneralRateLimitWithHealthSkip);
 
   const startupSb = getSupabaseServerConfig();
   if (!startupSb.url || !startupSb.anonKey) {
@@ -115,6 +116,7 @@ async function startServer() {
   app.use("/api", createReceitaRouter());
   app.use("/api", createConnectorsRouter());
   app.use("/api", createNotificationsRouter());
+  app.use("/api", createSearchRouter());
   app.use("/api", createSystemCheckRouter());
 
   // Qualquer /api ou /api/* não atendido acima sempre retorna 404 JSON (nunca cai no fallback HTML/SPA)

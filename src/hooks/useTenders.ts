@@ -73,6 +73,7 @@ export interface UseTendersParams {
   migrateLegacyTenderDataRef: MutableRefObject<((updatedTender: Tender) => void) | null>;
   onCloseRadarOpportunity?: () => void;
   onNavigateTab?: (tab: TabId) => void;
+  onTenderResultRecorded?: (tender: Tender) => void;
 }
 
 export function useTenders({
@@ -85,6 +86,7 @@ export function useTenders({
   migrateLegacyTenderDataRef,
   onCloseRadarOpportunity,
   onNavigateTab,
+  onTenderResultRecorded,
 }: UseTendersParams) {
   const {
     supabaseUser,
@@ -209,6 +211,7 @@ export function useTenders({
       );
       setTenders(nextList);
       mirrorTenderToSupabase(updatedTender);
+      onTenderResultRecorded?.(updatedTender);
       if (/ganho|venc|homolog|adjudic/i.test(resultado)) {
         triggerAutomationStageSafeRef.current?.("vitoria_homologacao", updatedTender);
       }
@@ -234,6 +237,7 @@ export function useTenders({
     [
       emitAuthAudit,
       mirrorTenderToSupabase,
+      onTenderResultRecorded,
       showToast,
       syncRobotMonitorsRef,
       triggerAutomationStageSafeRef,

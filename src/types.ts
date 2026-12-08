@@ -690,11 +690,13 @@ export type AuditModule =
   | "Estoque"
   | "Documentação"
   | "Contratos"
+  | "Garantias Financeiras"
   | "Financeiro"
   | "NF-e"
   | "Empresa & Usuários"
   | "CRM Órgãos"
   | "Recursos Jurídicos"
+  | "Penalidades e Defesas"
   | "Logística"
   | "Garantias & Pós-Venda"
   | "Catálogo de Produtos"
@@ -2536,10 +2538,100 @@ export interface EmpenhoCashflowForecastRow {
   atrasadoPeloContrato: boolean;
 }
 
+// ============================================================================
+// ETAPA 2 (PARTE A) — GARANTIAS FINANCEIRAS, PENALIDADES, PÓS-MORTEM & BUSCA GLOBAL
+// ============================================================================
 
+export type FinancialGuaranteeType =
+  | "garantia de proposta"
+  | "seguro-garantia"
+  | "caução"
+  | "retenção";
 
+export type FinancialGuaranteeStatus =
+  | "ativa"
+  | "a renovar"
+  | "liberada"
+  | "executada";
 
+export interface FinancialGuarantee {
+  id: string;
+  empresaId?: string;
+  tipo: FinancialGuaranteeType;
+  licitacaoId?: string;
+  contratoId?: string;
+  ataId?: string;
+  numeroPregao: string;
+  orgao: string;
+  valor: number;
+  custo: number;
+  emissor: string;
+  apolice: string;
+  dataInicio: string;
+  dataVencimento: string;
+  status: FinancialGuaranteeStatus;
+  documentoNome?: string;
+  documentoPath?: string;
+  observacoes: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
 
+export type PenaltyType =
+  | "advertência"
+  | "multa"
+  | "impedimento"
+  | "declaração de inidoneidade";
 
+export type PenaltyStatus = "em prazo" | "defesa apresentada" | "decidida";
 
+export interface PenaltyRecord {
+  id: string;
+  empresaId?: string;
+  tipo: PenaltyType;
+  orgao: string;
+  cnpjOrgao: string;
+  contratoRef: string;
+  licitacaoId?: string;
+  dataNotificacao: string;
+  prazoDefesaDiasUteis: number;
+  dataLimiteDefesa: string;
+  status: PenaltyStatus;
+  valorMulta: number;
+  resumo: string;
+  resultado?: string;
+  tarefaId?: string;
+  procedimentoJuridicoId?: string;
+  criadoPor?: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
 
+export interface DisputePostMortemRecord {
+  id: string;
+  empresaId?: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  categoria: string;
+  resultado: string;
+  motivoPerda: string;
+  vencedorNome: string;
+  vencedorCnpj: string;
+  precoVencedor: number;
+  meuMenorLance: number;
+  diferencaPercentual: number;
+  margemFinalPerc: number;
+  licoesAprendidas: string;
+  registradoEm: string;
+}
+
+export interface GlobalSearchApiItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  tab: TabId;
+  tenderId?: string;
+  source: "server" | "local";
+}

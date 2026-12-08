@@ -26,17 +26,22 @@ import type {
   LegalProcedureCitation,
   LegalProcedureStatus,
   LegalProcedureType,
+  PenaltyRecord,
   TabId,
   Tender,
 } from "../types";
+import { PenaltiesDefensesPanel } from "./PenaltiesDefensesPanel";
 
 interface LegalProceduresViewProps {
   activeRole: ActiveRole;
   currentActorName: string;
   tenders: Tender[];
   procedures: LegalProcedure[];
+  penalties?: PenaltyRecord[];
   onSaveProcedure: (proc: LegalProcedure) => void;
   onDeleteProcedure: (id: string) => void;
+  onSavePenalty?: (penalty: PenaltyRecord) => void;
+  onDeletePenalty?: (id: string) => void;
   onCreateTask: (
     draft: Omit<CoreTask, "id" | "criadoEm" | "comentarios" | "anexos" | "historico">
   ) => void;
@@ -81,13 +86,17 @@ export function LegalProceduresView({
   currentActorName,
   tenders,
   procedures,
+  penalties = [],
   onSaveProcedure,
   onDeleteProcedure,
+  onSavePenalty,
+  onDeletePenalty,
   onCreateTask,
   onUploadAttachment,
   onNavigateTab,
   apiFetch,
 }: LegalProceduresViewProps) {
+  const [subTab, setSubTab] = useState<"pecas" | "penalidades">("pecas");
   const [selectedId, setSelectedId] = useState<string>("");
   const [typeFilter, setTypeFilter] = useState("Todos");
   const [statusFilter, setStatusFilter] = useState("Todos");
@@ -390,28 +399,140 @@ export function LegalProceduresView({
     });
   };
 
+  const openPenaltiesCount = useMemo(
+    () => penalties.filter((p) => p.status === "em prazo").length,
+    [penalties]
+  );
+
+  const handleLaunchDefenseProcedure = (penalty: PenaltyRecord) => {
+    const existing = penalty.procedimentoJuridicoId
+      ? procedures.find((pr) => pr.id === penalty.procedimentoJuridicoId)
+      : undefined;
+    if (existing) {
+      setSelectedId(existing.id);
+      setSubTab("pecas");
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const linkedTender = penalty.licitacaoId
+      ? tenders.find((t) => t.id === penalty.licitacaoId)
+      : undefined;
+    const created: LegalProcedure = {
+      id: `leg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      licitacaoId: linkedTender?.id || penalty.licitacaoId || "",
+      numeroPregao: linkedTender?.numeroPregao || penalty.contratoRef || "Penalidade",
+      orgao: penalty.orgao || linkedTender?.orgao || "Órgão Público",
+      portal: linkedTender?.portal || "PNCP / Processo Administrativo",
+      tipo: "recurso_administrativo",
+      status: "Rascunho",
+      titulo: `Defesa Administrativa (${penalty.tipo}) — ${penalty.orgao}`,
+      prazoLegalBase: `${penalty.prazoDefesaDiasUteis} dias úteis após notificação (Art. 157/158, Lei 14.133/2021)`,
+      prazoEspecificoEdital: `Notificação em ${formatDate(penalty.dataNotificacao)} · Limite ${formatDate(
+        penalty.dataLimiteDefesa
+      )}`,
+      dataLimite: penalty.dataLimiteDefesa,
+      alertaAntecipadoDias: 5,
+      fatos:
+        penalty.resumo ||
+        `Notificação administrativa de ${penalty.tipo} recebida em ${formatDate(
+          penalty.dataNotificacao
+        )} referente a ${penalty.contratoRef || "contrato/ata"}.`,
+      argumentos: "",
+      fundamentacao: "",
+      pedidos:
+        "Recebimento da defesa prévia/recurso e arquivamento do processo sancionatório ou conversão em medida proporcional.",
+      minutaTexto: "",
+      fundamentosSugeridos: [],
+      versoes: [],
+      anexos: [],
+      responsavelNome: currentActorName,
+      criadoPor: currentActorName,
+      criadoEm: nowIso,
+      atualizadoEm: nowIso,
+    };
+
+    onSaveProcedure(created);
+    if (onSavePenalty) {
+      onSavePenalty({
+        ...penalty,
+        procedimentoJuridicoId: created.id,
+        atualizadoEm: nowIso,
+      });
+    }
+    setSelectedId(created.id);
+    setSubTab("pecas");
+  };
+
   return (
     <div className="space-y-5">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-xl border border-slate-200 p-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white rounded-xl border border-slate-200 p-5">
         <div>
           <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
             <Gavel className="w-5 h-5 text-[#0077FF]" />
-            Central de Recursos, Impugnações e Esclarecimentos
+            Central Jurídica: Recursos, Impugnações e Penalidades
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Controle de prazos legais e do edital, minutas assistidas com revisão humana obrigatória e registro de protocolo manual (sem envio automático).
+            Controle de prazos legais e do edital, defesas contra penalidades, minutas assistidas com revisão humana obrigatória e registro de protocolo manual.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCreateModal(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Nova Peça / Procedimento
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setSubTab("pecas")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                subTab === "pecas"
+                  ? "bg-[#041128] text-white shadow-xs"
+                  : "text-slate-700 hover:text-slate-900"
+              }`}
+            >
+              Peças & Recursos ({procedures.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("penalidades")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                subTab === "penalidades"
+                  ? "bg-[#041128] text-white shadow-xs"
+                  : "text-slate-700 hover:text-slate-900"
+              }`}
+            >
+              <span>Penalidades e Defesas ({penalties.length})</span>
+              {openPenaltiesCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] tabular-nums">
+                  {openPenaltiesCount}
+                </span>
+              )}
+            </button>
+          </div>
+          {subTab === "pecas" && (
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Nova Peça / Procedimento
+            </button>
+          )}
+        </div>
       </div>
+
+      {subTab === "penalidades" ? (
+        <PenaltiesDefensesPanel
+          activeRole={activeRole}
+          currentActorName={currentActorName}
+          penalties={penalties}
+          tenders={tenders}
+          onSavePenalty={(p) => onSavePenalty?.(p)}
+          onDeletePenalty={(id) => onDeletePenalty?.(id)}
+          onCreateDefenseTask={onCreateTask}
+          onLaunchDefenseProcedure={handleLaunchDefenseProcedure}
+        />
+      ) : (
+        <>
 
       {/* DEADLINE ALERTS */}
       {summary.urgent.length > 0 && (
@@ -978,6 +1099,8 @@ export function LegalProceduresView({
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );

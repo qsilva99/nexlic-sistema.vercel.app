@@ -9,6 +9,7 @@ import {
   type ForcedLogoutContext,
   type SupabaseApiIssueContext,
 } from "./authResilience.ts";
+import { checkAiHealth } from "./safeApiFetch.ts";
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -512,3 +513,80 @@ describe("authResilience (single-flight refresh, 503/401/409 handling, cooldown 
     assert.equal(logoutCalls.length, 0);
   });
 });
+
+describe("checkAiHealth resilience & diagnostics", () => {
+  it("retenta 1x em falha transitoria e reporta online quando /api/health responde", async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error("ECONNRESET");
+      }
+      return jsonResponse(200, {
+        ok: true,
+        aiConfigured: true,
+        hasGeminiKey: true,
+        hasSupabaseUrl: true,
+        hasSupabaseAnonKey: true,
+        missingEnvVars: [],
+      });
+    }) as typeof fetch;
+
+    try {
+      const status = await checkAiHealth({ retries: 1, retryDelayMs: 100 });
+      assert.equal(calls, 2);
+      assert.equal(status.online, true);
+      assert.equal(status.aiConfigured, true);
+      assert.deepEqual(status.missingEnvVars, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("identifica frontend estatico sem retentar quando /api/health retorna HTML", async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response("<!doctype html><html><body>SPA</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const status = await checkAiHealth({ retries: 1, retryDelayMs: 100 });
+      assert.equal(calls, 1);
+      assert.equal(status.online, false);
+      assert.equal(status.htmlReturned, true);
+      assert.match(status.message || "", /frontend estático/i);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("exibe missingEnvVars quando servidor Express esta online sem GEMINI_API_KEY", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      jsonResponse(200, {
+        ok: true,
+        aiConfigured: false,
+        hasGeminiKey: false,
+        hasSupabaseUrl: true,
+        hasSupabaseAnonKey: true,
+        missingEnvVars: ["GEMINI_API_KEY"],
+      })) as typeof fetch;
+
+    try {
+      const status = await checkAiHealth({ retries: 0 });
+      assert.equal(status.online, true);
+      assert.equal(status.aiConfigured, false);
+      assert.deepEqual(status.missingEnvVars, ["GEMINI_API_KEY"]);
+      assert.match(status.message || "", /GEMINI_API_KEY/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+

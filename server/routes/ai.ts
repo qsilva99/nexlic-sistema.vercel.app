@@ -6,6 +6,7 @@ import {
   AiModelError,
   generateModelWithTimeoutAndFallback,
   getAiClient,
+  getConfiguredGeminiModels,
   parseModelJson,
   validatePdfBase64Payload,
 } from "../services/gemini.ts";
@@ -520,143 +521,261 @@ ${hasText ? `TEXTO DO EDITAL / AVISO:\n${effectiveText.slice(0, 28000)}` : ""}`;
         });
       }
 
-      const { text } = await generateModelWithTimeoutAndFallback(ai, {
-        contents: { parts },
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              numeroPregao: { type: Type.STRING },
-              numeroProcesso: { type: Type.STRING },
-              portalDisputa: { type: Type.STRING },
-              orgao: { type: Type.STRING },
-              uf: { type: Type.STRING },
-              municipio: { type: Type.STRING },
-              objeto: { type: Type.STRING },
-              modalidade: { type: Type.STRING },
-              criterioJulgamento: { type: Type.STRING },
-              valorEstimado: { type: Type.NUMBER },
-              dataAberturaProposta: { type: Type.STRING },
-              dataSessao: { type: Type.STRING },
-              prazoImpugnacao: { type: Type.STRING },
-              localEntrega: { type: Type.STRING },
-              prazoEntrega: { type: Type.STRING },
-              condicoesPagamento: { type: Type.STRING },
-              vigenciaContrato: { type: Type.STRING },
-              penalidades: { type: Type.STRING },
-              garantiasAmostrasMarcas: { type: Type.STRING },
-              exclusividadeMeEpp: { type: Type.STRING },
-              resumoExecutivo: { type: Type.STRING },
-              veredito: {
-                type: Type.STRING,
-                enum: ["SIM", "AVALIAR COM CAUTELA", "NÃO RECOMENDADO"],
-              },
-              justificativaVeredito: { type: Type.STRING },
-              riscos: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              clausulasRestritivas: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              multasPenalidades: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              camposIncertos: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    campo: { type: Type.STRING },
-                    motivo: { type: Type.STRING },
-                    trecho: { type: Type.STRING },
-                  },
-                  required: ["campo", "motivo"],
+      const requestConfig = {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            numeroPregao: { type: Type.STRING },
+            numeroProcesso: { type: Type.STRING },
+            portalDisputa: { type: Type.STRING },
+            orgao: { type: Type.STRING },
+            uf: { type: Type.STRING },
+            municipio: { type: Type.STRING },
+            objeto: { type: Type.STRING },
+            modalidade: { type: Type.STRING },
+            criterioJulgamento: { type: Type.STRING },
+            valorEstimado: { type: Type.NUMBER },
+            dataAberturaProposta: { type: Type.STRING },
+            dataSessao: { type: Type.STRING },
+            prazoImpugnacao: { type: Type.STRING },
+            localEntrega: { type: Type.STRING },
+            prazoEntrega: { type: Type.STRING },
+            condicoesPagamento: { type: Type.STRING },
+            vigenciaContrato: { type: Type.STRING },
+            penalidades: { type: Type.STRING },
+            garantiasAmostrasMarcas: { type: Type.STRING },
+            exclusividadeMeEpp: { type: Type.STRING },
+            resumoExecutivo: { type: Type.STRING },
+            veredito: {
+              type: Type.STRING,
+              enum: ["SIM", "AVALIAR COM CAUTELA", "NÃO RECOMENDADO"],
+            },
+            justificativaVeredito: { type: Type.STRING },
+            riscos: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            clausulasRestritivas: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            multasPenalidades: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            camposIncertos: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  campo: { type: Type.STRING },
+                  motivo: { type: Type.STRING },
+                  trecho: { type: Type.STRING },
                 },
-              },
-              dadosAusentes: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              citacoesFonte: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    campo: { type: Type.STRING },
-                    trecho: { type: Type.STRING },
-                    paginaOuClausula: { type: Type.STRING },
-                  },
-                  required: ["campo", "trecho"],
-                },
-              },
-              itens: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    numero: { type: Type.NUMBER },
-                    descricao: { type: Type.STRING },
-                    unidade: { type: Type.STRING },
-                    qtd: { type: Type.NUMBER },
-                    valorUnitarioEstimado: { type: Type.NUMBER },
-                    valorTotalEstimado: { type: Type.NUMBER },
-                    marcaReferencia: { type: Type.STRING },
-                  },
-                  required: ["numero", "descricao", "unidade", "qtd", "valorUnitarioEstimado"],
-                },
-              },
-              exigencias: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    categoria: {
-                      type: Type.STRING,
-                      enum: [
-                        "Habilitação Jurídica",
-                        "Fiscal, Social e Trabalhista",
-                        "Qualificação Técnica",
-                        "Qualificação Econômico-Financeira",
-                      ],
-                    },
-                    titulo: { type: Type.STRING },
-                    descricao: { type: Type.STRING },
-                    obrigatorio: { type: Type.BOOLEAN },
-                    clausulaOuPagina: { type: Type.STRING },
-                    documentoSugeridoId: { type: Type.STRING },
-                  },
-                  required: ["categoria", "titulo", "descricao", "obrigatorio"],
-                },
+                required: ["campo", "motivo"],
               },
             },
-            required: [
-              "orgao",
-              "objeto",
-              "modalidade",
-              "criterioJulgamento",
-              "valorEstimado",
-              "resumoExecutivo",
-              "veredito",
-              "justificativaVeredito",
-              "riscos",
-              "dadosAusentes",
-              "citacoesFonte",
-              "itens",
-              "exigencias",
-            ],
+            dadosAusentes: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            citacoesFonte: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  campo: { type: Type.STRING },
+                  trecho: { type: Type.STRING },
+                  paginaOuClausula: { type: Type.STRING },
+                },
+                required: ["campo", "trecho"],
+              },
+            },
+            itens: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  numero: { type: Type.NUMBER },
+                  descricao: { type: Type.STRING },
+                  unidade: { type: Type.STRING },
+                  qtd: { type: Type.NUMBER },
+                  valorUnitarioEstimado: { type: Type.NUMBER },
+                  valorTotalEstimado: { type: Type.NUMBER },
+                  marcaReferencia: { type: Type.STRING },
+                },
+                required: ["numero", "descricao", "unidade", "qtd", "valorUnitarioEstimado"],
+              },
+            },
+            exigencias: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  categoria: {
+                    type: Type.STRING,
+                    enum: [
+                      "Habilitação Jurídica",
+                      "Fiscal, Social e Trabalhista",
+                      "Qualificação Técnica",
+                      "Qualificação Econômico-Financeira",
+                    ],
+                  },
+                  titulo: { type: Type.STRING },
+                  descricao: { type: Type.STRING },
+                  obrigatorio: { type: Type.BOOLEAN },
+                  clausulaOuPagina: { type: Type.STRING },
+                  documentoSugeridoId: { type: Type.STRING },
+                },
+                required: ["categoria", "titulo", "descricao", "obrigatorio"],
+              },
+            },
           },
+          required: [
+            "orgao",
+            "objeto",
+            "modalidade",
+            "criterioJulgamento",
+            "valorEstimado",
+            "resumoExecutivo",
+            "veredito",
+            "justificativaVeredito",
+            "riscos",
+            "dadosAusentes",
+            "citacoesFonte",
+            "itens",
+            "exigencias",
+          ],
         },
+      };
+
+      const { text, modelUsed, usedFallback } = await generateModelWithTimeoutAndFallback(ai, {
+        contents: { parts },
+        config: requestConfig,
       });
 
-      const parsed = parseModelJson(text);
-      res.json({ ...parsed, actionMode: safeMode, analysis: parsed });
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = parseModelJson(text);
+      } catch (parseErr) {
+        const { fallback } = getConfiguredGeminiModels();
+        if (!usedFallback && fallback && fallback !== modelUsed) {
+          console.warn(
+            `[NEXLIC OfferAnalyzer] Saída JSON inválida de "${modelUsed}". Repetindo análise no modelo fallback "${fallback}".`
+          );
+          const fbRes = await generateModelWithTimeoutAndFallback(ai, {
+            contents: { parts },
+            config: requestConfig,
+            forceModel: fallback,
+          });
+          parsed = parseModelJson(fbRes.text);
+        } else {
+          throw parseErr;
+        }
+      }
+
+      const pncpRec = hasPncp ? (pncpSummary as Record<string, unknown>) : null;
+      const rawVerdict = String(parsed.veredito || "").trim().toUpperCase();
+      const normalizedVerdict =
+        rawVerdict === "SIM" || rawVerdict === "NÃO RECOMENDADO"
+          ? rawVerdict
+          : "AVALIAR COM CAUTELA";
+
+      const allowedReqCategories = new Set([
+        "Habilitação Jurídica",
+        "Fiscal, Social e Trabalhista",
+        "Qualificação Técnica",
+        "Qualificação Econômico-Financeira",
+      ]);
+
+      const normalizedAnalysis: Record<string, unknown> = {
+        numeroPregao: String(parsed.numeroPregao || pncpRec?.numeroControlePNCP || ""),
+        numeroProcesso: String(parsed.numeroProcesso || ""),
+        portalDisputa: String(parsed.portalDisputa || ""),
+        orgao: String(parsed.orgao || pncpRec?.orgao || "Órgão Público"),
+        uf: String(parsed.uf || pncpRec?.uf || ""),
+        municipio: String(parsed.municipio || pncpRec?.municipio || ""),
+        objeto: String(parsed.objeto || pncpRec?.objeto || ""),
+        modalidade: String(parsed.modalidade || pncpRec?.modalidade || "Pregão / Dispensa"),
+        criterioJulgamento: String(parsed.criterioJulgamento || "Menor Preço por Item"),
+        valorEstimado: Number(parsed.valorEstimado) || Number(pncpRec?.valorEstimado) || 0,
+        dataAberturaProposta: String(parsed.dataAberturaProposta || ""),
+        dataSessao: String(parsed.dataSessao || pncpRec?.dataSessao || ""),
+        prazoImpugnacao: String(parsed.prazoImpugnacao || ""),
+        localEntrega: String(parsed.localEntrega || ""),
+        prazoEntrega: String(parsed.prazoEntrega || ""),
+        condicoesPagamento: String(parsed.condicoesPagamento || ""),
+        vigenciaContrato: String(parsed.vigenciaContrato || ""),
+        penalidades: String(parsed.penalidades || ""),
+        garantiasAmostrasMarcas: String(parsed.garantiasAmostrasMarcas || ""),
+        exclusividadeMeEpp: String(parsed.exclusividadeMeEpp || ""),
+        resumoExecutivo: String(
+          parsed.resumoExecutivo || parsed.objeto || pncpRec?.objeto || ""
+        ),
+        veredito: normalizedVerdict,
+        justificativaVeredito: String(parsed.justificativaVeredito || ""),
+        riscos: Array.isArray(parsed.riscos) ? parsed.riscos.map(String) : [],
+        clausulasRestritivas: Array.isArray(parsed.clausulasRestritivas)
+          ? parsed.clausulasRestritivas.map(String)
+          : [],
+        multasPenalidades: Array.isArray(parsed.multasPenalidades)
+          ? parsed.multasPenalidades.map(String)
+          : [],
+        camposIncertos: Array.isArray(parsed.camposIncertos) ? parsed.camposIncertos : [],
+        dadosAusentes: Array.isArray(parsed.dadosAusentes)
+          ? parsed.dadosAusentes.map(String)
+          : [],
+        citacoesFonte: Array.isArray(parsed.citacoesFonte) ? parsed.citacoesFonte : [],
+        itens: Array.isArray(parsed.itens)
+          ? parsed.itens.map((it, idx) => {
+              const rec = (it as Record<string, unknown>) || {};
+              const qtd = Math.max(0, Number(rec.qtd) || 1);
+              const unit = Math.max(0, Number(rec.valorUnitarioEstimado) || 0);
+              const total = Math.max(0, Number(rec.valorTotalEstimado) || unit * qtd);
+              return {
+                numero: Number(rec.numero) || idx + 1,
+                descricao: String(rec.descricao || `Item ${idx + 1}`),
+                unidade: String(rec.unidade || "UN"),
+                qtd,
+                valorUnitarioEstimado: unit,
+                valorTotalEstimado: total,
+                marcaReferencia: rec.marcaReferencia ? String(rec.marcaReferencia) : "",
+              };
+            })
+          : [],
+        exigencias: Array.isArray(parsed.exigencias)
+          ? parsed.exigencias.map((ex) => {
+              const rec = (ex as Record<string, unknown>) || {};
+              const cat = String(rec.categoria || "");
+              return {
+                categoria: allowedReqCategories.has(cat)
+                  ? cat
+                  : "Fiscal, Social e Trabalhista",
+                titulo: String(rec.titulo || "Exigência de Habilitação"),
+                descricao: String(rec.descricao || ""),
+                obrigatorio: rec.obrigatorio !== false,
+                clausulaOuPagina: rec.clausulaOuPagina ? String(rec.clausulaOuPagina) : "",
+                documentoSugeridoId: rec.documentoSugeridoId
+                  ? String(rec.documentoSugeridoId)
+                  : "",
+              };
+            })
+          : [],
+      };
+
+      res.json({ ...normalizedAnalysis, actionMode: safeMode, analysis: normalizedAnalysis });
     } catch (error) {
       const status = error instanceof AiModelError ? error.statusCode : 500;
       const msg = error instanceof Error ? error.message : "Erro ao processar análise da oferta.";
+      console.error("[NEXLIC OfferAnalyzer] Falha na análise:", {
+        status,
+        hasPdf,
+        hasText,
+        hasPncp,
+        actionMode: safeMode,
+        error: msg,
+      });
       res.status(status).json({ error: msg });
     }
   });

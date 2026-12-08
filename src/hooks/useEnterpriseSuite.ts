@@ -3,41 +3,95 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { createEmptyEnterpriseSuiteState } from "../lib/enterpriseSuite";
 import {
+  buildPostMortemFromTender,
+  isPostMortemOutcomeResult,
+} from "../lib/disputePostMortem";
+import {
+  computeFinancialGuaranteeAlerts,
+  syncFinancialGuaranteeAlertsToHub,
+} from "../lib/financialGuarantees";
+import {
+  computePenaltyAlerts,
+  syncPenaltyAlertsToHub,
+} from "../lib/penalties";
+import {
+  deleteDisputePostMortemInSupabase,
+  fetchDisputePostMortemsFromSupabase,
+  loadDisputePostMortemsLocal,
+  persistDisputePostMortemsLocal,
+  upsertDisputePostMortemInSupabase,
+} from "../services/disputePostMortemSync";
+import {
   fetchEnterpriseSuiteFromSupabase,
   loadEnterpriseSuiteLocal,
   persistEnterpriseSuiteLocal,
   persistEnterpriseSuiteToSupabase,
 } from "../services/enterpriseSuiteSync";
+import {
+  deleteFinancialGuaranteeInSupabase,
+  fetchFinancialGuaranteesFromSupabase,
+  loadFinancialGuaranteesLocal,
+  persistFinancialGuaranteesLocal,
+  upsertFinancialGuaranteeInSupabase,
+} from "../services/financialGuaranteesSync";
+import {
+  deletePenaltyInSupabase,
+  fetchPenaltiesFromSupabase,
+  loadPenaltiesLocal,
+  persistPenaltiesLocal,
+  upsertPenaltyInSupabase,
+} from "../services/penaltiesSync";
 import type {
   CatalogProduct,
   CommercialProposalRecord,
   CompetitiveBidOutcome,
   ComplianceSanctionCheckRecord,
   CorporateDocument,
+  DisputePostMortemRecord,
   EnterpriseSuiteState,
+  FinancialGuarantee,
+  GlobalParams,
   LegalProcedure,
   LgpdGovernanceConfig,
   LogisticsDelivery,
   MarginSimulationRecord,
+  PenaltyRecord,
+  PortalFee,
   PublicOrgProfile,
   RadarSearchHistoryEntry,
   StrategicGoal,
+  Tender,
   TenderRiskAssessment,
   WarrantyServiceTicket,
 } from "../types";
 
 export function useEnterpriseSuite() {
-  const { activeEmpresaId, supabaseUser, emitAuthAudit } = useAuth();
+  const { activeEmpresaId, activeRole, supabaseUser, apiFetch, emitAuthAudit } = useAuth();
   const { showToast } = useToast();
 
   const [state, setState] = useState<EnterpriseSuiteState>(() =>
     loadEnterpriseSuiteLocal(activeEmpresaId)
+  );
+  const [financialGuarantees, setFinancialGuarantees] = useState<FinancialGuarantee[]>(() =>
+    loadFinancialGuaranteesLocal(activeEmpresaId)
+  );
+  const [penalties, setPenalties] = useState<PenaltyRecord[]>(() =>
+    loadPenaltiesLocal(activeEmpresaId)
+  );
+  const [disputePostMortems, setDisputePostMortems] = useState<DisputePostMortemRecord[]>(() =>
+    loadDisputePostMortemsLocal(activeEmpresaId)
   );
 
   // Carrega ao trocar de empresa ou autenticar no Supabase
   useEffect(() => {
     const local = loadEnterpriseSuiteLocal(activeEmpresaId);
     setState(local);
+    setFinancialGuarantees(
+      activeRole === "tecnico" ? [] : loadFinancialGuaranteesLocal(activeEmpresaId)
+    );
+    setPenalties(loadPenaltiesLocal(activeEmpresaId));
+    setDisputePostMortems(loadDisputePostMortemsLocal(activeEmpresaId));
+
     if (!supabaseUser) return;
     let active = true;
     void fetchEnterpriseSuiteFromSupabase(activeEmpresaId).then((remote) => {
@@ -62,10 +116,63 @@ export function useEnterpriseSuite() {
         persistEnterpriseSuiteLocal(remote, activeEmpresaId);
       }
     });
+
+    if (activeRole !== "tecnico") {
+      void fetchFinancialGuaranteesFromSupabase(activeEmpresaId).then((remote) => {
+        if (!active || !remote) return;
+        if (remote.length > 0) {
+          setFinancialGuarantees(remote);
+          persistFinancialGuaranteesLocal(remote, activeEmpresaId);
+        }
+      });
+    }
+
+    void fetchPenaltiesFromSupabase(activeEmpresaId).then((remote) => {
+      if (!active || !remote) return;
+      if (remote.length > 0) {
+        setPenalties(remote);
+        persistPenaltiesLocal(remote, activeEmpresaId);
+      }
+    });
+
+    void fetchDisputePostMortemsFromSupabase(activeEmpresaId).then((remote) => {
+      if (!active || !remote) return;
+      if (remote.length > 0) {
+        setDisputePostMortems(remote);
+        persistDisputePostMortemsLocal(remote, activeEmpresaId);
+      }
+    });
+
     return () => {
       active = false;
     };
-  }, [activeEmpresaId, supabaseUser]);
+  }, [activeEmpresaId, activeRole, supabaseUser]);
+
+  // Alertas automáticos de Garantias Financeiras (D-30/D-15/D-7 + caução)
+  useEffect(() => {
+    if (activeRole === "tecnico" || financialGuarantees.length === 0) return;
+    const alerts = computeFinancialGuaranteeAlerts(financialGuarantees);
+    if (alerts.length > 0) {
+      void syncFinancialGuaranteeAlertsToHub(
+        activeEmpresaId,
+        alerts,
+        supabaseUser ? apiFetch : undefined
+      );
+    }
+  }, [activeEmpresaId, activeRole, apiFetch, financialGuarantees, supabaseUser]);
+
+  // Alertas automáticos de Penalidades e Defesas (D-5 / D-2 / vencido)
+  useEffect(() => {
+    if (penalties.length === 0) return;
+    const alerts = computePenaltyAlerts(penalties);
+    if (alerts.length > 0) {
+      void syncPenaltyAlertsToHub(
+        activeEmpresaId,
+        alerts,
+        supabaseUser && activeRole !== "tecnico" ? apiFetch : undefined
+      );
+    }
+  }, [activeEmpresaId, activeRole, apiFetch, penalties, supabaseUser]);
 
   const commitState = useCallback(
     (updater: (prev: EnterpriseSuiteState) => EnterpriseSuiteState) => {
@@ -496,8 +603,183 @@ export function useEnterpriseSuite() {
     [commitState, emitAuthAudit, showToast]
   );
 
+  // ETAPA 2 — GARANTIAS FINANCEIRAS
+  const saveFinancialGuarantee = useCallback(
+    (guarantee: FinancialGuarantee) => {
+      if (activeRole === "tecnico") {
+        showToast("Somente Admin ou Financeiro podem alterar garantias financeiras.", "error");
+        return;
+      }
+      const enriched: FinancialGuarantee = {
+        ...guarantee,
+        empresaId: activeEmpresaId,
+        atualizadoEm: new Date().toISOString(),
+      };
+      setFinancialGuarantees((prev) => {
+        const exists = prev.some((g) => g.id === enriched.id);
+        const next = exists
+          ? prev.map((g) => (g.id === enriched.id ? enriched : g))
+          : [enriched, ...prev];
+        persistFinancialGuaranteesLocal(next, activeEmpresaId);
+        return next;
+      });
+      if (supabaseUser) {
+        void upsertFinancialGuaranteeInSupabase(enriched, activeEmpresaId);
+      }
+      emitAuthAudit(
+        enriched.numeroPregao || "Garantias Financeiras",
+        `Salvou ${enriched.tipo} (${enriched.status}) — ${enriched.orgao}`,
+        {
+          modulo: "Garantias Financeiras",
+          operacao: "UPDATE",
+          registro_id: enriched.id,
+        }
+      );
+      showToast("Garantia financeira salva!");
+    },
+    [activeEmpresaId, activeRole, emitAuthAudit, showToast, supabaseUser]
+  );
+
+  const deleteFinancialGuarantee = useCallback(
+    (id: string) => {
+      if (activeRole === "tecnico") return;
+      setFinancialGuarantees((prev) => {
+        const next = prev.filter((g) => g.id !== id);
+        persistFinancialGuaranteesLocal(next, activeEmpresaId);
+        return next;
+      });
+      if (supabaseUser) {
+        void deleteFinancialGuaranteeInSupabase(id, activeEmpresaId);
+      }
+      showToast("Garantia financeira removida.");
+    },
+    [activeEmpresaId, activeRole, showToast, supabaseUser]
+  );
+
+  // ETAPA 2 — PENALIDADES E DEFESAS
+  const savePenalty = useCallback(
+    (penalty: PenaltyRecord) => {
+      if (activeRole === "tecnico") {
+        showToast("Somente Admin ou Financeiro podem registrar ou alterar penalidades.", "error");
+        return;
+      }
+      const enriched: PenaltyRecord = {
+        ...penalty,
+        empresaId: activeEmpresaId,
+        atualizadoEm: new Date().toISOString(),
+      };
+      setPenalties((prev) => {
+        const exists = prev.some((p) => p.id === enriched.id);
+        const next = exists
+          ? prev.map((p) => (p.id === enriched.id ? enriched : p))
+          : [enriched, ...prev];
+        persistPenaltiesLocal(next, activeEmpresaId);
+        return next;
+      });
+      if (supabaseUser) {
+        void upsertPenaltyInSupabase(enriched, activeEmpresaId);
+      }
+      emitAuthAudit(
+        enriched.contratoRef || enriched.orgao || "Penalidades",
+        `Registrou/atualizou ${enriched.tipo} (${enriched.status}) — ${enriched.orgao}`,
+        {
+          modulo: "Penalidades e Defesas",
+          operacao: "UPDATE",
+          registro_id: enriched.id,
+        }
+      );
+      showToast("Registro de penalidade salvo!");
+    },
+    [activeEmpresaId, activeRole, emitAuthAudit, showToast, supabaseUser]
+  );
+
+  const deletePenalty = useCallback(
+    (id: string) => {
+      if (activeRole === "tecnico") return;
+      setPenalties((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        persistPenaltiesLocal(next, activeEmpresaId);
+        return next;
+      });
+      if (supabaseUser) {
+        void deletePenaltyInSupabase(id, activeEmpresaId);
+      }
+      showToast("Penalidade removida.");
+    },
+    [activeEmpresaId, activeRole, showToast, supabaseUser]
+  );
+
+  // ETAPA 2 — PÓS-MORTEM DE DISPUTAS
+  const saveDisputePostMortem = useCallback(
+    (record: DisputePostMortemRecord) => {
+      const enriched: DisputePostMortemRecord = {
+        ...record,
+        empresaId: activeEmpresaId,
+      };
+      setDisputePostMortems((prev) => {
+        const exists = prev.some(
+          (r) => r.id === enriched.id || r.licitacaoId === enriched.licitacaoId
+        );
+        const next = exists
+          ? prev.map((r) =>
+              r.id === enriched.id || r.licitacaoId === enriched.licitacaoId ? enriched : r
+            )
+          : [enriched, ...prev];
+        persistDisputePostMortemsLocal(next, activeEmpresaId);
+        return next;
+      });
+      if (supabaseUser) {
+        void upsertDisputePostMortemInSupabase(enriched, activeEmpresaId);
+      }
+      showToast("Pós-mortem da disputa atualizado!");
+    },
+    [activeEmpresaId, showToast, supabaseUser]
+  );
+
+  const upsertPostMortemFromTender = useCallback(
+    (tender: Tender, globalParams: GlobalParams, portalFees: PortalFee[]) => {
+      if (!isPostMortemOutcomeResult(tender.resultado)) return;
+      setDisputePostMortems((prev) => {
+        const existing = prev.find((r) => r.licitacaoId === tender.id);
+        const record = buildPostMortemFromTender(tender, {
+          empresaId: activeEmpresaId,
+          globalParams,
+          portalFees,
+          existing,
+        });
+        const next = existing
+          ? prev.map((r) => (r.licitacaoId === tender.id ? record : r))
+          : [record, ...prev];
+        persistDisputePostMortemsLocal(next, activeEmpresaId);
+        if (supabaseUser) {
+          void upsertDisputePostMortemInSupabase(record, activeEmpresaId);
+        }
+        return next;
+      });
+    },
+    [activeEmpresaId, supabaseUser]
+  );
+
+  const deleteDisputePostMortem = useCallback(
+    (id: string) => {
+      setDisputePostMortems((prev) => {
+        const next = prev.filter((r) => r.id !== id);
+        persistDisputePostMortemsLocal(next, activeEmpresaId);
+        return next;
+      });
+      if (supabaseUser) {
+        void deleteDisputePostMortemInSupabase(id, activeEmpresaId);
+      }
+      showToast("Registro de pós-mortem removido.");
+    },
+    [activeEmpresaId, showToast, supabaseUser]
+  );
+
   return {
     suite: state || createEmptyEnterpriseSuiteState(),
+    financialGuarantees,
+    penalties,
+    disputePostMortems,
     savePublicOrg,
     deletePublicOrg,
     saveLegalProcedure,
@@ -524,5 +806,12 @@ export function useEnterpriseSuite() {
     appendRadarHistory,
     saveSanctionCheck,
     saveLgpdConfig,
+    saveFinancialGuarantee,
+    deleteFinancialGuarantee,
+    savePenalty,
+    deletePenalty,
+    saveDisputePostMortem,
+    upsertPostMortemFromTender,
+    deleteDisputePostMortem,
   };
 }

@@ -1,6 +1,7 @@
 import type {
   ActiveRole,
   CompanyTaxConfig,
+  FinancialGuarantee,
   FinancialRecord,
   IssuedNfe,
   ItemTaxBreakdown,
@@ -13,6 +14,7 @@ import type {
   TenderItem,
   ViabilitySemaphore,
 } from "../types";
+import { getGuaranteeCostForTarget } from "./financialGuarantees";
 import { calculateTaxBreakdownAndNetMargin } from "./taxEngine";
 
 export interface PricingAlertOptions {
@@ -662,7 +664,8 @@ export function buildEstimatedVsRealizedComparison(
   portalFees: PortalFee[],
   globalParams: { defaultImposto: number; defaultMargem: number },
   financialRecords: FinancialRecord[],
-  issuedNfes: IssuedNfe[]
+  issuedNfes: IssuedNfe[],
+  financialGuarantees: FinancialGuarantee[] = []
 ): EstimatedVsRealizedSummary {
   const rows: EstimatedVsRealizedRow[] = [];
 
@@ -709,11 +712,17 @@ export function buildEstimatedVsRealizedComparison(
       Number(t.valorFinalVencedor) > 0 ||
       Boolean(t.empenho?.numero);
 
+    const custoGarantias = getGuaranteeCostForTarget(financialGuarantees, {
+      licitacaoId: t.id,
+      numeroPregao: t.numeroPregao,
+    });
+
     const receitaEstimada =
       Number(t.valorFinalVencedor) > 0 ? Number(t.valorFinalVencedor) : est.receita;
-    const custoEstimado = est.custo;
+    const custoEstimado = est.custo + custoGarantias;
     const lucroEstimado =
-      Number(t.valorFinalVencedor) > 0 ? Number(t.valorFinalVencedor) - est.custo : est.lucro;
+      (Number(t.valorFinalVencedor) > 0 ? Number(t.valorFinalVencedor) - est.custo : est.lucro) -
+      custoGarantias;
 
     const matchingRecords = financialRecords.filter(
       (r) => r.licitacaoId === t.id || (r.numeroPregao && r.numeroPregao === t.numeroPregao)
@@ -743,6 +752,8 @@ export function buildEstimatedVsRealizedComparison(
         custoRealizado += c;
         lucroRealizado += v - c;
       }
+      custoRealizado += custoGarantias;
+      lucroRealizado -= custoGarantias;
     } else if (matchingNfes.length > 0) {
       possuiRealizado = true;
       for (const nf of matchingNfes) {
@@ -756,6 +767,8 @@ export function buildEstimatedVsRealizedComparison(
         custoRealizado += custoItens + imp;
         lucroRealizado += v - (custoItens + imp);
       }
+      custoRealizado += custoGarantias;
+      lucroRealizado -= custoGarantias;
     }
 
     if (!isWon && !possuiRealizado && receitaEstimada <= 0) continue;
@@ -830,6 +843,7 @@ export interface TenderProfitabilityOverview {
   custoDiretoVariavelTotal: number;
   impostoETaxasTotal: number;
   despesaOperacionalFixaTotal: number;
+  custoGarantiasTotal?: number;
   margemContribuicaoValor: number;
   margemContribuicaoPerc: number;
   lucroLiquidoTotal: number;
@@ -850,7 +864,8 @@ export function computeTenderProfitabilityOverview(
   overrideUnitPrices?: Record<string, number>,
   overrideImpostoPerc?: number,
   overrideMargemPerc?: number,
-  overrideDespesaOpPerc?: number
+  overrideDespesaOpPerc?: number,
+  custoGarantiasTotal = 0
 ): TenderProfitabilityOverview {
   const itensDetalhes: ItemProfitabilityDetail[] = [];
 
@@ -950,10 +965,11 @@ export function computeTenderProfitabilityOverview(
     });
   }
 
+  const custoGarantias = Math.max(0, Number(custoGarantiasTotal) || 0);
   const margemContribuicaoValor = receitaTotal - custoDiretoVariavelTotal - impostoETaxasTotal;
   const margemContribuicaoPerc =
     receitaTotal > 0 ? (margemContribuicaoValor / receitaTotal) * 100 : 0;
-  const lucroLiquidoTotal = margemContribuicaoValor - despesaOperacionalFixaTotal;
+  const lucroLiquidoTotal = margemContribuicaoValor - despesaOperacionalFixaTotal - custoGarantias;
   const margemLiquidaPerc = receitaTotal > 0 ? (lucroLiquidoTotal / receitaTotal) * 100 : 0;
   const itensDeficitariosCount = itensDetalhes.filter((d) => d.deficitario).length;
   const economiaVsEditalPerc =
@@ -966,6 +982,7 @@ export function computeTenderProfitabilityOverview(
     custoDiretoVariavelTotal,
     impostoETaxasTotal,
     despesaOperacionalFixaTotal,
+    custoGarantiasTotal: custoGarantias,
     margemContribuicaoValor,
     margemContribuicaoPerc,
     lucroLiquidoTotal,

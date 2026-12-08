@@ -36,6 +36,7 @@ import {
   valorPorExtenso,
 } from "../data/seed";
 import { buildEstimatedVsRealizedComparison } from "../lib/pricingEngine";
+import { sumAllGuaranteesCost } from "../lib/financialGuarantees";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import { addLocalDays, diffLocalDays, todayLocalISO } from "../lib/dates";
 import {
@@ -63,6 +64,7 @@ import type {
   FinanceiroLancamento,
   FinanceiroLancamentoStatus,
   FinanceiroLancamentoTipo,
+  FinancialGuarantee,
   FinancialRecord,
   GlobalParams,
   IssuedNfe,
@@ -131,6 +133,7 @@ interface FinanceViewProps {
   complianceDocs?: ComplianceDoc[];
   onOpenComplianceExigencias?: (tenderId: string) => void;
   arpContracts?: ArpContract[];
+  financialGuarantees?: FinancialGuarantee[];
   initialFilter?: {
     key: number;
     subTab?: FinanceSubTab;
@@ -341,6 +344,7 @@ export function FinanceView({
   complianceDocs = [],
   onOpenComplianceExigencias,
   arpContracts = [],
+  financialGuarantees = [],
   initialFilter,
 }: FinanceViewProps) {
 
@@ -760,7 +764,7 @@ export function FinanceView({
   );
 
   const dreSummary = useMemo(() => {
-    return financialRecords.reduce(
+    const base = financialRecords.reduce(
       (acc, rec) => {
         const venda = Number(rec.valorVenda) || 0;
         const compra = Number(rec.valorCompra) || 0;
@@ -787,7 +791,14 @@ export function FinanceView({
         lucroLiquido: 0,
       }
     );
-  }, [financialRecords]);
+    const custosGarantias = sumAllGuaranteesCost(financialGuarantees || []);
+    return {
+      ...base,
+      custosGarantias,
+      custosOperacionais: base.custosOperacionais + custosGarantias,
+      lucroLiquido: base.lucroLiquido - custosGarantias,
+    };
+  }, [financialRecords, financialGuarantees]);
 
   const estimatedVsRealized = useMemo(
     () =>
@@ -796,9 +807,10 @@ export function FinanceView({
         portalFees,
         globalParams,
         financialRecords,
-        issuedNfes
+        issuedNfes,
+        financialGuarantees || []
       ),
-    [tenders, portalFees, globalParams, financialRecords, issuedNfes]
+    [tenders, portalFees, globalParams, financialRecords, issuedNfes, financialGuarantees]
   );
 
   const lancamentosStats = useMemo(() => {
@@ -3200,10 +3212,17 @@ export function FinanceView({
               </p>
             </div>
             <div className="bg-white p-5 rounded-2xl border border-slate-200">
-              <span className="text-xs font-semibold text-slate-500">Impostos + Taxas Portais</span>
+              <span className="text-xs font-semibold text-slate-500">
+                Impostos + Taxas Portais{dreSummary.custosGarantias > 0 ? " + Garantias" : ""}
+              </span>
               <p className="text-2xl font-extrabold text-rose-600 mt-1">
                 {formatCurrency(dreSummary.custosOperacionais)}
               </p>
+              {dreSummary.custosGarantias > 0 && (
+                <span className="block text-[11px] text-slate-500 mt-1">
+                  Garantias: {formatCurrency(dreSummary.custosGarantias)}
+                </span>
+              )}
             </div>
             <div className="bg-emerald-900 text-white p-5 rounded-2xl">
               <span className="text-xs font-semibold text-emerald-300">Lucro Líquido Real</span>

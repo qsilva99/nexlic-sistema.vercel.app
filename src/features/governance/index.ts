@@ -7,6 +7,7 @@ export { SystemCheckView } from "../../components/SystemCheckView";
 export { DailyDigestModal } from "../../components/DailyDigestModal";
 export { AuthScreen } from "../../components/AuthScreen";
 export { Sidebar, TopHeader, MobileBottomNav, type GlobalSearchItem } from "../../components/Sidebar";
+export { GlobalCommandPalette } from "../../components/GlobalCommandPalette";
 export { TeamPerformanceView } from "../../components/TeamPerformanceView";
 export { ConsolidatedGroupView } from "../../components/ConsolidatedGroupView";
 export { ComplianceLgpdView } from "../../components/ComplianceLgpdView";

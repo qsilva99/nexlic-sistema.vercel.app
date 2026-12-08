@@ -102,6 +102,14 @@ interface RadarViewProps {
   uasgInfo?: UasgInfo | null;
   uasgLoading?: boolean;
   uasgLookupError?: string;
+  onLookupUasg?: (codigo: string) => void;
+  onSearchRadarWithOverrides?: (opts: {
+    pubStart?: string;
+    pubEnd?: string;
+    modalidade?: string;
+    uasg?: string;
+    orgao?: string;
+  }) => void;
   onMonitorUasg?: (codigo: string) => void;
   onFilterByUasg?: (codigo: string) => void;
   onSearchMyUasgs?: () => void;
@@ -208,6 +216,8 @@ export function RadarView({
   uasgInfo = null,
   uasgLoading = false,
   uasgLookupError = "",
+  onLookupUasg,
+  onSearchRadarWithOverrides,
   onMonitorUasg,
   onFilterByUasg,
   onSearchMyUasgs,
@@ -307,6 +317,25 @@ export function RadarView({
   useEffect(() => {
     setJumpPageInput(String(radarPage));
   }, [radarPage]);
+
+  useEffect(() => {
+    if (!onLookupUasg) return;
+    const digits = (radarUasg || "").replace(/\D/g, "").trim();
+    if (!digits) {
+      onLookupUasg("");
+      return;
+    }
+    if (digits.length < 4) return;
+    const currentKey = uasgInfo?.codigo
+      ? uasgInfo.codigo.replace(/\D/g, "").replace(/^0+/, "") || uasgInfo.codigo
+      : "";
+    const targetKey = digits.replace(/^0+/, "") || digits;
+    if (currentKey === targetKey) return;
+    const timer = window.setTimeout(() => {
+      onLookupUasg(digits);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [radarUasg, uasgInfo?.codigo, onLookupUasg]);
 
   useEffect(() => {
     if (!apiFetch) return;
@@ -1313,8 +1342,19 @@ export function RadarView({
                     setSelectedDateWindowDays(30);
                   }
                 }}
-                className="w-full px-3 py-2 rounded-xl border border-[#0077FF]/50 focus:border-[#0077FF] text-xs font-bold tabular-nums bg-blue-50/30"
+                className="w-full min-w-[110px] px-3 py-2 rounded-xl border border-[#0077FF]/50 focus:border-[#0077FF] text-xs font-bold tabular-nums bg-blue-50/30"
               />
+              {radarUasg.trim().length >= 4 && onLookupUasg && (
+                <button
+                  type="button"
+                  disabled={uasgLoading}
+                  onClick={() => onLookupUasg(radarUasg.trim())}
+                  title="Localizar e validar nome/CNPJ desta UASG no Compras.gov.br (SIASG)"
+                  className="px-2.5 py-2 rounded-xl border border-[#0077FF]/40 bg-blue-50 hover:bg-blue-100 text-[#005FCC] text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {uasgLoading ? "..." : "Localizar"}
+                </button>
+              )}
               {radarUasg.trim() && onMonitorUasg && (
                 <button
                   type="button"
@@ -1451,7 +1491,7 @@ export function RadarView({
                 </div>
               )}
 
-              <details className="text-xs">
+              <details className="text-xs" open={Boolean(radarOrgao.trim())}>
                 <summary className="cursor-pointer font-semibold text-slate-600 hover:text-[#005FCC] select-none">
                   Filtro secundário por Órgão / CNPJ (opcional)
                 </summary>
@@ -1786,16 +1826,24 @@ export function RadarView({
               ? "Nenhuma oportunidade favoritada corresponde aos filtros selecionados."
               : onlyNewMatches
                 ? "Nenhuma nova oportunidade aguardando leitura nos filtros atuais."
-                : radarUasg.trim() && uasgScanSummary
-                  ? `Nenhum resultado em ${uasgScanSummary.pagesScanned} páginas (últimos ${uasgScanSummary.daysWindow} dias) para a UASG ${radarUasg.trim()}.`
-                  : "Nenhuma oportunidade encontrada para os filtros aplicados."}
+                : radarUasg.trim() && uasgLookupError && /não localizada/i.test(uasgLookupError)
+                  ? `Código UASG ${radarUasg.trim()} não encontrado no Compras.gov.br (SIASG).`
+                  : radarUasg.trim() && uasgInfo
+                    ? `UASG ${uasgInfo.codigo} (${uasgInfo.nome}) sem publicações encontradas no período selecionado.`
+                    : radarUasg.trim() && uasgScanSummary
+                      ? `Nenhum resultado em ${uasgScanSummary.pagesScanned} páginas (últimos ${uasgScanSummary.daysWindow} dias) para a UASG ${radarUasg.trim()}.`
+                      : "Nenhuma oportunidade encontrada para os filtros aplicados."}
           </p>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
+          <p className="text-xs text-slate-500 max-w-lg mx-auto">
             {onlyFavorites
               ? "Clique na estrela de qualquer licitação encontrada para fixá-la nos seus Favoritos."
               : onlyNewMatches
                 ? "Desmarque 'Novos' ou clique em Atualizar Agora para consultar o PNCP."
-                : "Tente ampliar o período de publicação (60 ou 90 dias), ajustar a modalidade ou limpar os filtros."}
+                : radarUasg.trim() && uasgLookupError && /não localizada/i.test(uasgLookupError)
+                  ? "Verifique se o código UASG tem 6 dígitos (ex.: com zero à esquerda), se é uma unidade estadual/municipal fora do SIASG, ou busque diretamente pelo nome/CNPJ do órgão."
+                  : radarUasg.trim() && uasgInfo
+                    ? `A UASG ${uasgInfo.codigo} está cadastrada${uasgInfo.uf ? ` (${uasgInfo.uf})` : ""}, mas não teve editais nos últimos ${uasgScanSummary?.daysWindow || 30} dias${radarModalidade !== "TODOS" ? " nesta modalidade" : ""}. Tente ampliar a janela de datas ou incluir todas as modalidades.`
+                    : "Tente ampliar o período de publicação (60 ou 90 dias), ajustar a modalidade ou limpar os filtros."}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {onlyFavorites && (
@@ -1815,6 +1863,57 @@ export function RadarView({
               >
                 Exibir Todas as Oportunidades
               </button>
+            )}
+            {radarUasg.trim() && onSearchRadarWithOverrides && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const endIso = todayLocalISO();
+                    const startIso = addLocalDays(endIso, -60);
+                    setSelectedDateWindowDays(60);
+                    onSearchRadarWithOverrides({ pubStart: startIso, pubEnd: endIso });
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-50 border border-blue-200 text-[#005FCC] text-xs font-bold hover:bg-blue-100 cursor-pointer"
+                >
+                  Ampliar para 60 dias
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const endIso = todayLocalISO();
+                    const startIso = addLocalDays(endIso, -90);
+                    setSelectedDateWindowDays(90);
+                    onSearchRadarWithOverrides({ pubStart: startIso, pubEnd: endIso });
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-50 border border-blue-200 text-[#005FCC] text-xs font-bold hover:bg-blue-100 cursor-pointer"
+                >
+                  Ampliar para 90 dias
+                </button>
+                {radarModalidade !== "TODOS" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSearchRadarWithOverrides({ modalidade: "TODOS" });
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold hover:bg-emerald-100 cursor-pointer"
+                  >
+                    Incluir Todas as Modalidades
+                  </button>
+                )}
+                {uasgInfo && (uasgInfo.cnpj || uasgInfo.orgaoNome || uasgInfo.nome) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const query = uasgInfo.cnpj || uasgInfo.orgaoNome || uasgInfo.nome;
+                      onSearchRadarWithOverrides({ uasg: "", orgao: query });
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+                  >
+                    Buscar por Órgão/CNPJ
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

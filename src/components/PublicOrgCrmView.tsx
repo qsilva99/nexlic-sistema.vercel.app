@@ -15,6 +15,7 @@ import {
   Phone,
   Plus,
   Search,
+  ShieldAlert,
   Sparkles,
   Target,
   Trash2,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { formatCurrency, formatDate } from "../data/seed";
 import { todayLocalISO } from "../lib/dates";
+import { getOrgPenaltySummary } from "../lib/penalties";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import {
   buildConsolidatedPublicOrgs,
@@ -34,6 +36,7 @@ import type {
   ArpContract,
   FinancialRecord,
   IssuedNfe,
+  PenaltyRecord,
   PublicOrgContact,
   PublicOrgEsfera,
   PublicOrgFutureOpportunity,
@@ -55,6 +58,7 @@ interface PublicOrgCrmViewProps {
   financialRecords: FinancialRecord[];
   issuedNfes: IssuedNfe[];
   radarOpportunities: RadarOpportunity[];
+  penalties?: PenaltyRecord[];
   onSaveOrg: (org: PublicOrgProfile) => void;
   onDeleteOrg: (id: string) => void;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
@@ -86,6 +90,7 @@ export function PublicOrgCrmView({
   financialRecords,
   issuedNfes,
   radarOpportunities,
+  penalties = [],
   onSaveOrg,
   onDeleteOrg,
   onLookupCnpj,
@@ -229,6 +234,14 @@ export function PublicOrgCrmView({
     if (filtered.length === 0) return null;
     return filtered.find((o) => o.profile.dedupKey === selectedKey) || filtered[0];
   }, [filtered, selectedKey]);
+
+  const activeOrgPenalties = useMemo(() => {
+    if (!activeItem) return { total: 0, emPrazo: 0, urgentes: 0, items: [] as PenaltyRecord[] };
+    return getOrgPenaltySummary(penalties, {
+      cnpj: activeItem.profile.cnpj,
+      orgao: activeItem.profile.razaoSocial,
+    });
+  }, [activeItem, penalties]);
 
   const kpis = useMemo(() => {
     const totalOrgs = consolidated.length;
@@ -599,6 +612,10 @@ export function PublicOrgCrmView({
             <div className="divide-y divide-slate-100 max-h-[680px] overflow-y-auto">
               {filtered.map((item) => {
                 const isSelected = activeItem?.profile.dedupKey === item.profile.dedupKey;
+                const orgPen = getOrgPenaltySummary(penalties, {
+                  cnpj: item.profile.cnpj,
+                  orgao: item.profile.razaoSocial,
+                });
                 return (
                   <button
                     key={item.profile.dedupKey}
@@ -624,6 +641,20 @@ export function PublicOrgCrmView({
                       <span>{item.tenders.length} licitações</span>
                       <span>· {item.contracts.length} contratos/atas</span>
                       <span>· Vol. {formatCurrency(item.volumeNegociado)}</span>
+                      {orgPen.total > 0 && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold ${
+                            orgPen.urgentes > 0
+                              ? "bg-rose-100 text-rose-800"
+                              : orgPen.emPrazo > 0
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          <ShieldAlert className="w-3 h-3" />
+                          {orgPen.total} penalidade(s)
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -749,6 +780,18 @@ export function PublicOrgCrmView({
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold text-slate-700 hover:bg-blue-50 hover:text-[#0062D6] cursor-pointer whitespace-nowrap"
                   >
                     <FileText className="w-3 h-3" /> Contratos & Atas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab("recursos-impugnacoes")}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                      activeOrgPenalties.emPrazo > 0
+                        ? "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                        : "border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-[#0062D6]"
+                    }`}
+                  >
+                    <ShieldAlert className="w-3 h-3" /> Penalidades / Defesas
+                    {activeOrgPenalties.total > 0 ? ` (${activeOrgPenalties.total})` : ""}
                   </button>
                   {canSeeFinance && (
                     <>

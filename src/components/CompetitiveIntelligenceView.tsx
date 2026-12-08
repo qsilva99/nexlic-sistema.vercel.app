@@ -3,6 +3,7 @@ import {
   Award,
   BarChart3,
   CheckCircle2,
+  ClipboardList,
   Plus,
   Search,
   Sparkles,
@@ -17,18 +18,27 @@ import type {
   ActiveRole,
   CompetitionLossReason,
   CompetitiveBidOutcome,
+  DisputePostMortemRecord,
+  GlobalParams,
+  PortalFee,
   ReceitaCnpjData,
   SavedCompetitor,
   Tender,
 } from "../types";
+import { DisputePostMortemPanel } from "./DisputePostMortemPanel";
 
 interface CompetitiveIntelligenceViewProps {
   activeRole: ActiveRole;
   tenders: Tender[];
   savedCompetitors: SavedCompetitor[];
   customOutcomes: CompetitiveBidOutcome[];
+  postMortems?: DisputePostMortemRecord[];
+  globalParams?: GlobalParams;
+  portalFees?: PortalFee[];
   onSaveOutcome: (outcome: CompetitiveBidOutcome) => void;
   onDeleteOutcome: (id: string) => void;
+  onSavePostMortem?: (record: DisputePostMortemRecord) => void;
+  onDeletePostMortem?: (id: string) => void;
   onLookupCnpj: (cnpj: string) => Promise<ReceitaCnpjData | null>;
 }
 
@@ -46,11 +56,17 @@ export function CompetitiveIntelligenceView({
   tenders,
   savedCompetitors,
   customOutcomes,
+  postMortems = [],
+  globalParams = { defaultImposto: 6, defaultMargem: 18, nfeCancelamentoPrazoHoras: 24 },
+  portalFees = [],
   onSaveOutcome,
   onDeleteOutcome,
+  onSavePostMortem,
+  onDeletePostMortem,
   onLookupCnpj,
 }: CompetitiveIntelligenceViewProps) {
   const canSeePricingGap = activeRole !== "tecnico";
+  const [subTab, setSubTab] = useState<"panorama" | "pos_mortem">("panorama");
   const allOutcomes = useMemo(
     () =>
       buildCompetitiveOutcomesView({
@@ -234,25 +250,67 @@ export function CompetitiveIntelligenceView({
   return (
     <div className="space-y-5">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-xl border border-slate-200 p-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white rounded-xl border border-slate-200 p-5">
         <div>
           <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
             <Swords className="w-5 h-5 text-[#0077FF]" />
             Inteligência Competitiva & Concorrentes
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Histórico legítimo de disputas, preços homologados no PNCP, motivos de perda e taxa de conversão por região e modalidade.
+            Histórico legítimo de disputas, preços homologados no PNCP, pós-mortem estruturado e motivos de perda.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowModal(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Registrar Disputa / Concorrente
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setSubTab("panorama")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                subTab === "panorama"
+                  ? "bg-[#041128] text-white shadow-xs"
+                  : "text-slate-700 hover:text-slate-900"
+              }`}
+            >
+              Panorama & Concorrentes
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("pos_mortem")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                subTab === "pos_mortem"
+                  ? "bg-[#041128] text-white shadow-xs"
+                  : "text-slate-700 hover:text-slate-900"
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              Pós-Mortem de Disputas ({postMortems.length})
+            </button>
+          </div>
+          {subTab === "panorama" && (
+            <button
+              type="button"
+              onClick={() => setShowModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Registrar Disputa / Concorrente
+            </button>
+          )}
+        </div>
       </div>
+
+      {subTab === "pos_mortem" ? (
+        <DisputePostMortemPanel
+          activeRole={activeRole}
+          postMortems={postMortems}
+          tenders={tenders}
+          globalParams={globalParams}
+          portalFees={portalFees}
+          onSavePostMortem={(r) => onSavePostMortem?.(r)}
+          onDeletePostMortem={(id) => onDeletePostMortem?.(id)}
+        />
+      ) : (
+        <>
 
       {/* KPI STRIP */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -661,6 +719,8 @@ export function CompetitiveIntelligenceView({
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );

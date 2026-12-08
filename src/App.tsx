@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, BellRing, Eye, EyeOff, KeyRound, Loader2, ShieldAlert, X } from "lucide-react";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
@@ -20,6 +20,7 @@ import {
   ConsolidatedGroupView,
   DailyDigestModal,
   DashboardView,
+  GlobalCommandPalette,
   MobileBottomNav,
   RobotAutomationView,
   Sidebar,
@@ -27,6 +28,7 @@ import {
   TaskNotificationCenterView,
   TeamPerformanceView,
   TopHeader,
+  type GlobalSearchItem,
 } from "./features/governance";
 import {
   CompetitiveIntelligenceView,
@@ -144,6 +146,7 @@ function AppContent() {
   const migrateLegacyTenderDataRef = useRef<((updatedTender: Tender) => void) | null>(null);
   const onCloseRadarOpportunityRef = useRef<(() => void) | null>(null);
   const navigateTabRef = useRef<((tab: TabId) => void) | null>(null);
+  const onTenderResultRecordedRef = useRef<((tender: Tender) => void) | null>(null);
 
   const inv = useInventory({ tendersRef });
 
@@ -168,6 +171,7 @@ function AppContent() {
     migrateLegacyTenderDataRef,
     onCloseRadarOpportunity: () => onCloseRadarOpportunityRef.current?.(),
     onNavigateTab: (tab) => navigateTabRef.current?.(tab),
+    onTenderResultRecorded: (tender) => onTenderResultRecordedRef.current?.(tender),
   });
 
   tendersRef.current = tnd.tenders;
@@ -199,10 +203,75 @@ function AppContent() {
   migrateLegacyTenderDataRef.current = ws.migrateTenderUpdateToCore;
   onCloseRadarOpportunityRef.current = () => ws.setSelectedRadarOpportunity(null);
   navigateTabRef.current = ws.setActiveTab;
+  onTenderResultRecordedRef.current = (tender) => {
+    es.upsertPostMortemFromTender(tender, ws.globalParams, ws.portalFees);
+  };
 
   useEffect(() => {
     setBusyFlag(ws.radarLoading || Boolean(ws.batchLoadingProgress) || tnd.analyzingEdital);
   }, [ws.radarLoading, ws.batchLoadingProgress, tnd.analyzingEdital, setBusyFlag]);
+
+  const enrichedGlobalSearchItems = useMemo<GlobalSearchItem[]>(() => {
+    const items: GlobalSearchItem[] = [...ws.globalSearchItems];
+    for (const p of es.suite.catalogProducts) {
+      items.push({
+        id: p.id,
+        title: `${p.sku || p.codigoInterno || "CAT"} — ${p.nome}`,
+        subtitle: `${p.categoria} • ${p.status}`,
+        category: "Catálogo",
+        tab: "catalogo-produtos",
+      });
+    }
+    for (const org of es.suite.publicOrgs) {
+      items.push({
+        id: org.id,
+        title: org.razaoSocial,
+        subtitle: `${org.cnpj || "Sem CNPJ"} • ${org.municipio || ""}/${org.uf || ""}`,
+        category: "Órgão Público",
+        tab: "crm-orgaos",
+      });
+    }
+    for (const pen of es.penalties) {
+      items.push({
+        id: pen.id,
+        title: `Penalidade (${pen.tipo}) — ${pen.orgao}`,
+        subtitle: `${pen.contratoRef || "Sem contrato"} • ${pen.status}`,
+        category: "Penalidade",
+        tab: "recursos-impugnacoes",
+      });
+    }
+    for (const pm of es.disputePostMortems) {
+      items.push({
+        id: pm.id,
+        title: `Pós-Mortem ${pm.numeroPregao} — ${pm.orgao}`,
+        subtitle: `${pm.resultado} • ${pm.motivoPerda}`,
+        category: "Pós-Mortem",
+        tab: "inteligencia-competitiva",
+      });
+    }
+    if (activeRole !== "tecnico") {
+      for (const g of es.financialGuarantees) {
+        items.push({
+          id: g.id,
+          title: `${g.tipo} — ${g.numeroPregao || g.orgao}`,
+          subtitle: `${g.emissor || "Emissor N/I"} • ${g.apolice || g.status}`,
+          category: "Garantia Financeira",
+          tab: "atas",
+        });
+      }
+    }
+    return items;
+  }, [
+    activeRole,
+    es.disputePostMortems,
+    es.financialGuarantees,
+    es.penalties,
+    es.suite.catalogProducts,
+    es.suite.publicOrgs,
+    ws.globalSearchItems,
+  ]);
+
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   // Estado local do modal de alteração de senha
   const [modalNewPassword, setModalNewPassword] = useState("");
@@ -331,7 +400,8 @@ function AppContent() {
           onConnectCloud={() => setShowAuthScreen(true)}
           onDisconnectCloud={() => void handleSupabaseSignOut()}
           onSignOut={() => void handleSupabaseSignOut()}
-          globalSearchItems={ws.globalSearchItems}
+          globalSearchItems={enrichedGlobalSearchItems}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onSelectSearchItem={(item) => {
             if (item.tenderId) {
               tnd.setSelectedTenderId(item.tenderId);
@@ -517,6 +587,15 @@ function AppContent() {
               uasgInfo={ws.uasgInfo}
               uasgLoading={ws.uasgLoading}
               uasgLookupError={ws.uasgLookupError}
+              onLookupUasg={(codigo) => void ws.resolveUasgInfo(codigo)}
+              onSearchRadarWithOverrides={(opts) => {
+                if (opts.uasg !== undefined) ws.setRadarUasg(opts.uasg);
+                if (opts.orgao !== undefined) ws.setRadarOrgao(opts.orgao);
+                if (opts.modalidade !== undefined) ws.setRadarModalidade(opts.modalidade);
+                if (opts.pubStart !== undefined) ws.setRadarPubStart(opts.pubStart);
+                if (opts.pubEnd !== undefined) ws.setRadarPubEnd(opts.pubEnd);
+                void ws.handleSearchPNCP({ ...opts, page: 1 });
+              }}
               onMonitorUasg={(codigo) => void ws.handleMonitorUasg(codigo)}
               onFilterByUasg={ws.handleFilterByUasg}
               onSearchMyUasgs={() => void ws.handleSearchMyUasgs()}
@@ -594,6 +673,7 @@ function AppContent() {
               portalFees={ws.portalFees}
               marginSimulations={es.suite.marginSimulations || []}
               commercialProposals={es.suite.commercialProposals || []}
+              financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
               onSaveMarginSimulation={es.saveMarginSimulation}
               onDeleteMarginSimulation={es.deleteMarginSimulation}
               onSaveCommercialProposal={es.saveCommercialProposal}
@@ -832,6 +912,9 @@ function AppContent() {
               activeRole={activeRole}
               activeEmpresaId={activeEmpresaId}
               currentActorName={currentActorName}
+              financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
+              onSaveFinancialGuarantee={es.saveFinancialGuarantee}
+              onDeleteFinancialGuarantee={es.deleteFinancialGuarantee}
               initialFilter={ws.atasFilterTrigger}
             />
           )}
@@ -931,6 +1014,7 @@ function AppContent() {
                 ws.setActiveTab("analisador");
               }}
               arpContracts={ws.arpContracts}
+              financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
               onNotifyToast={showToast}
               initialFilter={ws.financeFilterTrigger}
             />
@@ -1138,6 +1222,7 @@ function AppContent() {
               financialRecords={fin.financialRecords}
               issuedNfes={fin.issuedNfes}
               radarOpportunities={ws.radarOpportunities}
+              penalties={es.penalties}
               onSaveOrg={es.savePublicOrg}
               onDeleteOrg={es.deletePublicOrg}
               onLookupCnpj={ws.handleLookupReceitaCnpj}
@@ -1158,8 +1243,11 @@ function AppContent() {
               currentActorName={currentActorName}
               tenders={tnd.tenders}
               procedures={es.suite.legalProcedures}
+              penalties={es.penalties}
               onSaveProcedure={es.saveLegalProcedure}
               onDeleteProcedure={es.deleteLegalProcedure}
+              onSavePenalty={es.savePenalty}
+              onDeletePenalty={es.deletePenalty}
               onCreateTask={ws.handleCoreAddTask}
               onUploadAttachment={uploadEnterpriseAttachment}
               onNavigateTab={(tab, tenderId) => {
@@ -1178,8 +1266,13 @@ function AppContent() {
               tenders={tnd.tenders}
               savedCompetitors={loadSavedCompetitors()}
               customOutcomes={es.suite.competitiveOutcomes}
+              postMortems={es.disputePostMortems}
+              globalParams={ws.globalParams}
+              portalFees={ws.portalFees}
               onSaveOutcome={es.saveCompetitiveOutcome}
               onDeleteOutcome={es.deleteCompetitiveOutcome}
+              onSavePostMortem={es.saveDisputePostMortem}
+              onDeletePostMortem={es.deleteDisputePostMortem}
               onLookupCnpj={ws.handleLookupReceitaCnpj}
             />
           )}
@@ -1661,6 +1754,27 @@ function AppContent() {
           }}
         />
       )}
+
+      {/* BUSCA GLOBAL RÁPIDA (CTRL+K / CMD+K) */}
+      <GlobalCommandPalette
+        open={commandPaletteOpen}
+        activeRole={activeRole}
+        localItems={enrichedGlobalSearchItems}
+        apiFetch={apiFetch}
+        onClose={() => setCommandPaletteOpen(false)}
+        onNavigateTab={(tab) => {
+          ws.setActiveTab(tab);
+          ws.setMobileMenuOpen(false);
+        }}
+        onSelectItem={(item) => {
+          if (item.tenderId) {
+            tnd.setSelectedTenderId(item.tenderId);
+            tnd.setBiddingTenderId(item.tenderId);
+          }
+          ws.setActiveTab(item.tab);
+          ws.setMobileMenuOpen(false);
+        }}
+      />
     </div>
   );
 }

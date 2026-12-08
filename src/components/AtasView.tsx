@@ -10,6 +10,7 @@ import {
   Plus,
   Printer,
   Scale,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -35,11 +36,13 @@ import type {
   CompanyProfile,
   ContractEmpenhoRecord,
   EmpenhoStageKey,
+  FinancialGuarantee,
   HomologatedAta,
   InventoryItem,
   Tender,
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
+import { FinancialGuaranteesPanel } from "./FinancialGuaranteesPanel";
 
 export interface PartialEmpenhoSubmitPayload {
   contractId: string;
@@ -62,9 +65,12 @@ interface AtasViewProps {
   activeRole?: ActiveRole;
   activeEmpresaId?: string;
   currentActorName?: string;
+  financialGuarantees?: FinancialGuarantee[];
+  onSaveFinancialGuarantee?: (guarantee: FinancialGuarantee) => void;
+  onDeleteFinancialGuarantee?: (id: string) => void;
   initialFilter?: {
     key: number;
-    subView?: "arp" | "radar-atas";
+    subView?: "arp" | "radar-atas" | "garantias";
   } | null;
 }
 
@@ -110,16 +116,26 @@ export function AtasView({
   activeRole = "admin",
   activeEmpresaId = "00000000-0000-0000-0000-000000000001",
   currentActorName = "Equipe NEXLIC",
+  financialGuarantees = [],
+  onSaveFinancialGuarantee,
+  onDeleteFinancialGuarantee,
   initialFilter,
 }: AtasViewProps) {
-  const [subView, setSubView] = useState<"arp" | "radar-atas">(initialFilter?.subView || "arp");
+  const canManageFinancialStages = activeRole === "admin" || activeRole === "financeiro";
+  const [subView, setSubView] = useState<"arp" | "radar-atas" | "garantias">(
+    initialFilter?.subView === "garantias" && !canManageFinancialStages
+      ? "arp"
+      : initialFilter?.subView || "arp"
+  );
 
   useEffect(() => {
     if (!initialFilter?.subView) return;
+    if (initialFilter.subView === "garantias" && !canManageFinancialStages) {
+      setSubView("arp");
+      return;
+    }
     setSubView(initialFilter.subView);
-  }, [initialFilter]);
-
-  const canManageFinancialStages = activeRole === "admin" || activeRole === "financeiro";
+  }, [canManageFinancialStages, initialFilter]);
 
   const [newFlowModal, setNewFlowModal] = useState<{
     open: boolean;
@@ -631,6 +647,19 @@ export function AtasView({
             >
               <History className="w-3.5 h-3.5" /> Radar de Atas Homologadas ({atas.length})
             </button>
+            {canManageFinancialStages && (
+              <button
+                type="button"
+                onClick={() => setSubView("garantias")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                  subView === "garantias"
+                    ? "bg-[#041128] text-white shadow-xs"
+                    : "text-slate-700 hover:text-slate-900"
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" /> Garantias Financeiras ({financialGuarantees.length})
+              </button>
+            )}
           </div>
 
           {subView === "arp" && (
@@ -1083,6 +1112,17 @@ export function AtasView({
             </div>
           )}
         </div>
+      ) : subView === "garantias" && canManageFinancialStages ? (
+        <FinancialGuaranteesPanel
+          activeRole={activeRole}
+          activeEmpresaId={activeEmpresaId}
+          guarantees={financialGuarantees}
+          tenders={tenders}
+          arpContracts={arpContracts}
+          onSaveGuarantee={(g) => onSaveFinancialGuarantee?.(g)}
+          onDeleteGuarantee={(id) => onDeleteFinancialGuarantee?.(id)}
+          onNotifyToast={onNotifyToast}
+        />
       ) : (
         /* RADAR DE ATAS HOMOLOGADAS (PRESERVADO) */
         <div className="space-y-4">

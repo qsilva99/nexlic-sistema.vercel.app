@@ -12,12 +12,14 @@ import {
 } from "lucide-react";
 import { formatCurrency, getPortalFeeConfig } from "../data/seed";
 import { exportProposalAsDocxBlob } from "../lib/docxExport";
+import { getGuaranteeCostForTarget } from "../lib/financialGuarantees";
 import { computeTenderProfitabilityOverview } from "../lib/pricingEngine";
 import type {
   ActiveRole,
   CommercialProposalRecord,
   CompanyProfile,
   ComplianceDoc,
+  FinancialGuarantee,
   GlobalParams,
   MarginSimulationRecord,
   PortalFee,
@@ -34,6 +36,7 @@ interface ProposalsMarginViewProps {
   portalFees: PortalFee[];
   marginSimulations: MarginSimulationRecord[];
   commercialProposals: CommercialProposalRecord[];
+  financialGuarantees?: FinancialGuarantee[];
   onSaveMarginSimulation: (sim: MarginSimulationRecord) => void;
   onDeleteMarginSimulation: (id: string) => void;
   onSaveCommercialProposal: (proposal: CommercialProposalRecord) => void;
@@ -52,6 +55,7 @@ export function ProposalsMarginView({
   portalFees,
   marginSimulations,
   commercialProposals,
+  financialGuarantees = [],
   onSaveMarginSimulation,
   onDeleteMarginSimulation,
   onSaveCommercialProposal,
@@ -70,6 +74,7 @@ export function ProposalsMarginView({
   const [simDespesaOpPerc, setSimDespesaOpPerc] = useState<number>(
     globalParams.custoFixoPerc || 0
   );
+  const [simGarantiaValor, setSimGarantiaValor] = useState<string>("");
   const [overridePrices, setOverridePrices] = useState<Record<string, number>>({});
 
   // Proposal builder controls
@@ -96,6 +101,19 @@ export function ProposalsMarginView({
     [activeTender?.portal, portalFees]
   );
 
+  const linkedGuaranteeCost = useMemo(() => {
+    if (!activeTender || isTecnico) return 0;
+    return getGuaranteeCostForTarget(financialGuarantees, {
+      licitacaoId: activeTender.id,
+      numeroPregao: activeTender.numeroPregao,
+    });
+  }, [activeTender, financialGuarantees, isTecnico]);
+
+  const effectiveGuaranteeCost =
+    simGarantiaValor.trim() !== ""
+      ? Math.max(0, Number(simGarantiaValor) || 0)
+      : linkedGuaranteeCost;
+
   const profitability = useMemo(() => {
     if (!activeTender || isTecnico) return null;
     return computeTenderProfitabilityOverview(
@@ -107,10 +125,12 @@ export function ProposalsMarginView({
       overridePrices,
       simImpostoPerc,
       simMargemPerc,
-      simDespesaOpPerc
+      simDespesaOpPerc,
+      effectiveGuaranteeCost
     );
   }, [
     activeTender,
+    effectiveGuaranteeCost,
     globalParams.custoFixoPerc,
     globalParams.defaultImposto,
     globalParams.defaultMargem,
@@ -362,7 +382,7 @@ export function ProposalsMarginView({
         ) : (
           <div className="space-y-5">
             {/* PARAMETERS BAR */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end">
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
                   Nome do Cenário
@@ -416,6 +436,20 @@ export function ProposalsMarginView({
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
                 />
               </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Custo Garantia (R$)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={simGarantiaValor}
+                  onChange={(e) => setSimGarantiaValor(e.target.value)}
+                  placeholder={linkedGuaranteeCost > 0 ? String(linkedGuaranteeCost) : "0.00"}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold tabular-nums"
+                />
+              </div>
               <button
                 type="button"
                 onClick={handleSaveSimulation}
@@ -465,6 +499,9 @@ export function ProposalsMarginView({
                 </p>
                 <span className="text-[11px] font-bold text-slate-500 tabular-nums">
                   Margem líq.: {profitability.margemLiquidaPerc.toFixed(1)}%
+                  {(profitability.custoGarantiasTotal || 0) > 0
+                    ? ` · Garantias: -${formatCurrency(profitability.custoGarantiasTotal || 0)}`
+                    : ""}
                 </span>
               </div>
               <div
