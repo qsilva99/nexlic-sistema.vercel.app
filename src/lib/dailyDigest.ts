@@ -1,4 +1,5 @@
 import {
+  buildExactPncpUrl,
   computeEmpenhoDeadlineInfo,
   getComplianceDocSemaphore,
 } from "../data/seed";
@@ -11,6 +12,8 @@ import {
   todayLocalISO,
   toLocalISO,
 } from "./dates";
+import { expandSingleTermSynonyms, normalizeRadarText } from "./radarCompatibility";
+import { scoreRadarOpportunityDeterministic } from "./radarAdherence";
 import type {
   ActiveRole,
   AnalysisSubTab,
@@ -20,6 +23,7 @@ import type {
   IssuedNfe,
   RadarKeyword,
   RadarOpportunity,
+  RadarWatchlist,
   SupplierWarranty,
   TabId,
   TeamMentionNotification,
@@ -167,6 +171,24 @@ export interface DigestActionItem {
   mentionId?: string;
 }
 
+export interface WatchlistDigestMatch {
+  id: string;
+  numeroControlePNCP: string;
+  orgao: string;
+  uf: string;
+  uasg?: string;
+  objeto: string;
+  dataSessao?: string;
+  linkPncp?: string;
+  adherenceScore: number;
+}
+
+export interface WatchlistDigestGroup {
+  watchlistId: string;
+  watchlistNome: string;
+  matches: WatchlistDigestMatch[];
+}
+
 export interface DailyDigestPayload {
   dateIso: string;
   sessionsAndDeadlines: DigestActionItem[];
@@ -174,6 +196,7 @@ export interface DailyDigestPayload {
   complianceDocs: DigestActionItem[];
   radarCount: number;
   radarItems: DigestActionItem[];
+  watchlistDigestGroups: WatchlistDigestGroup[];
   financeAndNfe: DigestActionItem[];
   warrantiesAndDeliveries: DigestActionItem[];
   unreadMentions: DigestActionItem[];
@@ -189,6 +212,8 @@ export interface BuildDailyDigestInput {
   complianceDocs: ComplianceDoc[];
   radarOpportunities: RadarOpportunity[];
   radarKeywords: RadarKeyword[];
+  watchlists?: RadarWatchlist[];
+  expandSynonyms?: boolean;
   newRadarOpportunityIds: string[];
   financeiroLancamentos: FinanceiroLancamento[];
   issuedNfes: IssuedNfe[];
@@ -311,20 +336,31 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
     }
   }
 
-  // 6. Radar new opportunities matching active user keywords
+  // 6. Radar new opportunities matching active user keywords (with optional synonym expansion)
+  const expandSynonyms = Boolean(input.expandSynonyms);
   const activeKeywords = input.radarKeywords
     .filter((k) => k.ativo && k.termo.trim())
-    .map((k) => k.termo.trim().toLowerCase());
+    .map((k) => k.termo.trim());
   const newOppIdSet = new Set(input.newRadarOpportunityIds || []);
-  const matchedRadarOpps = input.radarOpportunities.filter((opp) => {
-    const isRecent =
-      newOppIdSet.size > 0
-        ? newOppIdSet.has(opp.id)
-        : String(opp.dataPublicacaoPncp || "").slice(0, 10) === todayIso;
-    if (!isRecent) return false;
+  const recentRadarOpps = input.radarOpportunities.filter((opp) =>
+    newOppIdSet.size > 0
+      ? newOppIdSet.has(opp.id)
+      : String(opp.dataPublicacaoPncp || "").slice(0, 10) === todayIso
+  );
+
+  const matchedRadarOpps = recentRadarOpps.filter((opp) => {
     if (activeKeywords.length === 0) return true;
-    const hay = `${opp.objeto} ${opp.categoria} ${opp.orgao}`.toLowerCase();
-    return activeKeywords.some((kw) => hay.includes(kw));
+    const hay = normalizeRadarText(
+      `${opp.objeto} ${opp.informacaoComplementar || ""} ${opp.categoria} ${opp.orgao}`
+    );
+    return activeKeywords.some((kw) => {
+      const kn = normalizeRadarText(kw);
+      if (kn && hay.includes(kn)) return true;
+      if (expandSynonyms) {
+        return expandSingleTermSynonyms(kw).some((syn) => hay.includes(syn));
+      }
+      return false;
+    });
   });
 
   const radarItems: DigestActionItem[] =
@@ -343,6 +379,97 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
           },
         ]
       : [];
+
+  // 6b. Boletim Diário por Watchlist assinada (boletimDiarioAtivo !== false)
+  const subscribedWatchlists = (input.watchlists || []).filter(
+    (wl) => wl.boletimDiarioAtivo !== false
+  );
+  const watchlistPool = recentRadarOpps.length > 0 ? recentRadarOpps : input.radarOpportunities.slice(0, 40);
+  const adherenceCtx = {
+    activeRole: input.activeRole,
+    globalParams: input.globalParams,
+    activeKeywords: input.radarKeywords,
+    expandSynonyms,
+    complianceDocs: input.complianceDocs,
+    referenceDate: todayIso,
+  };
+
+  const watchlistDigestGroups: WatchlistDigestGroup[] = [];
+  for (const wl of subscribedWatchlists) {
+    const wlUasgClean = String(wl.uasg || "").replace(/\D/g, "").replace(/^0+/, "");
+    const wlOrgaoNorm = normalizeRadarText(wl.orgao);
+    const wlKeyword = String(wl.keyword || "").trim();
+    const wlKwTerms = wlKeyword
+      ? expandSynonyms
+        ? expandSingleTermSynonyms(wlKeyword)
+        : [normalizeRadarText(wlKeyword)]
+      : [];
+    const minValNum = Number(String(wl.minVal || "").replace(/[^\d.,]/g, "").replace(",", ".")) || 0;
+    const maxValNum = Number(String(wl.maxVal || "").replace(/[^\d.,]/g, "").replace(",", ".")) || 0;
+
+    const matches = watchlistPool
+      .filter((opp) => {
+        if (wl.uf && wl.uf !== "TODOS" && opp.uf && opp.uf.toUpperCase() !== wl.uf.toUpperCase()) {
+          return false;
+        }
+        if (wl.modalidade && wl.modalidade !== "TODOS") {
+          const modNorm = normalizeRadarText(opp.modalidade);
+          if (wl.modalidade === "6" && !modNorm.includes("pregao")) return false;
+          if (wl.modalidade === "8" && !modNorm.includes("dispensa")) return false;
+        }
+        if (wlUasgClean) {
+          const opUasg = String(opp.unidadeCodigo || "").replace(/\D/g, "").replace(/^0+/, "");
+          if (!opUasg || opUasg !== wlUasgClean) return false;
+        }
+        if (wlOrgaoNorm) {
+          const hayOrgao = normalizeRadarText(`${opp.orgao} ${opp.cnpjOrgao} ${opp.unidadeNome || ""}`);
+          if (!hayOrgao.includes(wlOrgaoNorm)) return false;
+        }
+        if (minValNum > 0 && Number(opp.valorEstimado || 0) > 0 && Number(opp.valorEstimado) < minValNum) {
+          return false;
+        }
+        if (maxValNum > 0 && Number(opp.valorEstimado || 0) > maxValNum) {
+          return false;
+        }
+        if (wlKwTerms.length > 0) {
+          const hay = normalizeRadarText(
+            `${opp.objeto} ${opp.informacaoComplementar || ""} ${opp.categoria} ${opp.orgao}`
+          );
+          if (!wlKwTerms.some((term) => term && hay.includes(term))) return false;
+        }
+        return true;
+      })
+      .slice(0, 6)
+      .map((opp): WatchlistDigestMatch => {
+        const adherence = scoreRadarOpportunityDeterministic(opp, adherenceCtx);
+        return {
+          id: opp.id,
+          numeroControlePNCP: opp.numeroControlePNCP,
+          orgao: opp.orgao,
+          uf: opp.uf,
+          uasg: opp.unidadeCodigo || undefined,
+          objeto: opp.objeto,
+          dataSessao: opp.dataEncerramento || opp.dataAberturaProposta || undefined,
+          linkPncp:
+            opp.linkPncp ||
+            buildExactPncpUrl(
+              opp.numeroControlePNCP,
+              opp.cnpjOrgao,
+              opp.anoCompra,
+              opp.sequencialCompra
+            ),
+          adherenceScore: adherence.score,
+        };
+      });
+
+    if (matches.length > 0) {
+      watchlistDigestGroups.push({
+        watchlistId: wl.id,
+        watchlistNome: wl.nome,
+        matches,
+      });
+    }
+  }
 
   // 7. Finance & NF-e (STRICT RBAC: NEVER show to "tecnico")
   const financeAndNfe: DigestActionItem[] = [];
@@ -448,11 +575,17 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
       analysisSubTab: "equipe-arquivos" as AnalysisSubTab,
     }));
 
+  const watchlistMatchesTotal = watchlistDigestGroups.reduce(
+    (acc, g) => acc + g.matches.length,
+    0
+  );
+
   const totalCount =
     sessionsAndDeadlines.length +
     tendersQueue.length +
     complianceDocsAlerts.length +
     radarItems.length +
+    watchlistMatchesTotal +
     financeAndNfe.length +
     warrantiesAndDeliveries.length +
     unreadMentions.length;
@@ -464,6 +597,7 @@ export function buildDailyDigest(input: BuildDailyDigestInput): DailyDigestPaylo
     complianceDocs: complianceDocsAlerts,
     radarCount: matchedRadarOpps.length,
     radarItems,
+    watchlistDigestGroups,
     financeAndNfe,
     warrantiesAndDeliveries,
     unreadMentions,
@@ -492,6 +626,22 @@ export function formatDailyDigestExternalText(digest: DailyDigestPayload): {
   pushSection("Licitações na Fila", digest.tendersQueue);
   pushSection("Certidões e Habilitação", digest.complianceDocs);
   pushSection("Radar PNCP", digest.radarItems);
+
+  if (digest.watchlistDigestGroups && digest.watchlistDigestGroups.length > 0) {
+    lines.push(`• Boletim Diário por Watchlist (${digest.watchlistDigestGroups.length}):`);
+    for (const grp of digest.watchlistDigestGroups.slice(0, 5)) {
+      lines.push(`  [${grp.watchlistNome}] — ${grp.matches.length} oportunidade(s):`);
+      for (const m of grp.matches.slice(0, 3)) {
+        const uasgTag = m.uasg ? ` | UASG ${m.uasg}` : "";
+        const sessTag = m.dataSessao ? ` | Sessão: ${m.dataSessao.slice(0, 16)}` : "";
+        const linkTag = m.linkPncp ? ` | ${m.linkPncp}` : "";
+        lines.push(
+          `    - ${m.orgao} (${m.uf})${uasgTag}${sessTag} | Aderência ${m.adherenceScore}/100 | ${m.objeto.slice(0, 90)}${linkTag}`
+        );
+      }
+    }
+  }
+
   pushSection("Financeiro e NF-e", digest.financeAndNfe);
   pushSection("Garantias e Entregas", digest.warrantiesAndDeliveries);
   pushSection("Menções", digest.unreadMentions);

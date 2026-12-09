@@ -13,7 +13,11 @@ import {
 import { formatCurrency, getPortalFeeConfig } from "../data/seed";
 import { exportProposalAsDocxBlob } from "../lib/docxExport";
 import { getGuaranteeCostForTarget } from "../lib/financialGuarantees";
-import { computeTenderProfitabilityOverview } from "../lib/pricingEngine";
+import {
+  buildTenderFeasibilityMemory,
+  computeTenderProfitabilityOverview,
+} from "../lib/pricingEngine";
+import { FeasibilityBreakdownPanel } from "./FeasibilityBreakdownPanel";
 import type {
   ActiveRole,
   CommercialProposalRecord,
@@ -128,6 +132,34 @@ export function ProposalsMarginView({
       simDespesaOpPerc,
       effectiveGuaranteeCost
     );
+  }, [
+    activeTender,
+    effectiveGuaranteeCost,
+    globalParams.custoFixoPerc,
+    globalParams.defaultImposto,
+    globalParams.defaultMargem,
+    isTecnico,
+    overridePrices,
+    portalFeeConfig,
+    simDespesaOpPerc,
+    simImpostoPerc,
+    simMargemPerc,
+  ]);
+
+  const feasibilityMemory = useMemo(() => {
+    if (!activeTender || isTecnico) return null;
+    return buildTenderFeasibilityMemory({
+      tender: activeTender,
+      defaultImposto: globalParams.defaultImposto,
+      defaultMargem: globalParams.defaultMargem,
+      portalFeeConfig,
+      custoFixoEmpresaPerc: Number(globalParams.custoFixoPerc) || 0,
+      overrideUnitPrices: overridePrices,
+      overrideImpostoPerc: simImpostoPerc,
+      overrideMargemPerc: simMargemPerc,
+      overrideDespesaOpPerc: simDespesaOpPerc,
+      custoGarantiasTotal: effectiveGuaranteeCost,
+    });
   }, [
     activeTender,
     effectiveGuaranteeCost,
@@ -602,6 +634,17 @@ export function ProposalsMarginView({
                 </table>
               </div>
             </div>
+
+            {feasibilityMemory && (
+              <FeasibilityBreakdownPanel
+                activeRole={activeRole}
+                tender={activeTender}
+                company={company}
+                memory={feasibilityMemory}
+                cenarioNome={cenarioNome}
+                onNotifyToast={onNotifyToast}
+              />
+            )}
 
             {/* SAVED SIMULATIONS HISTORY */}
             {marginSimulations.length > 0 && (

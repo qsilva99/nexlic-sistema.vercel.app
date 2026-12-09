@@ -43,9 +43,13 @@ import {
   X,
 } from "lucide-react";
 import { ROLE_LABELS, TAB_TITLES } from "../data/seed";
+import { hasUnreadSystemUpdates, subscribeSystemUpdatesSeen } from "../data/systemUpdates";
 import {
   AI_SERVER_UNREACHABLE_MSG,
+  AI_SERVICE_UNAVAILABLE_MSG,
   checkAiHealth,
+  getLongAiCallCount,
+  subscribeLongAiCalls,
   type AiHealthStatus,
 } from "../lib/safeApiFetch";
 import type { ActiveRole, CompanyProfile, EmpresaOption, RbacUser, TabId } from "../types";
@@ -131,7 +135,10 @@ export function TopHeader({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
   const [checkingAiHealth, setCheckingAiHealth] = useState(false);
+  const [longAiInFlight, setLongAiInFlight] = useState<boolean>(() => getLongAiCallCount() > 0);
   const aiHealthRef = useRef<AiHealthStatus | null>(null);
+  const consecutiveHealthFailuresRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -139,18 +146,39 @@ export function TopHeader({
     aiHealthRef.current = aiHealth;
   }, [aiHealth]);
 
+  useEffect(() => {
+    return subscribeLongAiCalls((count) => {
+      setLongAiInFlight(count > 0);
+    });
+  }, []);
+
+  const applyHealthResult = (next: AiHealthStatus, manual = false): boolean => {
+    if (next.serverReachable) {
+      consecutiveHealthFailuresRef.current = 0;
+      setAiHealth(next);
+      return true;
+    }
+
+    if (next.htmlReturned) {
+      consecutiveHealthFailuresRef.current = 3;
+      setAiHealth(next);
+      return true;
+    }
+
+    consecutiveHealthFailuresRef.current += 1;
+    // Só considera servidor fora do ar após 3 falhas seguidas (ou confirmação manual após falhas)
+    if (consecutiveHealthFailuresRef.current >= 3 || (manual && !aiHealthRef.current?.serverReachable)) {
+      setAiHealth(next);
+      return true;
+    }
+    return false;
+  };
+
   const refreshAiHealth = async (manual = false) => {
     setCheckingAiHealth(true);
     try {
-      const next = await checkAiHealth({ retries: manual ? 2 : 1, retryDelayMs: 500 });
-      // Evita que oscilação momentânea derrube o indicador se antes estava online sem resposta HTML
-      if (aiHealthRef.current?.online && !next.online && !next.htmlReturned && !manual) {
-        await new Promise((r) => setTimeout(r, 1200));
-        const confirmed = await checkAiHealth({ retries: 1, retryDelayMs: 500 });
-        setAiHealth(confirmed);
-        return;
-      }
-      setAiHealth(next);
+      const next = await checkAiHealth({ retries: 0, timeoutMs: 10_000, deep: true });
+      applyHealthResult(next, manual);
     } finally {
       setCheckingAiHealth(false);
     }
@@ -158,25 +186,57 @@ export function TopHeader({
 
   useEffect(() => {
     let active = true;
+
+    const clearPendingRetry = () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+
     const runCheck = async () => {
-      const next = await checkAiHealth({ retries: 1, retryDelayMs: 450 });
       if (!active) return;
-      if (aiHealthRef.current?.online && !next.online && !next.htmlReturned) {
-        await new Promise((r) => setTimeout(r, 1200));
-        if (!active) return;
-        const confirmed = await checkAiHealth({ retries: 1, retryDelayMs: 450 });
-        if (active) setAiHealth(confirmed);
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
       }
-      setAiHealth(next);
+      const next = await checkAiHealth({ retries: 0, timeoutMs: 10_000, deep: true });
+      if (!active) return;
+
+      const settled = applyHealthResult(next, false);
+      if (!settled) {
+        // Falha 1 ou 2: aguarda 15s antes da próxima tentativa sem exibir banner ainda
+        clearPendingRetry();
+        retryTimerRef.current = window.setTimeout(() => {
+          void runCheck();
+        }, 15_000);
+      }
     };
+
     void runCheck();
-    const timer = window.setInterval(() => {
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void runCheck();
     }, 60_000);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void runCheck();
+    };
+    const handleOnline = () => {
+      void runCheck();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    window.addEventListener("online", handleOnline);
+
     return () => {
       active = false;
-      window.clearInterval(timer);
+      clearPendingRetry();
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      window.removeEventListener("online", handleOnline);
     };
   }, []);
 
@@ -407,13 +467,15 @@ export function TopHeader({
                 void refreshAiHealth(true);
               }}
               title={
-                aiHealth.online
-                  ? `Servidor Express & IA online${aiHealth.geminiModel ? ` (${aiHealth.geminiModel})` : ""}${aiHealth.message ? ` • ${aiHealth.message}` : ""} • Clique para atualizar`
+                aiHealth.serverReachable
+                  ? aiHealth.aiAvailable
+                    ? `Servidor Express & IA online${aiHealth.geminiModel ? ` (${aiHealth.geminiModel})` : ""}${aiHealth.message ? ` • ${aiHealth.message}` : ""} • Clique para atualizar`
+                    : aiHealth.message || AI_SERVICE_UNAVAILABLE_MSG
                   : aiHealth.message || AI_SERVER_UNREACHABLE_MSG
               }
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition whitespace-nowrap cursor-pointer disabled:opacity-70 ${
-                aiHealth.online
-                  ? aiHealth.aiConfigured && !(aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0)
+                aiHealth.serverReachable
+                  ? aiHealth.aiAvailable && !(aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0)
                     ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
                     : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"
                   : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100"
@@ -421,21 +483,25 @@ export function TopHeader({
             >
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  aiHealth.online
-                    ? aiHealth.aiConfigured && !(aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0)
+                  aiHealth.serverReachable
+                    ? aiHealth.aiAvailable && !(aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0)
                       ? "bg-emerald-500"
                       : "bg-amber-500"
                     : "bg-rose-500 animate-pulse"
                 }`}
               />
               <span className="hidden sm:inline">
-                {aiHealth.online
-                  ? aiHealth.aiConfigured
-                    ? "Servidor de IA: online"
-                    : "IA: configurar Secret"
-                  : "Servidor de IA: offline"}
+                {aiHealth.serverReachable
+                  ? aiHealth.aiAvailable
+                    ? "Servidor & IA: online"
+                    : aiHealth.aiConfigured
+                      ? "Servidor ON • IA indisponível"
+                      : "Servidor ON • IA sem chave"
+                  : "Servidor fora do ar"}
               </span>
-              <span className="sm:hidden">IA: {aiHealth.online ? "on" : "off"}</span>
+              <span className="sm:hidden">
+                {aiHealth.serverReachable ? (aiHealth.aiAvailable ? "IA: on" : "IA: alerta") : "Srv: off"}
+              </span>
             </button>
           )}
 
@@ -559,8 +625,8 @@ export function TopHeader({
           )}
         </div>
       )}
-      {/* AVISO CLARO QUANDO SERVIDOR ESTIVER OFFLINE OU COM SECRETS AUSENTES */}
-      {aiHealth && !aiHealth.online && (
+      {/* AVISO CLARO QUANDO SERVIDOR ESTIVER FORA DO AR (oculto durante chamada longa de IA) */}
+      {!longAiInFlight && aiHealth && !aiHealth.serverReachable && (
         <div className="px-4 sm:px-6 lg:px-8 py-1.5 bg-rose-50 border-t border-rose-200 text-rose-900 text-[11px] flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 font-semibold">
             <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
@@ -576,15 +642,19 @@ export function TopHeader({
           </button>
         </div>
       )}
-      {aiHealth &&
-        aiHealth.online &&
-        ((aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0) ||
+      {!longAiInFlight &&
+        aiHealth &&
+        aiHealth.serverReachable &&
+        (!aiHealth.aiAvailable ||
+          (aiHealth.missingEnvVars && aiHealth.missingEnvVars.length > 0) ||
           (aiHealth.supabaseKeyDiagnostics as { connection?: { status?: string } } | undefined)?.connection?.status === "invalid_key") && (
           <div className="px-4 sm:px-6 lg:px-8 py-1.5 bg-amber-50 border-t border-amber-200 text-amber-950 text-[11px] flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-semibold">
               <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               {aiHealth.message ||
-                `Backend Express conectado, porém faltam Secrets no servidor: ${(aiHealth.missingEnvVars || []).join(", ")}.`}
+                (!aiHealth.aiAvailable
+                  ? AI_SERVICE_UNAVAILABLE_MSG
+                  : `Servidor no ar, porém faltam Secrets no servidor: ${(aiHealth.missingEnvVars || []).join(", ")}.`)}
             </span>
             <button
               type="button"
@@ -592,7 +662,7 @@ export function TopHeader({
               onClick={() => void refreshAiHealth(true)}
               className="text-[11px] font-bold underline text-amber-900 hover:text-amber-950 cursor-pointer disabled:opacity-60"
             >
-              {checkingAiHealth ? "Verificando..." : "Reverificar Secrets"}
+              {checkingAiHealth ? "Verificando..." : "Reverificar servidor"}
             </button>
           </div>
         )}
@@ -643,6 +713,15 @@ export function Sidebar({
   onCloseMobile,
   onSelectTab,
 }: SidebarProps) {
+  const [unreadUpdates, setUnreadUpdates] = useState<boolean>(() => hasUnreadSystemUpdates());
+
+  useEffect(() => {
+    setUnreadUpdates(hasUnreadSystemUpdates());
+    return subscribeSystemUpdatesSeen(() => {
+      setUnreadUpdates(hasUnreadSystemUpdates());
+    });
+  }, [activeTab]);
+
   const visaoGeralItems: NavItemConfig[] = [
     {
       id: "dashboard",
@@ -656,10 +735,18 @@ export function Sidebar({
       label: "Esteira 360°",
       icon: GitBranch,
     },
+    {
+      id: "atualizacoes",
+      label: "Atualizações",
+      icon: Bell,
+      badge: unreadUpdates ? "Novo" : undefined,
+      badgeAccent: "blue",
+    },
   ];
 
   const licitacoesItems: NavItemConfig[] = [
     { id: "radar", label: "Radar", icon: Search },
+    { id: "analise-cnpj", label: "Análise de CNPJ", icon: FileCheck },
     { id: "analisador", label: "Analisador de Editais", icon: Sparkles },
     { id: "analisador-oferta", label: "Analisador de Ofertas", icon: FileSearch },
     { id: "gestao-risco", label: "Gestão de Riscos", icon: ShieldAlert },

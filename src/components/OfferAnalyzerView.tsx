@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -10,11 +10,15 @@ import {
   FileText,
   GitCompare,
   History,
+  Image as ImageIcon,
+  Layers,
   Link2,
   Loader2,
   Package,
   Printer,
   Quote,
+  RotateCcw,
+  ScanText,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -23,16 +27,27 @@ import {
   Upload,
 } from "lucide-react";
 import { formatCurrency } from "../data/seed";
+import { EditalAskCopilot } from "./EditalAskCopilot";
 import { extractReadableTextFromUploadFile } from "../lib/docxTextReader";
-import { evaluateEditalCrossCheck } from "../lib/editalCrossCheck";
-import { AI_LONG_PROCESSING_HINT, safeParseApiResponse } from "../lib/safeApiFetch";
+import {
+  compareEditalVsPortalDescriptions,
+  evaluateEditalCrossCheck,
+} from "../lib/editalCrossCheck";
+import { printElementById } from "../lib/printArea";
+import {
+  AI_LONG_PROCESSING_HINT,
+  beginLongAiCall,
+  safeParseApiResponse,
+} from "../lib/safeApiFetch";
 import type {
   ActiveRole,
   ComplianceDoc,
+  EditalPortalDivergenceRow,
   FinancialRecord,
   InventoryItem,
   OfferAnalysisRecord,
   OfferAnalysisVerdict,
+  RankedEditalLot,
   Supplier,
   Tender,
 } from "../types";
@@ -156,6 +171,8 @@ export function OfferAnalyzerView({
   const [rawText, setRawText] = useState("");
   const [pdfFileName, setPdfFileName] = useState("");
   const [pdfBase64, setPdfBase64] = useState("");
+  const [imageBase64, setImageBase64] = useState("");
+  const [uploadMimeType, setUploadMimeType] = useState("");
   const [pncpInput, setPncpInput] = useState("");
   const [pncpPreview, setPncpPreview] = useState<{
     numeroControlePNCP: string;
@@ -179,12 +196,34 @@ export function OfferAnalyzerView({
   const [loadingPncp, setLoadingPncp] = useState(false);
   const [pdfReading, setPdfReading] = useState(false);
   const [analyzingMode, setAnalyzingMode] = useState<AnalyzerActionMode | null>(null);
+  const [lastAttemptedMode, setLastAttemptedMode] = useState<AnalyzerActionMode>("completa");
+  const [jobProgress, setJobProgress] = useState<{
+    stage: string;
+    progressPct: number;
+    detailMessage?: string;
+  } | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
   const [activeAnalysis, setActiveAnalysis] = useState<OfferAnalysisRecord | null>(
     analyses[0] || null
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [forceReanalyze, setForceReanalyze] = useState(false);
+  const [portalCompareText, setPortalCompareText] = useState("");
+  const [aiCompareLoading, setAiCompareLoading] = useState(false);
+  const [customDivergenceRows, setCustomDivergenceRows] = useState<
+    EditalPortalDivergenceRow[] | null
+  >(null);
+
+  useEffect(() => {
+    setCustomDivergenceRows(null);
+  }, [activeAnalysis?.id]);
+
+  const pollAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    return () => {
+      pollAbortRef.current?.abort();
+    };
+  }, []);
 
   // Filtros do Histórico
   const [historySearch, setHistorySearch] = useState("");
@@ -197,12 +236,12 @@ export function OfferAnalyzerView({
 
   const formatAnalyzerError = (err: unknown, fallbackMsg: string): string => {
     if (err instanceof DOMException && err.name === "AbortError") {
-      return "A análise excedeu o tempo limite (140s). Tente um PDF menor, divida o documento ou cole apenas os trechos principais do edital.";
+      return "O envio ou a análise excedeu o tempo esperado ou foi interrompido. Tente novamente ou divida o PDF em partes menores.";
     }
     const raw = err instanceof Error ? err.message : String(err || "");
     if (!raw.trim()) return fallbackMsg;
     if (/failed to fetch|networkerror|load failed/i.test(raw)) {
-      return "Falha de comunicação com o servidor ao enviar o edital. Verifique sua conexão e se o servidor Express está online.";
+      return "Falha de comunicação com o servidor ao enviar ou acompanhar o edital. Verifique sua conexão e tente novamente.";
     }
     return raw;
   };
@@ -232,6 +271,8 @@ export function OfferAnalyzerView({
         setRawText(extracted);
         setPdfFileName(file.name);
         setPdfBase64("");
+        setImageBase64("");
+        setUploadMimeType("");
         setSourceMode("texto");
         onNotifyToast?.(`Texto extraído de "${file.name}" e carregado para análise.`, "success");
       } catch (err) {
@@ -243,14 +284,33 @@ export function OfferAnalyzerView({
     }
 
     const isPdf = lower.endsWith(".pdf") || file.type === "application/pdf";
-    if (!isPdf) {
-      setErrorMsg("Tipo de arquivo não suportado. Envie apenas PDF, DOCX ou TXT.");
+    const isImage =
+      file.type.startsWith("image/") ||
+      lower.endsWith(".png") ||
+      lower.endsWith(".jpg") ||
+      lower.endsWith(".jpeg") ||
+      lower.endsWith(".webp");
+
+    if (!isPdf && !isImage) {
+      setErrorMsg("Tipo de arquivo não suportado. Envie PDF, PNG, JPG, WEBP, DOCX ou TXT.");
       return;
     }
 
     setPdfReading(true);
     setPdfFileName(file.name);
     setPdfBase64("");
+    setImageBase64("");
+    const inferredMime =
+      file.type ||
+      (lower.endsWith(".png")
+        ? "image/png"
+        : lower.endsWith(".webp")
+          ? "image/webp"
+          : isImage
+            ? "image/jpeg"
+            : "application/pdf");
+    setUploadMimeType(inferredMime);
+
     const reader = new FileReader();
     reader.onload = () => {
       const encoded = typeof reader.result === "string" ? reader.result : "";
@@ -258,22 +318,29 @@ export function OfferAnalyzerView({
       if (!encoded || !encoded.includes(",")) {
         setPdfFileName("");
         setPdfBase64("");
-        setErrorMsg("Não foi possível ler o conteúdo do PDF selecionado. Tente reexportar o arquivo.");
+        setImageBase64("");
+        setErrorMsg("Não foi possível ler o conteúdo do arquivo selecionado. Tente reexportar o arquivo.");
         return;
       }
-      setPdfBase64(encoded);
+      if (isImage) {
+        setImageBase64(encoded);
+      } else {
+        setPdfBase64(encoded);
+      }
     };
     reader.onerror = () => {
       setPdfReading(false);
       setPdfFileName("");
       setPdfBase64("");
-      setErrorMsg("Falha ao ler o arquivo PDF do dispositivo. Verifique permissões ou se o arquivo não está corrompido.");
+      setImageBase64("");
+      setErrorMsg("Falha ao ler o arquivo do dispositivo. Verifique permissões ou se o arquivo não está corrompido.");
     };
     reader.onabort = () => {
       setPdfReading(false);
       setPdfFileName("");
       setPdfBase64("");
-      setErrorMsg("A leitura do arquivo PDF foi interrompida.");
+      setImageBase64("");
+      setErrorMsg("A leitura do arquivo foi interrompida.");
     };
     reader.readAsDataURL(file);
   };
@@ -319,14 +386,14 @@ export function OfferAnalyzerView({
 
     const hasInputForMode =
       (sourceMode === "texto" && rawText.trim().length >= 25) ||
-      (sourceMode === "pdf" && Boolean(pdfBase64)) ||
+      (sourceMode === "pdf" && Boolean(pdfBase64 || imageBase64)) ||
       (sourceMode === "pncp" && Boolean(pncpInput.trim()));
 
     if (!hasInputForMode) {
       if (sourceMode === "texto") {
         setErrorMsg("Cole pelo menos um trecho descritivo do edital ou aviso de contratação (mín. 25 caracteres).");
       } else if (sourceMode === "pdf") {
-        setErrorMsg("Selecione um arquivo PDF válido do edital antes de analisar.");
+        setErrorMsg("Selecione um PDF (inclusive escaneado) ou imagem (PNG/JPG/WEBP) do edital antes de analisar.");
       } else {
         setErrorMsg("Informe o link do PNCP ou o número de controle PNCP.");
       }
@@ -366,7 +433,22 @@ export function OfferAnalyzerView({
       }
     }
 
+    setLastAttemptedMode(mode);
     setAnalyzingMode(mode);
+    setJobProgress({
+      stage: sourceMode === "pdf" ? "lendo PDF" : "analisando",
+      progressPct: 8,
+      detailMessage:
+        sourceMode === "pdf"
+          ? "Enviando PDF e iniciando leitura no servidor..."
+          : "Iniciando análise do edital com IA...",
+    });
+
+    pollAbortRef.current?.abort();
+    const jobController = new AbortController();
+    pollAbortRef.current = jobController;
+    const endLongAi = beginLongAiCall();
+
     try {
       let summary = pncpPreview;
 
@@ -413,13 +495,22 @@ export function OfferAnalyzerView({
               companyContextSummary,
             }
           : sourceMode === "pdf"
-            ? {
-                sourceType: "pdf",
-                actionMode: mode,
-                pdfBase64,
-                fileName: pdfFileName,
-                companyContextSummary,
-              }
+            ? imageBase64
+              ? {
+                  sourceType: "imagem",
+                  actionMode: mode,
+                  imageBase64,
+                  imageMimeType: uploadMimeType || "image/png",
+                  fileName: pdfFileName,
+                  companyContextSummary,
+                }
+              : {
+                  sourceType: "pdf",
+                  actionMode: mode,
+                  pdfBase64,
+                  fileName: pdfFileName,
+                  companyContextSummary,
+                }
             : {
                 sourceType: "texto",
                 actionMode: mode,
@@ -427,8 +518,7 @@ export function OfferAnalyzerView({
                 companyContextSummary,
               };
 
-      const controller = new AbortController();
-      const timeoutTimer = window.setTimeout(() => controller.abort(), 140_000);
+      const startTimer = window.setTimeout(() => jobController.abort(), 60_000);
       let resp: Response;
       try {
         resp = await doApiFetch("/api/offer-analyzer/analyze", {
@@ -437,28 +527,121 @@ export function OfferAnalyzerView({
             "Content-Type": "application/json",
           },
           body: JSON.stringify(payload),
-          signal: controller.signal,
+          signal: jobController.signal,
         });
       } finally {
-        window.clearTimeout(timeoutTimer);
+        window.clearTimeout(startTimer);
       }
-      const parsedResp = await safeParseApiResponse<{
+
+      const initialParsed = await safeParseApiResponse<{
+        jobId?: string;
+        status?: "queued" | "running" | "completed" | "failed";
+        stage?: string;
+        progressPct?: number;
+        detailMessage?: string;
         analysis?: Record<string, unknown>;
         error?: string;
       }>(resp, {
-        requiredFields: ["analysis"],
-        defaultError: "Falha ao analisar edital no servidor de IA.",
+        defaultError: "Falha ao iniciar análise do edital no servidor de IA.",
       });
-      if (!parsedResp.analysis) {
+
+      let resolvedAnalysis = initialParsed.analysis;
+
+      if (!resolvedAnalysis && initialParsed.jobId) {
+        const jobId = initialParsed.jobId;
+        const pollDeadline = Date.now() + 5 * 60 * 1000;
+        let transientPollErrors = 0;
+
+        setJobProgress({
+          stage: initialParsed.stage || "lendo PDF",
+          progressPct: Number(initialParsed.progressPct) || 12,
+          detailMessage: initialParsed.detailMessage || "Processando análise em segundo plano...",
+        });
+
+        while (!resolvedAnalysis) {
+          if (jobController.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          if (Date.now() > pollDeadline) {
+            throw new Error(
+              "A análise do edital excedeu 5 minutos em fila. Tente dividir o PDF ou enviar apenas o Termo de Referência."
+            );
+          }
+
+          await new Promise<void>((resolve, reject) => {
+            const t = window.setTimeout(() => {
+              jobController.signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, 2500);
+            const onAbort = () => {
+              window.clearTimeout(t);
+              reject(new DOMException("Aborted", "AbortError"));
+            };
+            jobController.signal.addEventListener("abort", onAbort, { once: true });
+          });
+
+          let statusResp: Response;
+          try {
+            statusResp = await doApiFetch(`/api/ai/jobs/${encodeURIComponent(jobId)}`, {
+              signal: jobController.signal,
+            });
+          } catch (netErr) {
+            if (netErr instanceof DOMException && netErr.name === "AbortError") throw netErr;
+            transientPollErrors += 1;
+            if (transientPollErrors >= 4) {
+              throw netErr;
+            }
+            continue;
+          }
+
+          if (statusResp.status >= 500 && transientPollErrors < 3) {
+            transientPollErrors += 1;
+            continue;
+          }
+          transientPollErrors = 0;
+
+          const statusParsed = await safeParseApiResponse<{
+            jobId: string;
+            status: "queued" | "running" | "completed" | "failed";
+            stage?: string;
+            progressPct?: number;
+            detailMessage?: string;
+            analysis?: Record<string, unknown>;
+            error?: string;
+          }>(statusResp, {
+            defaultError: "Falha ao consultar o andamento da análise no servidor.",
+          });
+
+          setJobProgress({
+            stage: statusParsed.stage || "analisando",
+            progressPct: Number(statusParsed.progressPct) || 40,
+            detailMessage: statusParsed.detailMessage,
+          });
+
+          if (statusParsed.status === "failed") {
+            throw new Error(statusParsed.error || "Não foi possível concluir a análise do edital.");
+          }
+          if (statusParsed.status === "completed") {
+            resolvedAnalysis = statusParsed.analysis;
+            if (!resolvedAnalysis) {
+              throw new Error("A IA concluiu o processamento, mas retornou resposta incompleta. Tente de novo.");
+            }
+          }
+        }
+      }
+
+      if (!resolvedAnalysis) {
         throw new Error("A IA devolveu uma resposta incompleta. Tente de novo.");
       }
 
-      const a = parsedResp.analysis;
+      const a = resolvedAnalysis;
+      const resolvedSourceType: OfferAnalysisRecord["sourceType"] =
+        sourceMode === "pdf" && imageBase64 ? "imagem" : sourceMode;
       const record: OfferAnalysisRecord = {
         id: `offer-${Date.now()}`,
         createdAt: new Date().toISOString(),
         createdBy: currentUserName,
-        sourceType: sourceMode,
+        sourceType: resolvedSourceType,
         actionMode: mode,
         pncpControl: summary?.numeroControlePNCP,
         pncpUrl: summary?.linkPncp,
@@ -518,6 +701,21 @@ export function OfferAnalyzerView({
             ? (a.veredito as OfferAnalysisVerdict)
             : "AVALIAR COM CAUTELA",
         justificativaVeredito: String(a.justificativaVeredito || ""),
+        vereditoTriage:
+          a.vereditoTriage === "SIM" || a.vereditoTriage === "NÃO"
+            ? (a.vereditoTriage as "SIM" | "NÃO")
+            : a.veredito === "SIM"
+              ? "SIM"
+              : a.veredito === "NÃO RECOMENDADO"
+                ? "NÃO"
+                : undefined,
+        ocrApplied: Boolean(a.ocrApplied),
+        lotesRanqueados: Array.isArray(a.lotesRanqueados)
+          ? (a.lotesRanqueados as RankedEditalLot[])
+          : undefined,
+        comparacaoPortal: Array.isArray(a.comparacaoPortal)
+          ? (a.comparacaoPortal as EditalPortalDivergenceRow[])
+          : undefined,
       };
 
       setActiveAnalysis(record);
@@ -530,10 +728,18 @@ export function OfferAnalyzerView({
       };
       onNotifyToast?.(labelMap[mode], "success");
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError" && pollAbortRef.current !== jobController) {
+        return;
+      }
       const msg = formatAnalyzerError(err, "Erro inesperado ao analisar oferta.");
       setErrorMsg(msg);
       onNotifyToast?.(msg, "error");
     } finally {
+      endLongAi();
+      if (pollAbortRef.current === jobController) {
+        pollAbortRef.current = null;
+      }
+      setJobProgress(null);
       setAnalyzingMode(null);
     }
   };
@@ -745,7 +951,7 @@ export function OfferAnalyzerView({
                 : "bg-slate-50 text-slate-700 border-slate-300"
             }`}
           >
-            <Upload className="w-3.5 h-3.5" /> Enviar PDF / DOCX / TXT
+            <Upload className="w-3.5 h-3.5" /> Enviar PDF / Imagem / DOCX
           </button>
           <button
             type="button"
@@ -778,15 +984,19 @@ export function OfferAnalyzerView({
         {sourceMode === "pdf" && (
           <div className="space-y-2">
             <label className="block p-5 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-center cursor-pointer space-y-1">
-              <Upload className="w-6 h-6 text-[#005FCC] mx-auto" />
+              <div className="flex items-center justify-center gap-2 text-[#005FCC]">
+                <Upload className="w-6 h-6" />
+                <ImageIcon className="w-5 h-5 text-slate-500" />
+              </div>
               <span className="block text-xs font-bold text-slate-800">
                 {pdfReading
                   ? `Carregando "${pdfFileName}"...`
-                  : pdfFileName || "Clique para enviar o PDF, DOCX ou TXT do Edital (máx. 10 MB)"}
+                  : pdfFileName ||
+                    "Clique para enviar PDF (inclusive escaneado c/ OCR), Imagem (PNG/JPG/WEBP), DOCX ou TXT (máx. 10 MB)"}
               </span>
               <input
                 type="file"
-                accept="application/pdf,.pdf,.docx,.txt,text/plain"
+                accept="application/pdf,.pdf,.docx,.txt,text/plain,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
                 onChange={(e) => void handlePdfUpload(e)}
                 className="hidden"
               />
@@ -834,15 +1044,42 @@ export function OfferAnalyzerView({
         )}
 
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800">
-            {errorMsg}
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex-1 min-w-[200px]">{errorMsg}</span>
+            <button
+              type="button"
+              disabled={analyzing || pdfReading}
+              onClick={() => void runAnalysisWithMode(lastAttemptedMode)}
+              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Tentar de novo
+            </button>
           </div>
         )}
 
         {analyzing && (
-          <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-[#005FCC] flex items-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            <span>{AI_LONG_PROCESSING_HINT}</span>
+          <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-[#005FCC] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2 font-bold">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>
+                  Etapa: {jobProgress?.stage ? jobProgress.stage.toUpperCase() : "ANALISANDO"}
+                  {jobProgress?.detailMessage ? ` — ${jobProgress.detailMessage}` : ""}
+                </span>
+              </span>
+              {jobProgress && (
+                <span className="tabular-nums font-extrabold">{jobProgress.progressPct}%</span>
+              )}
+            </div>
+            {jobProgress && (
+              <div className="w-full h-1.5 rounded-full bg-blue-100 overflow-hidden">
+                <div
+                  className="h-full bg-[#0077FF] transition-all duration-500"
+                  style={{ width: `${Math.max(5, Math.min(100, jobProgress.progressPct))}%` }}
+                />
+              </div>
+            )}
+            <p className="text-[11px] font-medium text-blue-800/80">{AI_LONG_PROCESSING_HINT}</p>
           </div>
         )}
 
@@ -917,7 +1154,7 @@ export function OfferAnalyzerView({
 
       {/* RESULTADO DA ANÁLISE ATIVA */}
       {activeAnalysis && (
-        <div className="space-y-5">
+        <div id="offer-analyzer-printable" className="space-y-5">
           {(() => {
             const vStyle = getVerdictStyle(activeAnalysis.veredito);
             return (
@@ -927,6 +1164,22 @@ export function OfferAnalyzerView({
                     <span className={`px-3 py-1 rounded-lg text-xs font-extrabold ${vStyle.badge}`}>
                       Veredito: {activeAnalysis.veredito}
                     </span>
+                    {activeAnalysis.vereditoTriage && (
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold ${
+                          activeAnalysis.vereditoTriage === "SIM"
+                            ? "bg-emerald-100 border-emerald-300 text-emerald-900"
+                            : "bg-rose-100 border-rose-300 text-rose-900"
+                        }`}
+                      >
+                        Triagem Ampla: {activeAnalysis.vereditoTriage}
+                      </span>
+                    )}
+                    {activeAnalysis.ocrApplied && (
+                      <span className="px-2.5 py-1 rounded-lg bg-blue-100 border border-blue-300 text-[#005FCC] text-xs font-bold inline-flex items-center gap-1">
+                        <ScanText className="w-3.5 h-3.5" /> OCR Multimodal aplicado
+                      </span>
+                    )}
                     <span className="px-2.5 py-1 rounded-lg bg-white/80 border border-slate-200 text-xs font-bold text-slate-800">
                       {activeAnalysis.modalidade}
                     </span>
@@ -937,7 +1190,7 @@ export function OfferAnalyzerView({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 no-print">
                     <button
                       type="button"
                       onClick={() => handleExportDossierTxt(activeAnalysis)}
@@ -947,7 +1200,12 @@ export function OfferAnalyzerView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={() =>
+                        printElementById(
+                          "offer-analyzer-printable",
+                          `Parecer Analisador de Ofertas — ${activeAnalysis.numeroPregao}`
+                        )
+                      }
                       className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Printer className="w-3.5 h-3.5" /> Imprimir / PDF
@@ -1066,6 +1324,52 @@ export function OfferAnalyzerView({
                   </ul>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* LOTES RANQUEADOS POR ADERÊNCIA E PRIORIDADE */}
+          {activeAnalysis.lotesRanqueados && activeAnalysis.lotesRanqueados.length > 0 && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#005FCC]" />
+                  Lotes / Grupos Ranqueados na Triagem ({activeAnalysis.lotesRanqueados.length})
+                </h3>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Priorização automática para foco comercial
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {activeAnalysis.lotesRanqueados.map((lote, idx) => {
+                  const prioCls =
+                    lote.prioridade === "Alta"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : lote.prioridade === "Média"
+                        ? "bg-amber-50 border-amber-200 text-amber-900"
+                        : "bg-slate-100 border-slate-200 text-slate-600";
+                  return (
+                    <div
+                      key={`${lote.loteNumero}-${idx}`}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-slate-900">Lote {lote.loteNumero}</strong>
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${prioCls}`}>
+                          Prioridade {lote.prioridade} · {lote.aderenciaPerc}%
+                        </span>
+                      </div>
+                      <p className="font-semibold text-slate-800">{lote.titulo}</p>
+                      <p className="text-[11px] text-slate-600">{lote.motivo}</p>
+                      <div className="pt-1 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                        <span>{lote.itensCount} item(ns)</span>
+                        <strong className="text-slate-900">
+                          {lote.valorEstimado > 0 ? formatCurrency(lote.valorEstimado) : "N/I"}
+                        </strong>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -1309,6 +1613,190 @@ export function OfferAnalyzerView({
             )}
           </div>
 
+          {/* COMPARADOR LADO A LADO: DIVERGÊNCIA EDITAL × PORTAL (NOTA 1 A 5) */}
+          {(() => {
+            const pastedPortalItems = portalCompareText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter(Boolean)
+              .map((line, idx) => {
+                const m = /^(\d+)[\s).:-]+(.+)$/.exec(line);
+                return {
+                  itemNumero: m ? Number(m[1]) : idx + 1,
+                  descricao: m ? m[2].trim() : line,
+                };
+              });
+            const portalItemsFromPreview =
+              pncpPreview && pncpPreview.itens.length > 0
+                ? pncpPreview.itens.map((it) => ({
+                    itemNumero: it.numero,
+                    descricao: it.descricao,
+                    unidade: it.unidade,
+                    qtd: it.qtd,
+                  }))
+                : [];
+            const portalInputs =
+              pastedPortalItems.length > 0 ? pastedPortalItems : portalItemsFromPreview;
+            const editalInputs = (activeAnalysis.itens || []).map((it) => ({
+              itemNumero: it.numero,
+              descricao: it.descricao,
+              unidade: it.unidade,
+              qtd: it.qtd,
+            }));
+            const rows: EditalPortalDivergenceRow[] =
+              customDivergenceRows ||
+              (portalInputs.length > 0 && editalInputs.length > 0
+                ? compareEditalVsPortalDescriptions(editalInputs, portalInputs)
+                : activeAnalysis.comparacaoPortal || []);
+
+            const criticalRows = rows.filter((r) => r.notaDivergencia >= 3).length;
+
+            const handleRunAiPortalCompare = async () => {
+              if (!editalInputs.length || !portalInputs.length) {
+                onNotifyToast?.(
+                  "Informe ou pré-carregue os itens publicados no Portal para comparar com o Edital.",
+                  "info"
+                );
+                return;
+              }
+              setAiCompareLoading(true);
+              try {
+                const resp = await doApiFetch("/api/ai/edital-portal-compare", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    editalItems: editalInputs,
+                    portalItems: portalInputs,
+                  }),
+                });
+                const parsed = await safeParseApiResponse<{
+                  rows?: EditalPortalDivergenceRow[];
+                }>(resp, { defaultError: "Falha ao comparar Edital × Portal com IA." });
+                if (Array.isArray(parsed.rows)) {
+                  setCustomDivergenceRows(parsed.rows);
+                  onNotifyToast?.("Comparação Edital × Portal concluída!", "success");
+                }
+              } catch (err) {
+                onNotifyToast?.(
+                  err instanceof Error ? err.message : "Erro ao comparar com IA.",
+                  "error"
+                );
+              } finally {
+                setAiCompareLoading(false);
+              }
+            };
+
+            return (
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <GitCompare className="w-4 h-4 text-[#005FCC]" />
+                      Comparador &ldquo;Divergência Edital × Portal&rdquo; (Nota 1 a 5 Lado a Lado)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Confronta a descrição oficial do Edital/TR contra o texto publicado no Portal (PNCP/Compras.gov).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiCompareLoading || editalInputs.length === 0 || portalInputs.length === 0}
+                    onClick={() => void handleRunAiPortalCompare()}
+                    className="px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 text-[#005FCC] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {aiCompareLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    Refinar Comparação com IA
+                  </button>
+                </div>
+
+                {portalItemsFromPreview.length === 0 && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Cole os itens publicados no Portal (PNCP / Compras.gov / BLL) — 1 item por linha:
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={portalCompareText}
+                      onChange={(e) => {
+                        setCustomDivergenceRows(null);
+                        setPortalCompareText(e.target.value);
+                      }}
+                      placeholder={"Ex:\n1 - Papel A4 pacote 500fl\n2 - Caneta azul"}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs"
+                    />
+                  </div>
+                )}
+
+                {criticalRows > 0 && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center gap-2 font-bold">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      Regra de ouro: cote pela descrição do Edital ({criticalRows} item(ns) com divergência nota 3 a 5).
+                    </span>
+                  </div>
+                )}
+
+                {rows.length === 0 ? (
+                  <p className="text-slate-500">
+                    Carregue um link PNCP ou cole acima a lista do Portal para visualizar o comparativo nota 1 a 5 lado a lado.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-left text-xs min-w-[700px]">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="p-2.5 w-14">Item</th>
+                          <th className="p-2.5">Descrição Oficial do Edital/TR</th>
+                          <th className="p-2.5">Descrição Publicada no Portal</th>
+                          <th className="p-2.5 w-24 text-center">Nota (1–5)</th>
+                          <th className="p-2.5">Recomendação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {rows.map((row) => {
+                          const badgeCls =
+                            row.notaDivergencia >= 4
+                              ? "bg-rose-100 text-rose-900 border-rose-300"
+                              : row.notaDivergencia === 3
+                                ? "bg-amber-100 text-amber-900 border-amber-300"
+                                : row.notaDivergencia === 2
+                                  ? "bg-blue-50 text-[#005FCC] border-blue-200"
+                                  : "bg-emerald-50 text-emerald-800 border-emerald-200";
+                          return (
+                            <tr key={`${row.itemNumero}-${row.descricaoEdital.slice(0, 12)}`}>
+                              <td className="p-2.5 font-bold tabular-nums">#{row.itemNumero}</td>
+                              <td className="p-2.5 text-slate-800 align-top">{row.descricaoEdital}</td>
+                              <td className="p-2.5 text-slate-600 align-top">{row.descricaoPortal}</td>
+                              <td className="p-2.5 text-center align-top">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded border font-extrabold tabular-nums ${badgeCls}`}
+                                >
+                                  Nota {row.notaDivergencia}/5
+                                </span>
+                              </td>
+                              <td className="p-2.5 align-top space-y-1">
+                                {row.alertaRegraOuro && (
+                                  <strong className="block text-amber-900">
+                                    Regra de ouro: cote pela descrição do Edital
+                                  </strong>
+                                )}
+                                <p className="text-slate-600">{row.recomendacao}</p>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* CHECKLIST DE HABILITAÇÃO CRUZADO COM O COFRE */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1403,6 +1891,23 @@ export function OfferAnalyzerView({
               </div>
             </div>
           )}
+
+          {/* COPILOTO INTERATIVO: PERGUNTE AO EDITAL */}
+          <EditalAskCopilot
+            contextKey={activeAnalysis.id || `${activeAnalysis.orgao}-${activeAnalysis.numeroPregao}`}
+            analiseId={activeAnalysis.id}
+            numeroPregao={activeAnalysis.numeroPregao}
+            orgao={activeAnalysis.orgao}
+            editalText={rawText}
+            pdfBase64={pdfBase64}
+            analysisRecord={activeAnalysis}
+            pncpSummary={pncpPreview}
+            currentUserName={currentUserName}
+            apiFetch={apiFetch}
+            onNotifyToast={
+              onNotifyToast ? (msg, type = "info") => onNotifyToast(msg, type) : undefined
+            }
+          />
 
           {/* COMPARADOR DE SIMILARIDADE COM LICITAÇÕES ANTERIORES */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">

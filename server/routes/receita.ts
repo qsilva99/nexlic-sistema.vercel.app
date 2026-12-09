@@ -41,6 +41,19 @@ export function createReceitaRouter(): Router {
         .filter((x): x is { nome: string; qualificacao?: string } => x !== null);
     };
 
+    const mapCnaesSecundarios = (rawCnaes: unknown): Array<{ codigo: string; descricao: string }> => {
+      if (!Array.isArray(rawCnaes)) return [];
+      return rawCnaes
+        .map((c) => {
+          const rec = (c as Record<string, unknown>) || {};
+          const codigo = String(rec.codigo ?? rec.code ?? "").trim();
+          const descricao = String(rec.descricao ?? rec.text ?? "").trim();
+          return codigo || descricao ? { codigo, descricao } : null;
+        })
+        .filter((x): x is { codigo: string; descricao: string } => x !== null)
+        .slice(0, 25);
+    };
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 9000);
     let lastUpstreamFailure: UpstreamHttpError | null = null;
@@ -84,6 +97,8 @@ export function createReceitaRouter(): Router {
           cep: String(d.cep || ""),
           telefone: String(d.ddd_telefone_1 || ""),
           email: String(d.email || ""),
+          capitalSocial: Number(d.capital_social || 0) || 0,
+          cnaesSecundarios: mapCnaesSecundarios(d.cnaes_secundarios),
           socios: mapSocios(d.qsa),
           consultadoEm,
           fonte: `Receita Federal (via BrasilAPI) — consultado em ${timestampLabel}`,
@@ -119,6 +134,8 @@ export function createReceitaRouter(): Router {
           cep: String(d.cep || ""),
           telefone: String(d.ddd_telefone_1 || ""),
           email: String(d.email || ""),
+          capitalSocial: Number(d.capital_social || 0) || 0,
+          cnaesSecundarios: mapCnaesSecundarios(d.cnaes_secundarios),
           socios: mapSocios(d.qsa),
           consultadoEm,
           fonte: `Receita Federal (via MinhaReceita) — consultado em ${timestampLabel}`,
@@ -183,6 +200,8 @@ export function createReceitaRouter(): Router {
         cep: String(rw.cep || ""),
         telefone: String(rw.telefone || ""),
         email: String(rw.email || ""),
+        capitalSocial: Number(String(rw.capital_social || "0").replace(/[^\d.,]/g, "").replace(",", ".")) || 0,
+        cnaesSecundarios: mapCnaesSecundarios(rw.atividades_secundarias),
         socios: mapSocios(rw.qsa),
         consultadoEm,
         fonte: `Receita Federal (via ReceitaWS) — consultado em ${timestampLabel}`,

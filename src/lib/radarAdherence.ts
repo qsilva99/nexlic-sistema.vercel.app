@@ -2,14 +2,20 @@ import { detectarPortalProposta, getPortalFeeConfig } from "../data/seed";
 import { diffLocalDays, todayLocalISO } from "./dates";
 import { newId } from "./ids";
 import type { PriceBankDataset } from "./priceBank";
-import { normalizeRadarText } from "./radarCompatibility";
+import { expandSingleTermSynonyms, normalizeRadarText } from "./radarCompatibility";
 import { getSupabaseClient } from "./supabaseClient";
 import {
   calculateTaxBreakdownAndNetMargin,
   resolveEffectiveTaxConfig,
 } from "./taxEngine";
+import {
+  buildAiLearnedPreferences,
+  computeLearnedScoreAdjustment,
+  readRadarTriageFeedback,
+} from "./aiTriageLearning";
 import type {
   ActiveRole,
+  AiLearnedPreferences,
   CatalogProduct,
   CompanyProfile,
   CompanyTaxConfig,
@@ -32,10 +38,12 @@ export interface RadarAdherenceContext {
   inventory?: InventoryItem[];
   suppliers?: Supplier[];
   activeKeywords?: RadarKeyword[];
+  expandSynonyms?: boolean;
   complianceDocs?: ComplianceDoc[];
   priceBankDataset?: PriceBankDataset | null;
   portalFees?: PortalFee[];
   referenceDate?: string;
+  learnedPreferences?: AiLearnedPreferences | null;
 }
 
 const DEFAULT_EMPRESA_ID = "00000000-0000-0000-0000-000000000001";
@@ -119,6 +127,9 @@ export function buildAdherenceCacheHash(ctx: RadarAdherenceContext): string {
       docsSig,
       taxSig,
       kwSig,
+      expandSynonyms: Boolean(ctx.expandSynonyms),
+      learnedAt: ctx.learnedPreferences?.updatedAt || "",
+      learnedDecisions: ctx.learnedPreferences?.totalDecisions || 0,
       today: ctx.referenceDate || todayLocalISO(),
     })
   );
@@ -315,9 +326,16 @@ export function scoreRadarOpportunityDeterministic(
   const supHits = (ctx.suppliers || []).filter((s) =>
     (s.produtos || []).some((p) => tokenize(p.nome).some((t) => hay.includes(t)))
   );
-  const kwHits = (ctx.activeKeywords || []).filter(
-    (k) => k.ativo && hay.includes(normalizeRadarText(k.termo))
-  );
+  const kwHits = (ctx.activeKeywords || []).filter((k) => {
+    if (!k.ativo) return false;
+    const kn = normalizeRadarText(k.termo);
+    if (!kn) return false;
+    if (hay.includes(kn)) return true;
+    if (ctx.expandSynonyms) {
+      return expandSingleTermSynonyms(k.termo).some((syn) => hay.includes(syn));
+    }
+    return false;
+  });
 
   let catalogCoverageScore = 0;
   catalogCoverageScore += Math.min(22, catalogMatches.length * 11);
@@ -400,9 +418,31 @@ export function scoreRadarOpportunityDeterministic(
     motivos.push(`Prazo: ${daysUntilSession} dia(s) até encerramento`);
   }
 
+  const learnedPrefs =
+    ctx.learnedPreferences !== undefined
+      ? ctx.learnedPreferences
+      : buildAiLearnedPreferences(readRadarTriageFeedback(DEFAULT_EMPRESA_ID));
+  const learnedAdj = computeLearnedScoreAdjustment({
+    text: `${op.objeto} ${op.informacaoComplementar || ""} ${op.categoria || ""}`,
+    uf: op.uf,
+    learned: learnedPrefs,
+  });
+  if (learnedAdj.reasonSummary) {
+    motivos.push(learnedAdj.reasonSummary);
+  }
+
   const totalScore = Math.max(
     0,
-    Math.min(100, Math.round(catalogCoverageScore + netMarginScore + complianceDocsScore + deadlineScore))
+    Math.min(
+      100,
+      Math.round(
+        catalogCoverageScore +
+          netMarginScore +
+          complianceDocsScore +
+          deadlineScore +
+          learnedAdj.delta
+      )
+    )
   );
 
   return {

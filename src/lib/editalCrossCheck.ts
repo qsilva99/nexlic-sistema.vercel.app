@@ -3,6 +3,7 @@ import { normalizeRadarText } from "./radarCompatibility";
 import { parseLocalDateEndOfDay, toLocalISO } from "./dates";
 import type {
   ComplianceDoc,
+  EditalPortalDivergenceRow,
   InventoryItem,
   OfferAnalysisItem,
   Supplier,
@@ -236,3 +237,161 @@ export function evaluateEditalCrossCheck(
     itemsWithSupplierCount,
   };
 }
+
+export interface PortalComparisonInputItem {
+  itemNumero?: number;
+  descricao: string;
+  unidade?: string;
+  qtd?: number;
+}
+
+function tokenizeCompare(text: string): string[] {
+  return normalizeRadarText(text)
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+}
+
+function extractNumbersAndUnits(text: string): string[] {
+  const norm = normalizeRadarText(text);
+  const matches = norm.match(/\b\d+(?:[.,]\d+)?\s*(?:w|v|va|mah|ah|gb|tb|mb|kg|g|ml|l|mm|cm|m|pol|hz|rpm|un|cx|pct)?\b/g);
+  return matches ? Array.from(new Set(matches.map((m) => m.trim()))) : [];
+}
+
+/**
+ * Compara a descrição oficial do Edital/TR contra a descrição resumida publicada no Portal (PNCP / Compras.gov).
+ * Nota 1 = Idênticas | 2 = Pequena diferença de redação | 3 = Divergência relevante | 4 = Alta divergência | 5 = Produto/escopo diferente.
+ * Regra de ouro: quando nota >= 3, orientar cotação exclusivamente pela descrição oficial do Edital.
+ */
+export function compareEditalVsPortalDescriptions(
+  editalItems: PortalComparisonInputItem[],
+  portalItems: PortalComparisonInputItem[]
+): EditalPortalDivergenceRow[] {
+  if (!editalItems.length && !portalItems.length) return [];
+
+  const rows: EditalPortalDivergenceRow[] = [];
+  const usedPortalIndices = new Set<number>();
+
+  editalItems.forEach((edItem, idx) => {
+    const num = Number(edItem.itemNumero) || idx + 1;
+    let portalIdx = portalItems.findIndex(
+      (p, pIdx) => !usedPortalIndices.has(pIdx) && Number(p.itemNumero) === num
+    );
+    if (portalIdx === -1 && idx < portalItems.length && !usedPortalIndices.has(idx)) {
+      portalIdx = idx;
+    }
+
+    const portalItem = portalIdx >= 0 ? portalItems[portalIdx] : undefined;
+    if (portalIdx >= 0) usedPortalIndices.add(portalIdx);
+
+    const descEdital = `${edItem.descricao || ""}${edItem.unidade ? ` (${edItem.unidade})` : ""}`.trim();
+    const descPortal = portalItem
+      ? `${portalItem.descricao || ""}${portalItem.unidade ? ` (${portalItem.unidade})` : ""}`.trim()
+      : "Item não localizado na listagem publicada no Portal";
+
+    if (!portalItem) {
+      rows.push({
+        itemNumero: num,
+        descricaoEdital: descEdital,
+        descricaoPortal: descPortal,
+        notaDivergencia: 4,
+        alertaRegraOuro: true,
+        diferencas: ["Item presente no Edital/TR sem correspondência direta no Portal."],
+        recomendacao: "Regra de ouro: cote pela descrição do Edital e confirme numeração de lote/item no portal.",
+      });
+      return;
+    }
+
+    const edTokens = tokenizeCompare(edItem.descricao);
+    const ptTokens = tokenizeCompare(portalItem.descricao);
+    const edSet = new Set(edTokens);
+    const ptSet = new Set(ptTokens);
+    const intersection = Array.from(edSet).filter((t) => ptSet.has(t));
+    const unionCount = new Set([...edTokens, ...ptTokens]).size || 1;
+    const jaccard = intersection.length / unionCount;
+    const containment = edSet.size > 0 ? intersection.length / edSet.size : 0;
+    const similarity = Math.max(jaccard, containment * 0.85);
+
+    const diferencas: string[] = [];
+    const edSpecs = extractNumbersAndUnits(edItem.descricao);
+    const ptSpecs = extractNumbersAndUnits(portalItem.descricao);
+    const missingSpecs = edSpecs.filter((s) => s.length >= 2 && !ptSpecs.includes(s));
+    if (missingSpecs.length > 0) {
+      diferencas.push(`Especificações técnicas do Edital ausentes/distintas no Portal: ${missingSpecs.slice(0, 4).join(", ")}`);
+    }
+
+    const edUn = normalizeRadarText(edItem.unidade || "");
+    const ptUn = normalizeRadarText(portalItem.unidade || "");
+    const unitMismatch = Boolean(edUn && ptUn && edUn !== ptUn);
+    if (unitMismatch) {
+      diferencas.push(`Unidade diverge: Edital "${edItem.unidade}" × Portal "${portalItem.unidade}"`);
+    }
+
+    const qtyMismatch =
+      Number(edItem.qtd) > 0 &&
+      Number(portalItem.qtd) > 0 &&
+      Number(edItem.qtd) !== Number(portalItem.qtd);
+    if (qtyMismatch) {
+      diferencas.push(`Quantidade diverge: Edital ${edItem.qtd} × Portal ${portalItem.qtd}`);
+    }
+
+    if (edTokens.length >= ptTokens.length + 6) {
+      diferencas.push("Descrição no Portal está truncada/genérica em relação ao Termo de Referência.");
+    }
+
+    let nota: 1 | 2 | 3 | 4 | 5 = 1;
+    if (similarity >= 0.88 && !unitMismatch && !qtyMismatch && missingSpecs.length === 0) {
+      nota = 1;
+    } else if (similarity >= 0.65 && !unitMismatch && !qtyMismatch && missingSpecs.length <= 1) {
+      nota = 2;
+    } else if (similarity >= 0.42 && !unitMismatch) {
+      nota = 3;
+    } else if (similarity >= 0.22) {
+      nota = 4;
+    } else {
+      nota = 5;
+    }
+
+    if (qtyMismatch && nota < 4) nota = 4;
+    if (unitMismatch && nota < 3) nota = 3;
+    if (missingSpecs.length >= 2 && nota < 3) nota = 3;
+
+    if (diferencas.length === 0 && nota > 1) {
+      diferencas.push("Redação complementar ou abreviações diferentes entre o PDF do Edital e o Portal.");
+    }
+
+    const alertaRegraOuro = nota >= 3;
+    const recomendacao = alertaRegraOuro
+      ? "Regra de ouro: cote pela descrição do Edital/TR — divergência crítica pode causar desclassificação por especificação ou unidade errada."
+      : nota === 2
+        ? "Pequena variação textual; confirme apenas detalhes de marca/unidade no Termo de Referência."
+        : "Descrições compatíveis entre Edital e Portal.";
+
+    rows.push({
+      itemNumero: num,
+      descricaoEdital: descEdital,
+      descricaoPortal: descPortal,
+      notaDivergencia: nota,
+      alertaRegraOuro,
+      diferencas,
+      recomendacao,
+    });
+  });
+
+  // Items present only on Portal
+  portalItems.forEach((pItem, pIdx) => {
+    if (usedPortalIndices.has(pIdx)) return;
+    const num = Number(pItem.itemNumero) || rows.length + 1;
+    rows.push({
+      itemNumero: num,
+      descricaoEdital: "Item não localizado na leitura atual do Edital/TR",
+      descricaoPortal: `${pItem.descricao || ""}${pItem.unidade ? ` (${pItem.unidade})` : ""}`.trim(),
+      notaDivergencia: 5,
+      alertaRegraOuro: true,
+      diferencas: ["Item publicado no Portal sem correspondência direta extraída do Edital."],
+      recomendacao: "Regra de ouro: cote pela descrição do Edital e confira o anexo do TR antes de lançar proposta.",
+    });
+  });
+
+  return rows.sort((a, b) => a.itemNumero - b.itemNumero);
+}
+

@@ -37,6 +37,7 @@ import type {
   DecisionAssessment,
   DecisionHumanHistoryEntry,
   GlobalParams,
+  ItemBiddingStrategy,
   OfferAnalysisRecord,
   PncpItemDetail,
   PricingHistoryEntry,
@@ -439,7 +440,12 @@ export function useTenders({
       tenderId: string,
       itemId: string,
       field: keyof TenderItem,
-      value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[]
+      value:
+        | number
+        | string
+        | SupplierQuoteOption[]
+        | PricingHistoryEntry[]
+        | ItemBiddingStrategy
     ) => {
       const targetTender = tendersRef.current.find((t) => t.id === tenderId);
       if (!targetTender) return;
@@ -694,7 +700,14 @@ export function useTenders({
       patch: Partial<
         Pick<
           Tender,
-          "numeroPregao" | "orgao" | "portal" | "linkDisputa" | "dataSessao" | "objeto"
+          | "numeroPregao"
+          | "orgao"
+          | "portal"
+          | "linkDisputa"
+          | "dataSessao"
+          | "objeto"
+          | "executedPortalBids"
+          | "pregoeiroChat"
         >
       >
     ) => {

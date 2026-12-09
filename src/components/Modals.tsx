@@ -15,6 +15,7 @@ import {
 import { AI_LONG_PROCESSING_HINT } from "../lib/safeApiFetch";
 import { parseDateSafe, toDatetimeLocalValue } from "../lib/dates";
 import { exportProposalAsDocxBlob } from "../lib/docxExport";
+import { printElementById } from "../lib/printArea";
 import {
   PORTAL_LINKS,
   calcularPrecificacaoItem,
@@ -892,7 +893,7 @@ export function LegalDocModal({
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => printElementById("printable-area", `${activeDocTitle} — ${tender.numeroPregao}`)}
             className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <Printer className="w-4 h-4" /> Imprimir / Salvar PDF
@@ -995,7 +996,12 @@ export function ProposalPdfModal({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printElementById(
+                  "printable-area",
+                  `Proposta Comercial — ${tender.numeroPregao}`
+                )
+              }
               className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4" /> Imprimir / Salvar PDF
@@ -1385,7 +1391,9 @@ export function FullDossierModal({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printElementById("printable-area", `Dossiê Completo — ${tender.numeroPregao}`)
+              }
               className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-4 h-4" /> Imprimir / Exportar PDF

@@ -2,9 +2,11 @@ import {
   AlertTriangle,
   AtSign,
   Bell,
+  Bookmark,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
+  ExternalLink,
   FileWarning,
   Radar,
   ShieldCheck,
@@ -14,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { formatDate, sanitizeHttpUrl } from "../data/seed";
 import type { ActiveRole } from "../types";
 import type { DailyDigestPayload, DigestActionItem } from "../lib/dailyDigest";
 
@@ -142,6 +145,94 @@ export function DailyDigestModal({
                 "Radar de Oportunidades (Palavras-chave)",
                 <Radar className="w-3.5 h-3.5 text-emerald-600" />,
                 digest.radarItems
+              )}
+              {digest.watchlistDigestGroups && digest.watchlistDigestGroups.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                    <Bookmark className="w-3.5 h-3.5 text-[#0077FF]" />
+                    Boletim Diário por Watchlist ({digest.watchlistDigestGroups.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {digest.watchlistDigestGroups.map((grp) => (
+                      <div
+                        key={grp.watchlistId}
+                        className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#041128]">{grp.watchlistNome}</span>
+                          <span className="text-[11px] font-bold text-[#005FCC] tabular-nums">
+                            {grp.matches.length} edital(is)
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {grp.matches.slice(0, 4).map((m) => {
+                            const safeUrl = sanitizeHttpUrl(m.linkPncp);
+                            return (
+                              <div
+                                key={`${grp.watchlistId}-${m.id}`}
+                                className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                                    <span className="truncate">{m.orgao} ({m.uf})</span>
+                                    {m.uasg && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
+                                        UASG {m.uasg}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded font-bold text-[10px] tabular-nums ${
+                                        m.adherenceScore >= 70
+                                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                          : "bg-blue-50 text-[#005FCC] border border-blue-200"
+                                      }`}
+                                    >
+                                      Aderência {m.adherenceScore}/100
+                                    </span>
+                                  </div>
+                                  <p className="text-slate-600 line-clamp-1 mt-0.5">{m.objeto}</p>
+                                  {m.dataSessao && (
+                                    <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                                      Sessão / Encerramento: {formatDate(m.dataSessao)}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {safeUrl && (
+                                    <a
+                                      href={safeUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 text-[#005FCC] hover:bg-blue-50 font-bold"
+                                      title="Abrir diretamente no PNCP"
+                                    >
+                                      PNCP <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateItem({
+                                        id: `wl-nav-${m.id}`,
+                                        title: m.orgao,
+                                        subtitle: m.objeto,
+                                        severity: "info",
+                                        targetTab: "radar",
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded-md bg-[#041128] text-white font-bold hover:bg-[#0A2048] cursor-pointer"
+                                  >
+                                    Ver
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
               {activeRole !== "tecnico" &&
                 renderSection(

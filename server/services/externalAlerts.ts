@@ -173,7 +173,7 @@ async function executeChannelSend(payload: ExternalAlertPayload): Promise<{
 }> {
   const cfg = getExternalEnvConfig();
   const safeTitle = sanitizeAlertText(payload.title).slice(0, 180);
-  const safeMessage = sanitizeAlertText(payload.message).slice(0, 1800);
+  const safeMessage = sanitizeAlertText(payload.message).slice(0, 4500);
   const safePregao = sanitizeAlertText(payload.numeroPregao || "").slice(0, 80);
   const errors: string[] = [];
 

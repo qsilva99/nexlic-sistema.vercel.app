@@ -1,6 +1,7 @@
 import { getPortalFeeConfig } from "../data/seed";
 import type {
   ActiveRole,
+  AiLearnedPreferences,
   ArpContract,
   BankAccountPJ,
   CompanyProfile,
@@ -22,6 +23,7 @@ import type {
   Tender,
 } from "../types";
 import { buildBidScenarios, calculateItemPricing } from "./pricingEngine";
+import { computeLearnedScoreAdjustment } from "./aiTriageLearning";
 import { normalizePriceText } from "./priceBank";
 import { diffLocalDays, parseDateSafe, todayLocalISO, toLocalISO } from "./dates";
 
@@ -82,6 +84,7 @@ export interface EvaluateTenderDecisionInput {
   priceBankRecords?: PriceBankRecord[];
   offerAnalyses?: OfferAnalysisRecord[];
   weights?: DecisionWeights;
+  learnedPreferences?: AiLearnedPreferences | null;
 }
 
 function docIsExpired(doc: ComplianceDoc, todayIso: string): boolean {
@@ -797,11 +800,23 @@ export function evaluateTenderDecision(input: EvaluateTenderDecisionInput): Deci
     },
   ];
 
+  const learnedAdj = computeLearnedScoreAdjustment({
+    text: `${tender.objeto} ${tender.itens?.map((i) => i.descricao).join(" ") || ""}`,
+    uf: "",
+    learned: input.learnedPreferences,
+  });
+  const boundedDecisionDelta = Math.max(-8, Math.min(6, Math.round(learnedAdj.delta / 2)));
+
   const scoreTotal = Math.min(
     100,
     Math.max(
       0,
-      Number(dimensoes.reduce((acc, d) => acc + d.scoreObtido, 0).toFixed(1))
+      Number(
+        (
+          dimensoes.reduce((acc, d) => acc + d.scoreObtido, 0) +
+          (impedimentosLegais.length === 0 ? boundedDecisionDelta : 0)
+        ).toFixed(1)
+      )
     )
   );
 
@@ -825,6 +840,11 @@ export function evaluateTenderDecision(input: EvaluateTenderDecisionInput): Deci
   for (const d of dimensoes) {
     resumoEvidencias.push(...d.evidencias);
     lacunasGerais.push(...d.lacunas);
+  }
+  if (learnedAdj.reasonSummary && boundedDecisionDelta > 0) {
+    resumoEvidencias.push(learnedAdj.reasonSummary);
+  } else if (learnedAdj.reasonSummary && boundedDecisionDelta < 0) {
+    lacunasGerais.push(learnedAdj.reasonSummary);
   }
 
   // Classificação rigorosa em 4 níveis — NUNCA sobrepõe impedimentos legais ou prejuízo

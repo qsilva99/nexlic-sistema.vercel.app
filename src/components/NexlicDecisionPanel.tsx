@@ -14,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { ROLE_LABELS, formatCurrency, formatDate } from "../data/seed";
+import { printElementById } from "../lib/printArea";
 import {
   DEFAULT_DECISION_WEIGHTS,
   evaluateTenderDecision,
@@ -290,7 +291,7 @@ export function NexlicDecisionPanel({
   const currentChecklist = checklistDraft || assessment.checklist;
 
   return (
-    <div className="space-y-6">
+    <div id="nexlic-decision-printable" className="space-y-6">
       {/* CABEÇALHO DE CONTROLE & SELETOR DE LICITAÇÃO */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4 print:hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -325,7 +326,12 @@ export function NexlicDecisionPanel({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printElementById(
+                  "nexlic-decision-printable",
+                  `NEXLIC Decisão — ${selectedTender.numeroPregao}`
+                )
+              }
               className="px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 text-[#00D4AA]" />

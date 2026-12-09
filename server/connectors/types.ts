@@ -29,6 +29,33 @@ export interface ConnectorSanctionCheckResult {
   impedimentoEncontrado: boolean | null;
   registrosCeis: Array<Record<string, unknown>>;
   registrosCnep: Array<Record<string, unknown>>;
+  registrosCepim?: Array<Record<string, unknown>>;
+  registrosCeaf?: Array<Record<string, unknown>>;
+  cadastros?: Array<{
+    cadastro: "CEIS" | "CNEP" | "CEPIM" | "CEAF";
+    titulo: string;
+    descricao: string;
+    status: "nada_consta" | "sancao_encontrada" | "indisponivel" | "sem_credencial";
+    totalRegistros: number;
+    registros: Array<{
+      orgaoSancionador: string;
+      tipoSancao: string;
+      fundamentacao?: string;
+      dataInicio?: string;
+      dataFim?: string;
+      valorMulta?: number;
+    }>;
+    observacao?: string;
+  }>;
+  certidoesOficiais?: Array<{
+    id: string;
+    orgao: string;
+    certidao: string;
+    status: "Nada consta" | "Verificar" | "Impedimento" | "Aguardando consulta";
+    detalhe: string;
+    urlEmissao: string;
+    consultadoEm?: string;
+  }>;
   mensagem: string;
 }
 

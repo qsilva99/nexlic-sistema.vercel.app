@@ -15,6 +15,17 @@ import {
   resetGeminiRuntimeCachesForTest,
   validatePdfBase64Payload,
 } from "../services/gemini.ts";
+import {
+  createOfferAnalysisJob,
+  getOfferAnalysisJobForUser,
+  resetOfferAnalyzerJobsForTest,
+} from "../services/offerAnalyzerJobs.ts";
+import { splitTextIntoBlocks } from "../services/pdfExtractor.ts";
+import {
+  matchesUasgNormalized,
+  mergeAndRankUasgResults,
+  normalizeUasgCode,
+} from "../services/pncp.ts";
 
 function makeJwtToken(
   expOffsetSeconds = 3600,
@@ -470,4 +481,73 @@ describe("Gemini PDF validation & JSON parsing", () => {
   });
 });
 
+describe("offerAnalyzerJobs & pdfExtractor & UASG helpers", () => {
+  it("isola jobs assincronos por userId e retorna not_found / forbidden corretamente", () => {
+    resetOfferAnalyzerJobsForTest();
+    const job = createOfferAnalysisJob("user-a", "emp-1");
+    assert.equal(job.status, "queued");
+    assert.equal(job.stage, "lendo PDF");
+
+    const ownerLookup = getOfferAnalysisJobForUser(job.jobId, "user-a");
+    assert.equal(ownerLookup.state, "ok");
+
+    const otherLookup = getOfferAnalysisJobForUser(job.jobId, "user-b");
+    assert.equal(otherLookup.state, "forbidden");
+
+    const missingLookup = getOfferAnalysisJobForUser("inexistente", "user-a");
+    assert.equal(missingLookup.state, "not_found");
+  });
+
+  it("divide textos extensos em blocos respeitando limite maximo de blocos", () => {
+    const chunkA = "Clausula 1 ".repeat(150);
+    const chunkB = "Clausula 2 ".repeat(150);
+    const chunkC = "Clausula 3 ".repeat(150);
+    const bigText = `${chunkA}\n\n${chunkB}\n\n${chunkC}`;
+    const blocks = splitTextIntoBlocks(bigText, 1200, 3);
+    assert.ok(blocks.length >= 2 && blocks.length <= 3);
+    assert.ok(blocks.every((b) => b.length > 0));
+  });
+
+  it("normaliza UASG tolerando zeros a esquerda e prioriza match exato + SIASG no ranking", () => {
+    assert.deepEqual(normalizeUasgCode("080012"), {
+      digits: "080012",
+      stripped: "80012",
+      padded6: "080012",
+    });
+    assert.equal(matchesUasgNormalized("080012", "80012"), true);
+    assert.equal(matchesUasgNormalized("160001", "80012"), false);
+
+    const ranked = mergeAndRankUasgResults(
+      [
+        {
+          codigo: "080012",
+          codigoSemZeros: "80012",
+          nome: "Base Aerea de Salvador",
+          orgaoNome: "Comando da Aeronautica",
+          cnpj: "00394429000100",
+          municipio: "Salvador",
+          uf: "BA",
+          ativo: true,
+          fonte: "siasg",
+        },
+      ],
+      [
+        {
+          codigo: "080012",
+          codigoSemZeros: "80012",
+          nome: "Base Aerea Local",
+          orgaoNome: "Aeronautica",
+          cnpj: "00394429000100",
+          municipio: "Salvador",
+          uf: "BA",
+          ativo: true,
+          fonte: "radar",
+        },
+      ],
+      "80012"
+    );
+    assert.equal(ranked.length, 1);
+    assert.equal(ranked[0].fonte, "siasg");
+  });
+});
 

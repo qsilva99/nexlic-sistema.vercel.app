@@ -70,7 +70,7 @@ export function apiGeneralRateLimitWithHealthSkip(
   next: NextFunction
 ): void {
   const cleanPath = (req.path || "").replace(/\/+$/, "");
-  if (cleanPath === "/health" || cleanPath === "/auth/status") {
+  if (cleanPath === "/health" || cleanPath === "/health/deep" || cleanPath === "/auth/status") {
     next();
     return;
   }

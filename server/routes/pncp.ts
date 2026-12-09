@@ -4,14 +4,20 @@ import {
   aggregateOrganCompetitiveIntelligence,
   classifyCategory,
   detectPortalFromPNCP,
+  mergeAndRankUasgResults,
+  normalizeUasgCode,
   parsePncpControlParts,
   PNCP_HOMOLOGATED_CACHE_TTL_MS,
   PNCP_ORGAN_INTEL_CACHE_TTL_MS,
   pncpHomologatedCache,
   pncpOrganIntelligenceCache,
+  rememberUasgSightings,
   sanitizeHttpUrl,
+  searchLocalUasgSightings,
   UASG_CACHE_TTL_MS,
   uasgLookupCache,
+  uasgSearchCache,
+  type UasgDirectoryItem,
 } from "../services/pncp.ts";
 import { addLocalDays, parseLocalDate, todayLocalISO, toCompactYmd } from "../../src/lib/dates.ts";
 import type { AuthenticatedRequest } from "../types.ts";
@@ -145,16 +151,153 @@ function sendMappedUpstreamError(
 export function createPncpRouter(): Router {
   const router = Router();
 
-  // Lookup UASG in Compras.gov.br Dados Abertos API (statusUasg obrigatório, cache 24h)
+  // Autocomplete search for UASGs by name, CNPJ, code, UF or municipality (SIASG + local Radar cache, 24h TTL)
+  router.get("/uasg/search", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const q = String(req.query.q || "").trim();
+    const ufRaw = String(req.query.uf || "TODOS").trim().toUpperCase();
+    const uf = /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "";
+    const municipio = String(req.query.municipio || "").trim();
+    const cnpjParam = String(req.query.cnpj || "").replace(/\D/g, "");
+    const qDigits = q.replace(/\D/g, "");
+    const hasLetters = /[a-zA-ZÀ-ÿ]/.test(q);
+    const effectiveCnpj =
+      /^\d{14}$/.test(cnpjParam) ? cnpjParam : !hasLetters && /^\d{14}$/.test(qDigits) ? qDigits : "";
+
+    if (!q && !uf && !municipio && !effectiveCnpj) {
+      res.json({ items: [], cached: false, source: "empty" });
+      return;
+    }
+
+    const cacheKey = JSON.stringify({ q: q.toLowerCase(), uf, municipio: municipio.toLowerCase(), effectiveCnpj });
+    const cached = uasgSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...(cached.payload as Record<string, unknown>), cached: true });
+      return;
+    }
+
+    const mapSiasgRow = (row: Record<string, unknown>): UasgDirectoryItem | null => {
+      const { digits, stripped } = normalizeUasgCode(String(row.codigoUasg || ""));
+      if (!digits) return null;
+      const cnpjRaw = String(row.cnpjCpfUasg || row.cnpjOrgao || row.cnpj || "").replace(/\D/g, "");
+      return {
+        codigo: digits,
+        codigoSemZeros: stripped,
+        nome: String(row.nomeUasg || row.uasg || "Unidade Gestora").trim(),
+        orgaoNome: String(row.nomeOrgao || row.orgao || "").trim(),
+        cnpj: /^\d{14}$/.test(cnpjRaw) ? cnpjRaw : "",
+        municipio: String(row.nomeMunicipioIbge || row.nomeMunicipio || row.municipio || "").trim(),
+        uf: String(row.siglaUf || row.uf || "").toUpperCase().trim(),
+        ativo: row.statusUasg !== false,
+        fonte: "siasg",
+      };
+    };
+
+    const fetchSiasgSearch = async (): Promise<UasgDirectoryItem[]> => {
+      const queries: string[] = [];
+      const ufParam = uf ? `&siglaUf=${encodeURIComponent(uf)}` : "";
+
+      if (effectiveCnpj) {
+        queries.push(
+          `https://dadosabertos.compras.gov.br/modulo-uasg/1_consultarUasg?pagina=1&cnpjCpfUasg=${encodeURIComponent(
+            effectiveCnpj
+          )}&statusUasg=true${ufParam}`
+        );
+      } else if (!hasLetters && qDigits.length >= 2) {
+        const { digits, padded6 } = normalizeUasgCode(qDigits);
+        for (const cand of Array.from(new Set([digits, padded6].filter(Boolean)))) {
+          queries.push(
+            `https://dadosabertos.compras.gov.br/modulo-uasg/1_consultarUasg?pagina=1&codigoUasg=${encodeURIComponent(
+              cand
+            )}&statusUasg=true`
+          );
+        }
+      } else if (q.length >= 2) {
+        queries.push(
+          `https://dadosabertos.compras.gov.br/modulo-uasg/1_consultarUasg?pagina=1&nomeUasg=${encodeURIComponent(
+            q.toUpperCase()
+          )}&statusUasg=true${ufParam}`
+        );
+      } else if (uf) {
+        queries.push(
+          `https://dadosabertos.compras.gov.br/modulo-uasg/1_consultarUasg?pagina=1${ufParam}&statusUasg=true`
+        );
+      }
+
+      if (queries.length === 0) return [];
+      const collected: UasgDirectoryItem[] = [];
+      for (const url of queries.slice(0, 2)) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6500);
+        try {
+          const upstream = await fetch(url, {
+            headers: { Accept: "application/json" },
+            signal: controller.signal,
+          });
+          if (!upstream.ok || upstream.status === 204) continue;
+          const json = (await upstream.json()) as {
+            resultado?: Array<Record<string, unknown>>;
+            data?: Array<Record<string, unknown>>;
+          };
+          const rows = Array.isArray(json.resultado)
+            ? json.resultado
+            : Array.isArray(json.data)
+              ? json.data
+              : [];
+          for (const row of rows) {
+            const mapped = mapSiasgRow(row);
+            if (mapped) collected.push(mapped);
+          }
+          if (collected.length >= 20) break;
+        } catch {
+          // Non-fatal: fallback to local/Radar sightings
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return collected;
+    };
+
+    try {
+      const [siasgItems, localItems] = await Promise.all([
+        fetchSiasgSearch(),
+        searchLocalUasgSightings({
+          q,
+          uf: uf || "TODOS",
+          municipio,
+          cnpj: effectiveCnpj,
+          supabaseClient: req.supabaseClient,
+          empresaId: req.authUser?.empresaId,
+        }),
+      ]);
+
+      if (siasgItems.length > 0) {
+        void rememberUasgSightings(siasgItems, req.supabaseClient, req.authUser?.empresaId);
+      }
+
+      const items = mergeAndRankUasgResults(siasgItems, localItems, q, municipio);
+      const payload = {
+        items,
+        source: siasgItems.length > 0 ? "siasg+local" : "local",
+        cached: false,
+      };
+      uasgSearchCache.set(cacheKey, {
+        expiresAt: Date.now() + UASG_CACHE_TTL_MS,
+        payload,
+      });
+      res.json(payload);
+    } catch (error) {
+      sendMappedUpstreamError(res, error, "Compras.gov.br (SIASG)");
+    }
+  });
+
+  // Lookup UASG in Compras.gov.br Dados Abertos API (statusUasg obrigatório, cache 24h + local sightings fallback)
   router.get("/uasg/:codigo", requireAuth, async (req: AuthenticatedRequest, res) => {
-    const codigoRaw = String(req.params.codigo || "").replace(/\D/g, "");
+    const { digits: codigoRaw, stripped, padded6 } = normalizeUasgCode(String(req.params.codigo || ""));
     if (!/^\d{1,10}$/.test(codigoRaw)) {
       res.status(400).json({ error: "Informe um código UASG numérico válido (apenas dígitos)." });
       return;
     }
 
-    const stripped = codigoRaw.replace(/^0+/, "");
-    const padded6 = codigoRaw.length < 6 ? codigoRaw.padStart(6, "0") : "";
     const candidates = Array.from(
       new Set([codigoRaw, padded6, stripped].filter((v) => Boolean(v)))
     );
@@ -212,18 +355,49 @@ export function createPncpRouter(): Router {
 
     try {
       let rows: Array<Record<string, unknown>> = [];
-      for (const candidate of candidates) {
-        rows = await fetchUasgWithStatus(true, candidate);
-        if (rows.length > 0) break;
-      }
-      if (rows.length === 0) {
+      let upstreamFailed: unknown = null;
+      try {
         for (const candidate of candidates) {
-          rows = await fetchUasgWithStatus(false, candidate);
+          rows = await fetchUasgWithStatus(true, candidate);
           if (rows.length > 0) break;
         }
+        if (rows.length === 0) {
+          for (const candidate of candidates) {
+            rows = await fetchUasgWithStatus(false, candidate);
+            if (rows.length > 0) break;
+          }
+        }
+      } catch (err) {
+        upstreamFailed = err;
       }
 
       if (rows.length === 0) {
+        const localMatches = await searchLocalUasgSightings({
+          q: codigoRaw,
+          supabaseClient: req.supabaseClient,
+          empresaId: req.authUser?.empresaId,
+        });
+        const exactLocal = localMatches.find(
+          (m) => m.codigo === codigoRaw || (stripped && m.codigoSemZeros === stripped)
+        );
+        if (exactLocal) {
+          const payload = {
+            codigo: exactLocal.codigo,
+            nome: exactLocal.nome,
+            orgaoNome: exactLocal.orgaoNome,
+            cnpj: exactLocal.cnpj,
+            municipio: exactLocal.municipio,
+            uf: exactLocal.uf,
+            ativo: exactLocal.ativo,
+          };
+          const cacheEntry = { expiresAt: Date.now() + UASG_CACHE_TTL_MS, payload };
+          for (const key of cacheKeysToCheck) {
+            if (key) uasgLookupCache.set(key, cacheEntry);
+          }
+          res.json({ ...payload, uasg: payload, cached: false, source: exactLocal.fonte });
+          return;
+        }
+        if (upstreamFailed) throw upstreamFailed;
         res.status(404).json({
           error: `UASG ${codigoRaw} não localizada no Compras.gov.br (SIASG).`,
         });
@@ -249,7 +423,12 @@ export function createPncpRouter(): Router {
       for (const key of new Set([...cacheKeysToCheck, canonicalCode, canonicalCode.replace(/^0+/, "")])) {
         if (key) uasgLookupCache.set(key, cacheEntry);
       }
-      res.json({ ...payload, uasg: payload, cached: false });
+      void rememberUasgSightings(
+        [{ ...payload, fonte: "siasg" }],
+        req.supabaseClient,
+        req.authUser?.empresaId
+      );
+      res.json({ ...payload, uasg: payload, cached: false, source: "siasg" });
     } catch (error) {
       sendMappedUpstreamError(res, error, "Compras.gov.br (SIASG)");
     }
@@ -490,6 +669,21 @@ export function createPncpRouter(): Router {
           return matchPortal && matchNiche && matchKw && matchOrgao && matchUasg && matchCnpj;
         });
 
+      const observedUnits = mapped
+        .filter((it) => Boolean(it.unidadeCodigo))
+        .map((it) => ({
+          codigo: it.unidadeCodigo,
+          nome: it.unidadeNome || it.orgao,
+          orgaoNome: it.orgao,
+          cnpj: it.cnpjOrgao,
+          uf: it.uf,
+          municipio: it.municipio,
+          fonte: "radar" as const,
+        }));
+      if (observedUnits.length > 0) {
+        void rememberUasgSightings(observedUnits, req.supabaseClient, req.authUser?.empresaId);
+      }
+
       res.json({
         source: "live",
         apiSource: "API Oficial PNCP (pncp.gov.br)",
@@ -499,6 +693,8 @@ export function createPncpRouter(): Router {
         pageSize: effectivePageSize,
         totalPages: maxTotalPages,
         totalRecords: sumTotalRecords || mapped.length,
+        pagesScanned: 1,
+        hasMorePages: page < maxTotalPages,
       });
     } catch (error) {
       sendMappedUpstreamError(res, error, "PNCP", {
@@ -760,6 +956,9 @@ export function createPncpRouter(): Router {
     const orgao = String(req.query.orgao || "").trim();
     const tipoRaw = String(req.query.tipo || "todos").trim().toLowerCase();
     const tipo = tipoRaw === "contratos" || tipoRaw === "atas" ? tipoRaw : "todos";
+    const somenteVigentes =
+      String(req.query.somenteVigentes || "").toLowerCase() === "true" ||
+      String(req.query.somenteVigentes || "") === "1";
     const page = Math.max(1, Math.floor(Number(req.query.pagina) || 1));
     const pageSize = 50;
 
@@ -780,7 +979,17 @@ export function createPncpRouter(): Router {
     const dataInicial = toCompactYmd(minIso);
     const dataFinal = toCompactYmd(maxIso);
 
-    const cacheKey = JSON.stringify({ keyword, uf, cidade, orgao, tipo, dataInicial, dataFinal, page });
+    const cacheKey = JSON.stringify({
+      keyword,
+      uf,
+      cidade,
+      orgao,
+      tipo,
+      somenteVigentes,
+      dataInicial,
+      dataFinal,
+      page,
+    });
     const cached = pncpHomologatedCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json({ ...(cached.payload as Record<string, unknown>), cached: true });
@@ -860,13 +1069,18 @@ export function createPncpRouter(): Router {
         id: string;
         tipo: "contrato" | "ata";
         numeroControlePNCP: string;
+        numeroAta?: string;
         cnpjVencedor: string;
         razaoSocialVencedor: string;
         orgao: string;
+        unidadeCodigo?: string;
         uf: string;
         municipio: string;
         objeto: string;
         dataPublicacao: string;
+        vigenciaInicio?: string;
+        vigenciaFim?: string;
+        situacao?: string;
         valorEstimado: number;
         valorHomologado: number;
         descontoPerc: number;
@@ -890,9 +1104,28 @@ export function createPncpRouter(): Router {
           );
           const ufSigla = String(unidObj.ufSigla || r.uf || "").toUpperCase();
           const municipioNome = String(unidObj.municipioNome || r.municipio || "");
+          const unidadeCodigo = String(unidObj.codigoUnidade || r.codigoUnidade || "").trim();
           const objeto = String(
             r.objetoContrato || r.objetoContratacao || r.objetoCompra || r.objeto || ""
           );
+          const numeroAta = String(
+            r.numeroAta || r.numeroRegistroPreco || r.numeroContratoEmpenho || ""
+          ).trim();
+          const vigenciaInicio = String(
+            r.vigenciaInicio || r.dataVigenciaInicio || r.dataAssinatura || ""
+          ).slice(0, 10);
+          const vigenciaFim = String(r.vigenciaFim || r.dataVigenciaFim || "").slice(0, 10);
+          const situacao = String(r.situacaoAta || r.situacao || r.statusAta || "").trim();
+          const canceladoOuEncerrado =
+            Boolean(r.cancelado) ||
+            /cancelad|revogad|anulad|encerrad|suspens/i.test(situacao);
+          if (somenteVigentes) {
+            if (canceladoOuEncerrado) continue;
+            if (vigenciaFim && /^\d{4}-\d{2}-\d{2}$/.test(vigenciaFim) && vigenciaFim < todayIso) {
+              continue;
+            }
+          }
+
           const cnpjVencedor = String(
             r.niFornecedor || r.cnpjFornecedor || r.cpfCnpjFornecedor || ""
           ).trim();
@@ -919,7 +1152,9 @@ export function createPncpRouter(): Router {
           if (cidadeNorm && !norm(municipioNome).includes(cidadeNorm)) continue;
           if (orgaoNorm && !norm(orgaoNome).includes(orgaoNorm)) continue;
           if (kwTokens.length > 0) {
-            const hay = norm(`${objeto} ${orgaoNome} ${razaoVencedor} ${cnpjVencedor}`);
+            const hay = norm(
+              `${objeto} ${orgaoNome} ${razaoVencedor} ${cnpjVencedor} ${numeroAta} ${numeroControlePNCP}`
+            );
             if (!kwTokens.every((tk) => hay.includes(tk))) continue;
           }
 
@@ -935,15 +1170,20 @@ export function createPncpRouter(): Router {
             id: `${kind}-${numeroControlePNCP}`,
             tipo: kind,
             numeroControlePNCP,
+            ...(numeroAta ? { numeroAta } : {}),
             cnpjVencedor,
             razaoSocialVencedor: razaoVencedor,
             orgao: orgaoNome,
+            ...(unidadeCodigo ? { unidadeCodigo } : {}),
             uf: ufSigla,
             municipio: municipioNome,
             objeto,
             dataPublicacao: String(
               r.dataPublicacaoPncp || r.dataAssinatura || r.vigenciaInicio || ""
             ).slice(0, 10),
+            ...(vigenciaInicio ? { vigenciaInicio } : {}),
+            ...(vigenciaFim ? { vigenciaFim } : {}),
+            ...(situacao ? { situacao } : {}),
             valorEstimado,
             valorHomologado,
             descontoPerc,
@@ -1225,6 +1465,272 @@ export function createPncpRouter(): Router {
       res.json(payload);
     } catch (error) {
       sendMappedUpstreamError(res, error, "PNCP (Inteligência do Órgão)");
+    }
+  });
+
+  // Real PNCP supplier dossier (contracts + won items + public sessions across last 5 years)
+  const supplierDossierCache = new Map<
+    string,
+    { expiresAt: number; payload: Record<string, unknown> }
+  >();
+
+  router.get("/pncp/supplier-dossier", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const cnpj = String(req.query.cnpj || "").replace(/\D/g, "");
+    const ufRaw = String(req.query.uf || "").trim().toUpperCase();
+    const uf = /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "";
+    const forceRefresh = req.query.refresh === "1";
+
+    if (cnpj.length !== 14) {
+      res.status(400).json({
+        error: "Informe um CNPJ válido com 14 dígitos para consultar contratos e itens no PNCP.",
+      });
+      return;
+    }
+
+    const cacheKey = `${cnpj}:${uf || "ALL"}`;
+    const cached = supplierDossierCache.get(cacheKey);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+      res.json({ ...cached.payload, cached: true });
+      return;
+    }
+
+    const today = todayLocalISO();
+    const windows: Array<{ dataInicial: string; dataFinal: string }> = [];
+    for (let yr = 0; yr < 5; yr += 1) {
+      const endIso = yr === 0 ? today : addLocalDays(today, -(yr * 365));
+      const startIso = addLocalDays(endIso, -364);
+      windows.push({
+        dataInicial: toCompactYmd(startIso),
+        dataFinal: toCompactYmd(endIso),
+      });
+    }
+
+    const fetchWindow = async (win: { dataInicial: string; dataFinal: string }) => {
+      const ufParam = uf ? `&uf=${encodeURIComponent(uf)}` : "";
+      const urlWithFilter = `https://pncp.gov.br/api/consulta/v1/contratos?dataInicial=${win.dataInicial}&dataFinal=${win.dataFinal}&niFornecedor=${cnpj}&pagina=1&tamanhoPagina=50${ufParam}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8500);
+      try {
+        let resp = await fetch(urlWithFilter, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (resp.status === 400) {
+          // Alguns endpoints do PNCP rejeitam niFornecedor; consulta a janela padrão e filtra estritamente por CNPJ
+          const fallbackUrl = `https://pncp.gov.br/api/consulta/v1/contratos?dataInicial=${win.dataInicial}&dataFinal=${win.dataFinal}&pagina=1&tamanhoPagina=50${ufParam}`;
+          resp = await fetch(fallbackUrl, {
+            headers: { Accept: "application/json" },
+            signal: controller.signal,
+          });
+        }
+        if (resp.status === 204 || resp.status === 404) {
+          return { ok: true, rows: [] as Array<Record<string, unknown>> };
+        }
+        if (!resp.ok) {
+          throw new UpstreamHttpError(`PNCP retornou status ${resp.status}`, resp.status, {
+            retryAfterSeconds: parseRetryAfterHeader(resp.headers.get("retry-after"), 5),
+          });
+        }
+        const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+        const rawList = Array.isArray(json?.data) ? json.data : [];
+        const matched = rawList.filter((row) => {
+          const ni = String(
+            row.niFornecedor || row.cnpjFornecedor || row.cpfCnpjFornecedor || ""
+          ).replace(/\D/g, "");
+          return ni === cnpj;
+        });
+        return { ok: true, rows: matched };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const settled: Array<PromiseSettledResult<{ ok: boolean; rows: Array<Record<string, unknown>> }>> = [];
+      // Consultamos as janelas em pequenos lotes para respeitar limites do PNCP
+      for (let i = 0; i < windows.length; i += 2) {
+        const chunk = windows.slice(i, i + 2);
+        const resChunk = await Promise.allSettled(chunk.map((w) => fetchWindow(w)));
+        settled.push(...resChunk);
+      }
+
+      const rejectedCount = settled.filter((s) => s.status === "rejected").length;
+      if (rejectedCount === windows.length) {
+        const firstErr = settled.find((s) => s.status === "rejected");
+        sendMappedUpstreamError(
+          res,
+          firstErr && firstErr.status === "rejected" ? firstErr.reason : 502,
+          "PNCP (Dossiê do Fornecedor)"
+        );
+        return;
+      }
+
+      const seenIds = new Set<string>();
+      const contratos: Array<{
+        id: string;
+        numeroContrato: string;
+        orgao: string;
+        cnpjOrgao: string;
+        uf: string;
+        objeto: string;
+        valorGlobal: number;
+        dataAssinatura: string;
+        vigenciaInicio: string;
+        vigenciaFim: string;
+        linkPncp: string;
+      }> = [];
+
+      const itensGanhos: Array<{
+        id: string;
+        contratoNumero: string;
+        orgao: string;
+        uf: string;
+        objeto: string;
+        valorHomologado: number;
+        dataReferencia: string;
+      }> = [];
+
+      const sessoesMap = new Map<
+        string,
+        {
+          id: string;
+          processo: string;
+          orgao: string;
+          uf: string;
+          modalidade: string;
+          dataSessao: string;
+          valorHomologado: number;
+          linkPncp: string;
+        }
+      >();
+
+      for (const s of settled) {
+        if (s.status !== "fulfilled") continue;
+        for (const row of s.value.rows) {
+          const orgObj = (row.orgaoEntidade as Record<string, unknown>) || {};
+          const unidObj = (row.unidadeOrgao as Record<string, unknown>) || {};
+          const cnpjOrg = String(orgObj.cnpj || row.cnpjOrgao || "").replace(/\D/g, "");
+          const ano = String(row.anoContrato || row.anoCompra || "");
+          const seq = String(row.sequencialContrato || row.sequencialCompra || "");
+          const ctrlId = String(
+            row.numeroControlePNCP ||
+              row.numeroControlePncpCompra ||
+              `${cnpjOrg}-${ano}-${seq}-${row.numeroContratoEmpenho || ""}`
+          );
+          if (!ctrlId || seenIds.has(ctrlId)) continue;
+          seenIds.add(ctrlId);
+
+          const numeroContrato = String(
+            row.numeroContratoEmpenho || row.numeroContrato || ctrlId
+          );
+          const orgaoNome = String(
+            orgObj.razaoSocial || unidObj.nomeUnidade || row.nomeOrgao || "Órgão Público"
+          );
+          const rowUf = String(unidObj.ufSigla || row.uf || "").toUpperCase();
+          const objeto = String(row.objetoContrato || row.objetoCompra || "Contrato publicado no PNCP");
+          const valorGlobal = Number(row.valorGlobal ?? row.valorInicial ?? 0) || 0;
+          const dataAssinatura = String(
+            row.dataAssinatura || row.dataPublicacaoPncp || ""
+          ).slice(0, 10);
+          const vigenciaInicio = String(row.dataVigenciaInicio || "").slice(0, 10);
+          const vigenciaFim = String(row.dataVigenciaFim || "").slice(0, 10);
+          const linkPncp =
+            cnpjOrg.length === 14 && ano && seq
+              ? `https://pncp.gov.br/app/contratos/${cnpjOrg}/${ano}/${seq}`
+              : "https://pncp.gov.br/app/contratos";
+
+          contratos.push({
+            id: ctrlId,
+            numeroContrato,
+            orgao: orgaoNome,
+            cnpjOrgao: cnpjOrg,
+            uf: rowUf,
+            objeto,
+            valorGlobal,
+            dataAssinatura,
+            vigenciaInicio,
+            vigenciaFim,
+            linkPncp,
+          });
+
+          itensGanhos.push({
+            id: `it-${ctrlId}`,
+            contratoNumero: numeroContrato,
+            orgao: orgaoNome,
+            uf: rowUf,
+            objeto,
+            valorHomologado: valorGlobal,
+            dataReferencia: dataAssinatura || vigenciaInicio,
+          });
+
+          const compraCtrl = String(
+            row.numeroControlePncpCompra ||
+              row.processo ||
+              `${cnpjOrg}-${row.anoCompra || ano}-${row.sequencialCompra || seq}`
+          );
+          const existingSess = sessoesMap.get(compraCtrl);
+          if (existingSess) {
+            existingSess.valorHomologado += valorGlobal;
+          } else {
+            const parsedCompra = parsePncpControlParts(
+              compraCtrl,
+              cnpjOrg,
+              row.anoCompra || ano,
+              row.sequencialCompra || seq
+            );
+            sessoesMap.set(compraCtrl, {
+              id: `sess-${compraCtrl}`,
+              processo: String(row.processo || compraCtrl),
+              orgao: orgaoNome,
+              uf: rowUf,
+              modalidade: String(
+                (row.tipoContrato as Record<string, unknown>)?.nome ||
+                  row.modalidadeNome ||
+                  "Contratação PNCP"
+              ),
+              dataSessao: dataAssinatura || vigenciaInicio,
+              valorHomologado: valorGlobal,
+              linkPncp:
+                parsedCompra.cnpj.length === 14 && parsedCompra.ano && parsedCompra.seq
+                  ? `https://pncp.gov.br/app/editais/${parsedCompra.cnpj}/${parsedCompra.ano}/${parsedCompra.seq}`
+                  : linkPncp,
+            });
+          }
+        }
+      }
+
+      contratos.sort((a, b) => b.dataAssinatura.localeCompare(a.dataAssinatura));
+      const sessoesPublicas = Array.from(sessoesMap.values()).sort((a, b) =>
+        b.dataSessao.localeCompare(a.dataSessao)
+      );
+      const valorTotalContratos = contratos.reduce((acc, c) => acc + c.valorGlobal, 0);
+
+      const payload = {
+        cnpj,
+        contratosCount: contratos.length,
+        valorTotalContratos,
+        itensGanhos5AnosCount: itensGanhos.length,
+        sessoesPublicasCount: sessoesPublicas.length,
+        partialData: rejectedCount > 0,
+        aviso:
+          rejectedCount > 0
+            ? `Consulta parcial: ${windows.length - rejectedCount}/${windows.length} janelas anuais respondidas pelo PNCP.`
+            : undefined,
+        contratos: contratos.slice(0, 80),
+        itensGanhos: itensGanhos.slice(0, 80),
+        sessoesPublicas: sessoesPublicas.slice(0, 60),
+        consultadoEm: new Date().toISOString(),
+        cached: false,
+      };
+
+      supplierDossierCache.set(cacheKey, {
+        expiresAt: Date.now() + PNCP_ORGAN_INTEL_CACHE_TTL_MS,
+        payload,
+      });
+
+      res.json(payload);
+    } catch (error) {
+      sendMappedUpstreamError(res, error, "PNCP (Dossiê do Fornecedor)");
     }
   });
 

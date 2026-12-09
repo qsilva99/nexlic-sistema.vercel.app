@@ -10,6 +10,12 @@ import {
   parseModelJson,
   validatePdfBase64Payload,
 } from "../services/gemini.ts";
+import {
+  createOfferAnalysisJob,
+  executeOfferAnalysisJob,
+  getOfferAnalysisJobForUser,
+} from "../services/offerAnalyzerJobs.ts";
+import { extractPdfInfoAndText } from "../services/pdfExtractor.ts";
 import { todayLocalISO } from "../../src/lib/dates.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
@@ -435,12 +441,14 @@ ${hasText ? `\nTEXTO DO EDITAL:\n${String(editalText)}` : ""}`;
     }
   });
 
-  // Analyze an offer/edital thoroughly and provide go/no-go verdict (Analisador de Oferta Avançado)
-  router.post("/offer-analyzer/analyze", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
+  // Analyze an offer/edital thoroughly via async job queue (202 Accepted -> poll GET /api/ai/jobs/:jobId)
+  router.post("/offer-analyzer/analyze", requireAuth, aiRateLimit, (req: AuthenticatedRequest, res) => {
     const {
       textContent,
       texto,
       pdfBase64,
+      imageBase64,
+      imageMimeType,
       pncpSummary,
       actionMode = "completa",
       companyContextSummary,
@@ -453,17 +461,37 @@ ${hasText ? `\nTEXTO DO EDITAL:\n${String(editalText)}` : ""}`;
           : "";
     const hasText = effectiveText.trim().length > 0;
     const hasPdf = typeof pdfBase64 === "string" && pdfBase64.length > 0;
+    const hasImage = typeof imageBase64 === "string" && imageBase64.length > 0;
     const hasPncp = Boolean(pncpSummary && typeof pncpSummary === "object");
 
-    if (!hasText && !hasPdf && !hasPncp) {
-      res.status(400).json({ error: "Envie texto, PDF ou dados do PNCP para analisar a oferta." });
+    if (!hasText && !hasPdf && !hasImage && !hasPncp) {
+      res.status(400).json({
+        error: "Envie texto, PDF, imagem (PNG/JPG) ou dados do PNCP para analisar a oferta.",
+      });
       return;
+    }
+
+    const mediaPayload = hasPdf ? pdfBase64 : hasImage ? imageBase64 : "";
+    if (mediaPayload) {
+      const cleanLen = (
+        mediaPayload.includes(",") ? mediaPayload.split(",")[1] || "" : mediaPayload
+      ).replace(/\s+/g, "").length;
+      const estimatedBytes = Math.floor((cleanLen * 3) / 4);
+      if (estimatedBytes > 10 * 1024 * 1024) {
+        res.status(413).json({
+          error:
+            "O arquivo excede o limite de 10 MB. Envie um arquivo menor ou cole os trechos principais do edital.",
+          errorCode: "FILE_TOO_LARGE",
+        });
+        return;
+      }
     }
 
     const ai = getAiClient();
     if (!ai) {
       res.status(503).json({
         error: "Chave GEMINI_API_KEY não configurada no servidor.",
+        errorCode: "INVALID_API_KEY",
       });
       return;
     }
@@ -473,311 +501,67 @@ ${hasText ? `\nTEXTO DO EDITAL:\n${String(editalText)}` : ""}`;
         ? actionMode
         : "completa";
 
-    const modeDirective =
-      safeMode === "resumo"
-        ? "FOCO PRINCIPAL (RESUMIR EDITAL): produza um resumoExecutivo claro em tópicos práticos cobrindo objeto, prazos críticos, portal, condições de entrega/pagamento, vigência, penalidades e todos os 18 campos estruturados."
-        : safeMode === "viabilidade"
-          ? "FOCO PRINCIPAL (ANALISAR VIABILIDADE DE PARTICIPAÇÃO): avalie detalhadamente se vale participar cruzando o objeto, itens, local de entrega, prazos e habilitação técnica/econômica com o perfil operacional da empresa informado abaixo, justificando o veredito com precisão."
-          : safeMode === "checklist"
-            ? "FOCO PRINCIPAL (GERAR CHECKLIST DE HABILITAÇÃO): extraia exaustivamente TODOS os documentos de habilitação jurídica, regularidade fiscal/social/trabalhista, qualificação técnica (atestados, registros, alvarás) e econômico-financeira, indicando cláusula/página de origem e sugerindo o ID padrão do cofre quando aplicável."
-            : "FOCO PRINCIPAL (ANÁLISE COMPLETA): extraia todos os 18 campos estruturados, itens, exigências de habilitação, riscos, resumo executivo, citações e veredito.";
+    const job = createOfferAnalysisJob(
+      req.authUser!.sub,
+      req.authUser!.empresaId || "00000000-0000-0000-0000-000000000001"
+    );
+    void executeOfferAnalysisJob(job.jobId, ai, {
+      effectiveText,
+      pdfBase64: hasPdf ? pdfBase64 : undefined,
+      imageBase64: hasImage ? imageBase64 : undefined,
+      imageMimeType: typeof imageMimeType === "string" ? imageMimeType : undefined,
+      pncpSummary: hasPncp ? (pncpSummary as Record<string, unknown>) : null,
+      actionMode: safeMode,
+      companyContextSummary,
+    });
 
-    try {
-      const promptText = `Você é um consultor jurídico e analista sênior em licitações públicas brasileiras (Lei 14.133/2021).
-REGRAS RÍGIDAS DE FIDELIDADE AO DOCUMENTO:
-1. NUNCA invente números, datas, CNPJs, valores, exigências ou cláusulas que não estejam explícitos no documento/texto/PNCP enviado.
-2. Quando uma informação não constar no material fornecido, preencha o campo string como "" (ou 0 para número) e inclua o nome legível desse campo no array "dadosAusentes" (ex.: "Prazo de impugnação não localizado no trecho enviado").
-3. Em "citacoesFonte", inclua de 3 a 8 citações literais curtas (trecho + página ou cláusula/seção) comprovando prazos, objeto, entrega, habilitação ou riscos extraídos.
-4. Em "clausulasRestritivas", liste apenas cláusulas do documento que possam restringir a competitividade (ex.: exigência de marca sem justificativa, atestado desproporcional, certificado específico). Em "multasPenalidades", liste percentuais/sanções descritos. Em "camposIncertos", liste trechos ambíguos ou conflitantes que exijam conferência humana obrigatória.
-5. Classifique cada exigência exatamente entre: "Habilitação Jurídica", "Fiscal, Social e Trabalhista", "Qualificação Técnica", "Qualificação Econômico-Financeira".
-5. Quando reconhecer documento padrão do cofre em uma exigência, preencha "documentoSugeridoId" com:
-   - "fixed-doc-contrato-cnpj" (Contrato Social / Cartão CNPJ)
-   - "fixed-doc-federal" (CND Federal / PGFN / INSS)
-   - "fixed-doc-fgts" (CRF / FGTS)
-   - "fixed-doc-cndt" (CNDT Trabalhista)
-   - "fixed-doc-estadual-ba" (CND Estadual / SEFAZ)
-   - "fixed-doc-municipal" (CND Municipal / ISS)
-   Caso contrário, deixe "".
+    res.status(202).json({
+      jobId: job.jobId,
+      status: job.status,
+      stage: job.stage,
+      progressPct: job.progressPct,
+      detailMessage: job.detailMessage,
+    });
+  });
 
-${modeDirective}
-
-${
-  companyContextSummary
-    ? `CAPACIDADE OPERACIONAL REAL DA EMPRESA (para análise de viabilidade):\n${JSON.stringify(
-        companyContextSummary
-      ).slice(0, 8000)}\n`
-    : ""
-}
-${hasPncp ? `DADOS OFICIAIS PNCP:\n${JSON.stringify(pncpSummary).slice(0, 12000)}\n` : ""}
-${hasText ? `TEXTO DO EDITAL / AVISO:\n${effectiveText.slice(0, 28000)}` : ""}`;
-
-      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
-        { text: promptText },
-      ];
-      if (hasPdf) {
-        const cleanBase64 = validatePdfBase64Payload(pdfBase64, "PDF da oferta/edital");
-        parts.unshift({
-          inlineData: { mimeType: "application/pdf", data: cleanBase64 },
-        });
-      }
-
-      const requestConfig = {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            numeroPregao: { type: Type.STRING },
-            numeroProcesso: { type: Type.STRING },
-            portalDisputa: { type: Type.STRING },
-            orgao: { type: Type.STRING },
-            uf: { type: Type.STRING },
-            municipio: { type: Type.STRING },
-            objeto: { type: Type.STRING },
-            modalidade: { type: Type.STRING },
-            criterioJulgamento: { type: Type.STRING },
-            valorEstimado: { type: Type.NUMBER },
-            dataAberturaProposta: { type: Type.STRING },
-            dataSessao: { type: Type.STRING },
-            prazoImpugnacao: { type: Type.STRING },
-            localEntrega: { type: Type.STRING },
-            prazoEntrega: { type: Type.STRING },
-            condicoesPagamento: { type: Type.STRING },
-            vigenciaContrato: { type: Type.STRING },
-            penalidades: { type: Type.STRING },
-            garantiasAmostrasMarcas: { type: Type.STRING },
-            exclusividadeMeEpp: { type: Type.STRING },
-            resumoExecutivo: { type: Type.STRING },
-            veredito: {
-              type: Type.STRING,
-              enum: ["SIM", "AVALIAR COM CAUTELA", "NÃO RECOMENDADO"],
-            },
-            justificativaVeredito: { type: Type.STRING },
-            riscos: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            clausulasRestritivas: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            multasPenalidades: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            camposIncertos: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  campo: { type: Type.STRING },
-                  motivo: { type: Type.STRING },
-                  trecho: { type: Type.STRING },
-                },
-                required: ["campo", "motivo"],
-              },
-            },
-            dadosAusentes: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            citacoesFonte: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  campo: { type: Type.STRING },
-                  trecho: { type: Type.STRING },
-                  paginaOuClausula: { type: Type.STRING },
-                },
-                required: ["campo", "trecho"],
-              },
-            },
-            itens: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  numero: { type: Type.NUMBER },
-                  descricao: { type: Type.STRING },
-                  unidade: { type: Type.STRING },
-                  qtd: { type: Type.NUMBER },
-                  valorUnitarioEstimado: { type: Type.NUMBER },
-                  valorTotalEstimado: { type: Type.NUMBER },
-                  marcaReferencia: { type: Type.STRING },
-                },
-                required: ["numero", "descricao", "unidade", "qtd", "valorUnitarioEstimado"],
-              },
-            },
-            exigencias: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  categoria: {
-                    type: Type.STRING,
-                    enum: [
-                      "Habilitação Jurídica",
-                      "Fiscal, Social e Trabalhista",
-                      "Qualificação Técnica",
-                      "Qualificação Econômico-Financeira",
-                    ],
-                  },
-                  titulo: { type: Type.STRING },
-                  descricao: { type: Type.STRING },
-                  obrigatorio: { type: Type.BOOLEAN },
-                  clausulaOuPagina: { type: Type.STRING },
-                  documentoSugeridoId: { type: Type.STRING },
-                },
-                required: ["categoria", "titulo", "descricao", "obrigatorio"],
-              },
-            },
-          },
-          required: [
-            "orgao",
-            "objeto",
-            "modalidade",
-            "criterioJulgamento",
-            "valorEstimado",
-            "resumoExecutivo",
-            "veredito",
-            "justificativaVeredito",
-            "riscos",
-            "dadosAusentes",
-            "citacoesFonte",
-            "itens",
-            "exigencias",
-          ],
-        },
-      };
-
-      const { text, modelUsed, usedFallback } = await generateModelWithTimeoutAndFallback(ai, {
-        contents: { parts },
-        config: requestConfig,
-      });
-
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = parseModelJson(text);
-      } catch (parseErr) {
-        const { fallback } = getConfiguredGeminiModels();
-        if (!usedFallback && fallback && fallback !== modelUsed) {
-          console.warn(
-            `[NEXLIC OfferAnalyzer] Saída JSON inválida de "${modelUsed}". Repetindo análise no modelo fallback "${fallback}".`
-          );
-          const fbRes = await generateModelWithTimeoutAndFallback(ai, {
-            contents: { parts },
-            config: requestConfig,
-            forceModel: fallback,
-          });
-          parsed = parseModelJson(fbRes.text);
-        } else {
-          throw parseErr;
-        }
-      }
-
-      const pncpRec = hasPncp ? (pncpSummary as Record<string, unknown>) : null;
-      const rawVerdict = String(parsed.veredito || "").trim().toUpperCase();
-      const normalizedVerdict =
-        rawVerdict === "SIM" || rawVerdict === "NÃO RECOMENDADO"
-          ? rawVerdict
-          : "AVALIAR COM CAUTELA";
-
-      const allowedReqCategories = new Set([
-        "Habilitação Jurídica",
-        "Fiscal, Social e Trabalhista",
-        "Qualificação Técnica",
-        "Qualificação Econômico-Financeira",
-      ]);
-
-      const normalizedAnalysis: Record<string, unknown> = {
-        numeroPregao: String(parsed.numeroPregao || pncpRec?.numeroControlePNCP || ""),
-        numeroProcesso: String(parsed.numeroProcesso || ""),
-        portalDisputa: String(parsed.portalDisputa || ""),
-        orgao: String(parsed.orgao || pncpRec?.orgao || "Órgão Público"),
-        uf: String(parsed.uf || pncpRec?.uf || ""),
-        municipio: String(parsed.municipio || pncpRec?.municipio || ""),
-        objeto: String(parsed.objeto || pncpRec?.objeto || ""),
-        modalidade: String(parsed.modalidade || pncpRec?.modalidade || "Pregão / Dispensa"),
-        criterioJulgamento: String(parsed.criterioJulgamento || "Menor Preço por Item"),
-        valorEstimado: Number(parsed.valorEstimado) || Number(pncpRec?.valorEstimado) || 0,
-        dataAberturaProposta: String(parsed.dataAberturaProposta || ""),
-        dataSessao: String(parsed.dataSessao || pncpRec?.dataSessao || ""),
-        prazoImpugnacao: String(parsed.prazoImpugnacao || ""),
-        localEntrega: String(parsed.localEntrega || ""),
-        prazoEntrega: String(parsed.prazoEntrega || ""),
-        condicoesPagamento: String(parsed.condicoesPagamento || ""),
-        vigenciaContrato: String(parsed.vigenciaContrato || ""),
-        penalidades: String(parsed.penalidades || ""),
-        garantiasAmostrasMarcas: String(parsed.garantiasAmostrasMarcas || ""),
-        exclusividadeMeEpp: String(parsed.exclusividadeMeEpp || ""),
-        resumoExecutivo: String(
-          parsed.resumoExecutivo || parsed.objeto || pncpRec?.objeto || ""
-        ),
-        veredito: normalizedVerdict,
-        justificativaVeredito: String(parsed.justificativaVeredito || ""),
-        riscos: Array.isArray(parsed.riscos) ? parsed.riscos.map(String) : [],
-        clausulasRestritivas: Array.isArray(parsed.clausulasRestritivas)
-          ? parsed.clausulasRestritivas.map(String)
-          : [],
-        multasPenalidades: Array.isArray(parsed.multasPenalidades)
-          ? parsed.multasPenalidades.map(String)
-          : [],
-        camposIncertos: Array.isArray(parsed.camposIncertos) ? parsed.camposIncertos : [],
-        dadosAusentes: Array.isArray(parsed.dadosAusentes)
-          ? parsed.dadosAusentes.map(String)
-          : [],
-        citacoesFonte: Array.isArray(parsed.citacoesFonte) ? parsed.citacoesFonte : [],
-        itens: Array.isArray(parsed.itens)
-          ? parsed.itens.map((it, idx) => {
-              const rec = (it as Record<string, unknown>) || {};
-              const qtd = Math.max(0, Number(rec.qtd) || 1);
-              const unit = Math.max(0, Number(rec.valorUnitarioEstimado) || 0);
-              const total = Math.max(0, Number(rec.valorTotalEstimado) || unit * qtd);
-              return {
-                numero: Number(rec.numero) || idx + 1,
-                descricao: String(rec.descricao || `Item ${idx + 1}`),
-                unidade: String(rec.unidade || "UN"),
-                qtd,
-                valorUnitarioEstimado: unit,
-                valorTotalEstimado: total,
-                marcaReferencia: rec.marcaReferencia ? String(rec.marcaReferencia) : "",
-              };
-            })
-          : [],
-        exigencias: Array.isArray(parsed.exigencias)
-          ? parsed.exigencias.map((ex) => {
-              const rec = (ex as Record<string, unknown>) || {};
-              const cat = String(rec.categoria || "");
-              return {
-                categoria: allowedReqCategories.has(cat)
-                  ? cat
-                  : "Fiscal, Social e Trabalhista",
-                titulo: String(rec.titulo || "Exigência de Habilitação"),
-                descricao: String(rec.descricao || ""),
-                obrigatorio: rec.obrigatorio !== false,
-                clausulaOuPagina: rec.clausulaOuPagina ? String(rec.clausulaOuPagina) : "",
-                documentoSugeridoId: rec.documentoSugeridoId
-                  ? String(rec.documentoSugeridoId)
-                  : "",
-              };
-            })
-          : [],
-      };
-
-      res.json({ ...normalizedAnalysis, actionMode: safeMode, analysis: normalizedAnalysis });
-    } catch (error) {
-      const status = error instanceof AiModelError ? error.statusCode : 500;
-      const msg = error instanceof Error ? error.message : "Erro ao processar análise da oferta.";
-      console.error("[NEXLIC OfferAnalyzer] Falha na análise:", {
-        status,
-        hasPdf,
-        hasText,
-        hasPncp,
-        actionMode: safeMode,
-        error: msg,
-      });
-      res.status(status).json({ error: msg });
+  // Poll status of async Offer Analyzer job (15 min TTL, scoped strictly to owner userId)
+  router.get("/ai/jobs/:jobId", requireAuth, (req: AuthenticatedRequest, res) => {
+    const jobId = String(req.params.jobId || "").trim();
+    if (!jobId) {
+      res.status(400).json({ error: "Identificador do job inválido." });
+      return;
     }
+
+    const lookup = getOfferAnalysisJobForUser(jobId, req.authUser!.sub);
+    if (lookup.state === "not_found") {
+      res.status(404).json({
+        error: "Trabalho de análise não encontrado ou expirado. Envie o edital novamente.",
+      });
+      return;
+    }
+    if (lookup.state === "forbidden") {
+      res.status(403).json({
+        error: "Acesso negado: este trabalho de análise pertence a outro usuário.",
+      });
+      return;
+    }
+
+    const { job } = lookup;
+    res.json({
+      jobId: job.jobId,
+      status: job.status,
+      stage: job.stage,
+      progressPct: job.progressPct,
+      detailMessage: job.detailMessage,
+      ...(job.status === "completed" && job.result ? job.result : {}),
+      ...(job.status === "failed"
+        ? {
+            error: job.error || "Erro ao analisar oferta.",
+            errorCode: job.errorCode || "AI_MODEL_ERROR",
+            retryable: job.retryable ?? true,
+          }
+        : {}),
+    });
   });
 
   // Explain NF-e SEFAZ rejection code/message in plain Portuguese (Financeiro / Admin)
@@ -1128,8 +912,8 @@ ${promptText}`;
     }
   });
 
-  // COMANDO 07 — Minuta assistida por IA para Recursos, Impugnações e Esclarecimentos
-  router.post("/ai/legal-draft", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
+  // COMANDO 07 + Assistente Guiado Lei 14.133/2021 — Minuta assistida por IA para Recursos, Impugnações, Esclarecimentos e Reequilíbrio/Aditivo
+  const handleLegalDraftRequest = async (req: AuthenticatedRequest, res: import("express").Response) => {
     const {
       tipo,
       numeroPregao,
@@ -1140,6 +924,10 @@ ${promptText}`;
       argumentos,
       pedidos,
       prazoEspecificoEdital,
+      guidedMotivo,
+      clausulaAlvo,
+      impactoEconomico,
+      companyProfile,
     } = req.body ?? {};
 
     const allowedTypes = new Set([
@@ -1148,10 +936,11 @@ ${promptText}`;
       "intencao_recurso",
       "recurso_administrativo",
       "contrarrazoes",
+      "reequilibrio_aditivo",
     ]);
     const cleanType = allowedTypes.has(String(tipo)) ? String(tipo) : "pedido_esclarecimento";
-    const cleanFatos = String(fatos || "").trim().slice(0, 4000);
-    const cleanArgumentos = String(argumentos || "").trim().slice(0, 4000);
+    const cleanFatos = String(fatos || "").trim().slice(0, 4500);
+    const cleanArgumentos = String(argumentos || "").trim().slice(0, 4500);
 
     if (!cleanFatos && !cleanArgumentos) {
       res.status(400).json({
@@ -1174,25 +963,50 @@ ${promptText}`;
       intencao_recurso: "Manifestação de Intenção de Recurso",
       recurso_administrativo: "Razões de Recurso Administrativo",
       contrarrazoes: "Contrarrazões de Recurso Administrativo",
+      reequilibrio_aditivo: "Pedido de Reequilíbrio Econômico-Financeiro / Aditivo Contratual",
     };
 
+    const companyObj =
+      companyProfile && typeof companyProfile === "object"
+        ? (companyProfile as Record<string, unknown>)
+        : null;
+    const companySummary = companyObj
+      ? [
+          companyObj.razaoSocial ? `Razão Social: ${String(companyObj.razaoSocial)}` : "",
+          companyObj.cnpj ? `CNPJ: ${String(companyObj.cnpj)}` : "",
+          companyObj.endereco ? `Endereço: ${String(companyObj.endereco)}` : "",
+          companyObj.representante ? `Representante Legal: ${String(companyObj.representante)}` : "",
+          companyObj.cpfRepresentante ? `CPF Representante: ${String(companyObj.cpfRepresentante)}` : "",
+          companyObj.email ? `E-mail: ${String(companyObj.email)}` : "",
+          companyObj.telefone ? `Telefone: ${String(companyObj.telefone)}` : "",
+        ]
+          .filter(Boolean)
+          .join(" | ")
+      : "";
+
     try {
-      const promptText = `Você é um redator técnico especializado em licitações públicas brasileiras (Lei nº 14.133/2021).
-Elabore uma MINUTA PRELIMINAR DE ${typeLabels[cleanType] || "PEÇA LICITATÓRIA"} para revisão humana obrigatória.
+      const promptText = `Você é um redator técnico especializado em licitações públicas brasileiras e contratos administrativos (Lei nº 14.133/2021).
+Elabore uma MINUTA FORMAL DE ${typeLabels[cleanType] || "PEÇA LICITATÓRIA"} estruturada e pronta para revisão humana obrigatória.
 
 REGRAS ESTRITAS DE CONFORMIDADE (PROIBIDO VIOLAR):
 1. NÃO INVENTE números de artigos, incisos, parágrafos, acórdãos do TCU, súmulas ou jurisprudência.
-2. Só cite norma jurídica se você tiver certeza absoluta de sua existência no ordenamento brasileiro (ex.: princípios explícitos da Lei nº 14.133/2021 ou CF/88 art. 37, XXI); em qualquer dúvida sobre número de acórdão ou dispositivo infralegal específico, NÃO chute — marque como "[VERIFICAR NORMA/JURISPRUDÊNCIA APLICÁVEL ANTES DO PROTOCOLO]".
-3. Deixe explícito no texto que se trata de minuta para revisão e protocolo MANUAL pelo usuário no portal oficial (nenhum protocolo automático existe).
-4. Baseie-se exclusivamente nos fatos informados abaixo, sem inventar cláusulas de edital não fornecidas.
+2. Só cite norma jurídica se você tiver certeza absoluta de sua existência no ordenamento brasileiro (ex.: Lei nº 14.133/2021 — art. 164 para impugnação/esclarecimento, art. 165 para recurso/contrarrazões, art. 124/art. 134/art. 135 para revisão/reequilíbrio/aditivos contratuais, CF/88 art. 37, XXI); em qualquer dúvida sobre número de acórdão ou dispositivo específico, NÃO chute — marque como "[VERIFICAR NORMA/JURISPRUDÊNCIA APLICÁVEL ANTES DO PROTOCOLO]".
+3. Deixe explícito ao final que se trata de minuta gerada para revisão jurídica e protocolo MANUAL pelo usuário no portal oficial ou setor de contratos (nenhum protocolo automático existe).
+4. Baseie-se exclusivamente nos fatos, cláusulas e dados da empresa/certame informados abaixo.
 
-DADOS DO CERTAME:
+QUALIFICAÇÃO DA REQUERENTE / LICITANTE:
+${companySummary || "[INSERIR QUALIFICAÇÃO COMPLETA DA EMPRESA]"}
+
+DADOS DO CERTAME / CONTRATO:
 - Tipo de peça: ${typeLabels[cleanType]}
-- Pregão / Processo: ${String(numeroPregao || "[INFORMAR]")}
+- Pregão / Processo / Contrato: ${String(numeroPregao || "[INFORMAR]")}
 - Órgão Público: ${String(orgao || "[INFORMAR]")}
 - Portal: ${String(portal || "[INFORMAR]")}
-- Objeto: ${String(objeto || "[INFORMAR OBJETO DO CERTAME]").slice(0, 800)}
-- Prazo do Edital: ${String(prazoEspecificoEdital || "Não informado")}
+- Objeto: ${String(objeto || "[INFORMAR OBJETO DO CERTAME]").slice(0, 900)}
+- Prazo do Edital / Contrato: ${String(prazoEspecificoEdital || "Não informado")}
+${guidedMotivo ? `- Enquadramento / Motivo Principal Selecionado: ${String(guidedMotivo).slice(0, 300)}` : ""}
+${clausulaAlvo ? `- Item / Cláusula Alvo: ${String(clausulaAlvo).slice(0, 500)}` : ""}
+${impactoEconomico ? `- Impacto Econômico / Planilha Base: ${String(impactoEconomico).slice(0, 1200)}` : ""}
 
 FATOS INFORMADOS:
 ${cleanFatos || "Não detalhados pelo usuário."}
@@ -1201,7 +1015,7 @@ ARGUMENTOS / TESES INFORMADOS:
 ${cleanArgumentos || "Não detalhados pelo usuário."}
 
 PEDIDOS INFORMADOS:
-${String(pedidos || "A serem definidos na conclusão da minuta.").slice(0, 1500)}`;
+${String(pedidos || "A serem definidos na conclusão da minuta.").slice(0, 1800)}`;
 
       const { text } = await generateModelWithTimeoutAndFallback(ai, {
         contents: promptText,
@@ -1263,7 +1077,10 @@ ${String(pedidos || "A serem definidos na conclusão da minuta.").slice(0, 1500)
       const msg = error instanceof Error ? error.message : "Erro ao gerar minuta jurídica.";
       res.status(status).json({ error: msg });
     }
-  });
+  };
+
+  router.post("/ai/legal-draft", requireAuth, aiRateLimit, handleLegalDraftRequest);
+  router.post("/legal/draft-piece", requireAuth, aiRateLimit, handleLegalDraftRequest);
 
   // COMANDO 10 — Correspondência técnica de catálogo com item de edital
   router.post("/ai/catalog-match", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
@@ -1577,6 +1394,352 @@ ${JSON.stringify(editalSummary || {}).slice(0, 8000)}`;
     } catch (error) {
       const status = error instanceof AiModelError ? error.statusCode : 500;
       const msg = error instanceof Error ? error.message : "Erro ao gerar análise de risco com IA.";
+      res.status(status).json({ error: msg });
+    }
+  });
+
+  // Copiloto Interativo "Pergunte ao Edital" — respostas estritamente ancoradas no texto/PDF/resumo PNCP
+  const handleEditalAskRequest = async (req: AuthenticatedRequest, res: import("express").Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const cleanQuestion = String(body.question || body.pergunta || "").trim().slice(0, 1500);
+    if (cleanQuestion.length < 3) {
+      res.status(400).json({
+        error: "Digite uma pergunta objetiva (mínimo de 3 caracteres) para consultar o edital.",
+      });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ error: "Chave GEMINI_API_KEY não configurada no servidor." });
+      return;
+    }
+
+    const cleanEditalText = typeof body.editalText === "string" ? body.editalText.trim() : "";
+    const hasPdf = typeof body.pdfBase64 === "string" && body.pdfBase64.trim().length > 0;
+
+    let pdfExtractedText = "";
+    let cleanPdfInlineBase64 = "";
+    if (hasPdf) {
+      try {
+        const extracted = await extractPdfInfoAndText(body.pdfBase64, "PDF do edital");
+        if (extracted.hasSelectableText && extracted.text) {
+          pdfExtractedText = extracted.text.slice(0, 60000);
+        } else {
+          cleanPdfInlineBase64 = extracted.cleanBase64;
+        }
+      } catch (err) {
+        if (err instanceof AiModelError) {
+          res.status(err.statusCode).json({ error: err.message });
+          return;
+        }
+        try {
+          cleanPdfInlineBase64 = validatePdfBase64Payload(body.pdfBase64, "PDF do edital");
+        } catch (pdfErr) {
+          const code = pdfErr instanceof AiModelError ? pdfErr.statusCode : 400;
+          res.status(code).json({
+            error: pdfErr instanceof Error ? pdfErr.message : "PDF do edital inválido.",
+          });
+          return;
+        }
+      }
+    }
+
+    const contextSections: string[] = [];
+    if (cleanEditalText) {
+      contextSections.push(`TEXTO INTEGRAL / COLADO DO EDITAL:\n${cleanEditalText.slice(0, 60000)}`);
+    }
+    if (pdfExtractedText) {
+      contextSections.push(`CONTEÚDO EXTRAÍDO DO PDF DO EDITAL:\n${pdfExtractedText}`);
+    }
+    if (body.analysisRecord && typeof body.analysisRecord === "object") {
+      contextSections.push(
+        `ANÁLISE ESTRUTURADA DA OFERTA / EDITAL:\n${JSON.stringify(body.analysisRecord).slice(0, 18000)}`
+      );
+    }
+    if (body.pncpSummary && typeof body.pncpSummary === "object") {
+      contextSections.push(
+        `RESUMO OFICIAL DO CERTAME NO PNCP:\n${JSON.stringify(body.pncpSummary).slice(0, 12000)}`
+      );
+    }
+    if (Array.isArray(body.pncpItems) && body.pncpItems.length > 0) {
+      contextSections.push(
+        `ITENS OFICIAIS DO PNCP (${body.pncpItems.length} itens):\n${JSON.stringify(
+          body.pncpItems.slice(0, 60)
+        ).slice(0, 18000)}`
+      );
+    }
+    if (Array.isArray(body.pncpFiles) && body.pncpFiles.length > 0) {
+      contextSections.push(
+        `DOCUMENTOS / ANEXOS PUBLICADOS NO PNCP:\n${JSON.stringify(
+          body.pncpFiles.slice(0, 30)
+        ).slice(0, 4000)}`
+      );
+    }
+    if (body.tender && typeof body.tender === "object") {
+      contextSections.push(
+        `DADOS DA LICITAÇÃO IMPORTADA:\n${JSON.stringify(body.tender).slice(0, 10000)}`
+      );
+    }
+
+    if (contextSections.length === 0 && !cleanPdfInlineBase64) {
+      res.status(400).json({
+        error:
+          "Nenhum texto de edital, PDF, análise ou resumo PNCP disponível nesta licitação para responder à pergunta.",
+      });
+      return;
+    }
+
+    const historyArr = Array.isArray(body.history)
+      ? body.history
+          .slice(-6)
+          .map((m) => {
+            const rec = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;
+            const q = String(rec.pergunta || "").trim().slice(0, 300);
+            const a = String(rec.resposta || "").trim().slice(0, 400);
+            return q ? `Pergunta anterior: ${q}\nResposta anterior: ${a}` : "";
+          })
+          .filter(Boolean)
+          .join("\n---\n")
+      : "";
+
+    try {
+      const promptText = `Você é o Copiloto Jurídico-Comercial "Pergunte ao Edital" do sistema NEXLIC.
+Sua função é responder perguntas sobre a licitação/edital ESTRITAMENTE com base nos documentos e dados fornecidos abaixo.
+
+REGRAS ABSOLUTAS (PROIBIDO DESOBEDECER):
+1. Responda APENAS com fatos explicitamente presentes nos documentos/dados anexados ou listados abaixo.
+2. NÃO use conhecimento genérico externo e NÃO deduza nem invente prazos, multas, quantitativos, exigências técnicas ou cláusulas ausentes.
+3. Para cada afirmação objetiva, preencha o array "citacoes" indicando o item/cláusula/seção/página exata (ex.: "[Página 4] Cláusula 8.2.1", "Item 3 do Termo de Referência", "Resumo PNCP — Objeto") e um trecho literal ou fiel de comprovação.
+4. Se a informação solicitada NÃO estiver nos dados fornecidos (ou houver silêncio do edital/resumo sobre o tema), defina "naoConsta": true, retorne "citacoes": [] e escreva exatamente iniciando por "Não consta no edital." explicando objetivamente qual documento adicional (ex.: Termo de Referência completo em PDF) seria necessário anexar para confirmar.
+
+${historyArr ? `HISTÓRICO RECENTE DA CONVERSA:\n${historyArr}\n\n` : ""}DOCUMENTOS E DADOS FORNECIDOS SOBRE O CERTAME:
+${contextSections.join("\n\n====================================\n\n")}
+
+PERGUNTA DO USUÁRIO:
+${cleanQuestion}`;
+
+      const parts: Array<
+        | { text: string }
+        | { inlineData: { mimeType: string; data: string } }
+      > = [{ text: promptText }];
+
+      if (cleanPdfInlineBase64) {
+        parts.unshift({
+          inlineData: {
+            mimeType: "application/pdf",
+            data: cleanPdfInlineBase64,
+          },
+        });
+      }
+
+      const { text, modelUsed } = await generateModelWithTimeoutAndFallback(ai, {
+        contents: { parts },
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              resposta: { type: Type.STRING },
+              naoConsta: { type: Type.BOOLEAN },
+              citacoes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    clausulaOuPagina: { type: Type.STRING },
+                    trecho: { type: Type.STRING },
+                  },
+                  required: ["clausulaOuPagina", "trecho"],
+                },
+              },
+            },
+            required: ["resposta", "naoConsta", "citacoes"],
+          },
+        },
+      });
+
+      const parsed = parseModelJson(text);
+      const naoConsta = Boolean(parsed.naoConsta);
+      const rawCitacoes = Array.isArray(parsed.citacoes) ? parsed.citacoes : [];
+      const citacoes = rawCitacoes
+        .slice(0, 8)
+        .map((c) => {
+          const row = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+          return {
+            clausulaOuPagina: String(row.clausulaOuPagina || "Documento analisado").slice(0, 140),
+            trecho: String(row.trecho || "").slice(0, 600),
+          };
+        })
+        .filter((c) => c.trecho.length > 0);
+
+      let resposta = String(parsed.resposta || "").trim();
+      if (!resposta) {
+        resposta = naoConsta
+          ? "Não consta no edital."
+          : "Não foi possível estruturar a resposta com base no trecho enviado.";
+      }
+      if (naoConsta && !/^n[aã]o consta no edital/i.test(resposta)) {
+        resposta = `Não consta no edital. ${resposta}`;
+      }
+
+      const responsePayload = {
+        pergunta: cleanQuestion,
+        resposta,
+        citacoes,
+        naoConsta,
+        modelUsed,
+      };
+
+      const contextKey = String(body.contextKey || body.licitacaoId || body.analiseId || "").trim();
+      if (contextKey && req.supabaseClient && req.authUser?.empresaId) {
+        try {
+          await req.supabaseClient.from("edital_chat_mensagens").insert({
+            id: `edchat-${crypto.randomUUID()}`,
+            empresa_id: req.authUser.empresaId,
+            context_key: contextKey.slice(0, 180),
+            licitacao_id: body.licitacaoId ? String(body.licitacaoId).slice(0, 120) : null,
+            analise_id: body.analiseId ? String(body.analiseId).slice(0, 120) : null,
+            numero_pregao: body.numeroPregao ? String(body.numeroPregao).slice(0, 120) : null,
+            pergunta: cleanQuestion,
+            resposta,
+            citacoes,
+            nao_consta: naoConsta,
+            model_used: modelUsed,
+            criado_por: req.authUser.nome || "Usuário",
+          });
+        } catch {
+          // Persistência no Supabase é best-effort caso a tabela/migration 011 ainda esteja pendente
+        }
+      }
+
+      res.json(responsePayload);
+    } catch (error) {
+      const status = error instanceof AiModelError ? error.statusCode : 500;
+      const msg =
+        error instanceof Error ? error.message : "Erro ao consultar o edital com o copiloto IA.";
+      res.status(status).json({ error: msg });
+    }
+  };
+
+  router.post("/edital/ask", requireAuth, aiRateLimit, handleEditalAskRequest);
+  router.post("/ai/ask-edital", requireAuth, aiRateLimit, handleEditalAskRequest);
+
+  // Comparador semântico Edital x Portal (nota 1 a 5 + Regra de Ouro)
+  router.post("/ai/edital-portal-compare", requireAuth, aiRateLimit, async (req: AuthenticatedRequest, res) => {
+    const editalItems = Array.isArray(req.body?.editalItems) ? req.body.editalItems : [];
+    const portalItems = Array.isArray(req.body?.portalItems) ? req.body.portalItems : [];
+
+    if (editalItems.length === 0 || portalItems.length === 0) {
+      res.status(400).json({
+        error: "Envie os itens extraídos do Edital e os itens publicados no Portal para comparar.",
+      });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: "Chave GEMINI_API_KEY não configurada no servidor.",
+        errorCode: "INVALID_API_KEY",
+      });
+      return;
+    }
+
+    try {
+      const pairs = editalItems.slice(0, 25).map((ed: Record<string, unknown>, idx: number) => {
+        const num = Number(ed.numero || ed.itemNumero) || idx + 1;
+        const pt =
+          portalItems.find(
+            (p: Record<string, unknown>) => Number(p.numero || p.itemNumero) === num
+          ) || portalItems[idx];
+        return {
+          itemNumero: num,
+          descricaoEdital: String(ed.descricao || "").slice(0, 500),
+          unidadeEdital: String(ed.unidade || ""),
+          qtdEdital: Number(ed.qtd) || 0,
+          descricaoPortal: pt ? String(pt.descricao || "").slice(0, 500) : "(Ausente no Portal)",
+          unidadePortal: pt ? String(pt.unidade || "") : "",
+          qtdPortal: pt ? Number(pt.qtd) || 0 : 0,
+        };
+      });
+
+      const { text, modelUsed } = await generateModelWithTimeoutAndFallback(ai, {
+        timeoutMs: 60_000,
+        contents: `Compare item a item a descrição oficial do Edital/TR contra a descrição publicada no Portal (PNCP/Compras.gov).
+Atribua "notaDivergencia" de 1 a 5:
+- 1: Idênticas ou equivalentes sem risco
+- 2: Pequena diferença de redação sem alterar o produto/unidade
+- 3: Divergência relevante (especificação técnica, unidade ou potência diferente)
+- 4: Alta divergência ou item truncado com risco de erro na cotação
+- 5: Produto/escopo diferente ou item ausente
+
+Quando notaDivergencia >= 3, marque alertaRegraOuro: true e oriente "Regra de ouro: cote pela descrição do Edital".
+
+PARES PARA COMPARAÇÃO:
+${JSON.stringify(pairs)}`,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              rows: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    itemNumero: { type: Type.NUMBER },
+                    descricaoEdital: { type: Type.STRING },
+                    descricaoPortal: { type: Type.STRING },
+                    notaDivergencia: { type: Type.NUMBER },
+                    alertaRegraOuro: { type: Type.BOOLEAN },
+                    diferencas: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    recomendacao: { type: Type.STRING },
+                  },
+                  required: [
+                    "itemNumero",
+                    "descricaoEdital",
+                    "descricaoPortal",
+                    "notaDivergencia",
+                    "alertaRegraOuro",
+                    "diferencas",
+                    "recomendacao",
+                  ],
+                },
+              },
+            },
+            required: ["rows"],
+          },
+        },
+      });
+
+      const parsed = parseModelJson(text);
+      const rawRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+      const rows = rawRows.map((r) => {
+        const rec = (r as Record<string, unknown>) || {};
+        const rawNote = Math.round(Number(rec.notaDivergencia) || 1);
+        const nota = Math.max(1, Math.min(5, rawNote)) as 1 | 2 | 3 | 4 | 5;
+        return {
+          itemNumero: Number(rec.itemNumero) || 1,
+          descricaoEdital: String(rec.descricaoEdital || ""),
+          descricaoPortal: String(rec.descricaoPortal || ""),
+          notaDivergencia: nota,
+          alertaRegraOuro: nota >= 3 || Boolean(rec.alertaRegraOuro),
+          diferencas: Array.isArray(rec.diferencas) ? rec.diferencas.map(String) : [],
+          recomendacao: String(
+            rec.recomendacao ||
+              (nota >= 3
+                ? "Regra de ouro: cote pela descrição do Edital."
+                : "Descrições compatíveis.")
+          ),
+        };
+      });
+
+      res.json({ rows, modelUsed });
+    } catch (error) {
+      const status = error instanceof AiModelError ? error.statusCode : 500;
+      const msg =
+        error instanceof Error ? error.message : "Erro ao comparar descrições Edital × Portal.";
       res.status(status).json({ error: msg });
     }
   });

@@ -11,4 +11,6 @@ export { GlobalCommandPalette } from "../../components/GlobalCommandPalette";
 export { TeamPerformanceView } from "../../components/TeamPerformanceView";
 export { ConsolidatedGroupView } from "../../components/ConsolidatedGroupView";
 export { ComplianceLgpdView } from "../../components/ComplianceLgpdView";
+export { UpdatesView } from "../../components/UpdatesView";
+export { CnpjAnalysisView } from "../../components/CnpjAnalysisView";
 export type { ExecutiveDrillDownTarget } from "../../components/ExecutiveCharts";

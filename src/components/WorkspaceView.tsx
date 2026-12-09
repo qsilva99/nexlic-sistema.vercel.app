@@ -59,6 +59,7 @@ import {
 } from "../lib/pricingEngine";
 import { exportTenderQuoteToExcel } from "../lib/spreadsheetImport";
 import { parseLocalDateEndOfDay, todayLocalISO, toLocalISO } from "../lib/dates";
+import { printElementById } from "../lib/printArea";
 import {
   exportConsolidatedHabilitacaoZip,
   fetchComplianceSanctionsViaApi,
@@ -72,7 +73,9 @@ import type {
   ComplianceDoc,
   GlobalParams,
   InventoryItem,
+  ItemBiddingStrategy,
   PortalFee,
+  PregoeiroChatMessage,
   PricingHistoryEntry,
   RbacUser,
   Supplier,
@@ -91,6 +94,7 @@ import type {
   WarrantyUnit,
 } from "../types";
 import type { LegalDocType } from "./Modals";
+import { PregoeiroChatPanel } from "./PregoeiroChatPanel";
 import { SupplierQuotesBlock } from "./SupplierQuotesBlock";
 import { SupplierRfqPanel, isRfqOverdue } from "./SupplierRfqPanel";
 import {
@@ -146,8 +150,10 @@ interface WorkspaceViewProps {
     tenderId: string,
     itemId: string,
     field: keyof TenderItem,
-    value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[]
+    value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[] | ItemBiddingStrategy
   ) => void;
+  activeEmpresaId?: string;
+  onSavePregoeiroChat?: (tenderId: string, nextChat: PregoeiroChatMessage[]) => void;
   onUpdateEmpenho: (tenderId: string, patch: Partial<TenderEmpenho>) => void;
   onReserveStockForTender: (inventoryItemId: string, tenderId: string, qtd: number) => void;
   onDeductStockForEmpenho: (inventoryItemId: string, tender: Tender, qtd: number) => void;
@@ -239,6 +245,8 @@ export function WorkspaceView({
   onDeleteTender,
   onGoToBiddingRoom,
   onUpdateItem,
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
+  onSavePregoeiroChat,
   onUpdateEmpenho,
   onReserveStockForTender,
   onDeductStockForEmpenho,
@@ -3242,7 +3250,12 @@ export function WorkspaceView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={() =>
+                      printElementById(
+                        "printable-area",
+                        `Peça Jurídica — ${selectedTender.numeroPregao}`
+                      )
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" /> Imprimir / Salvar PDF
@@ -3278,6 +3291,20 @@ export function WorkspaceView({
                   {pieceText}
                 </pre>
               </div>
+
+              {onSavePregoeiroChat && (
+                <div className="pt-2">
+                  <PregoeiroChatPanel
+                    tender={selectedTender}
+                    company={company}
+                    activeEmpresaId={activeEmpresaId}
+                    currentUserId={currentUserId}
+                    currentUserName={currentUserName || "Equipe"}
+                    onSavePregoeiroChat={onSavePregoeiroChat}
+                    onNotifyToast={onNotifyToast}
+                  />
+                </div>
+              )}
             </div>
           )}
           {/* SUB-ABA: EQUIPE & ARQUIVOS */}

@@ -9,7 +9,8 @@ import {
   type ForcedLogoutContext,
   type SupabaseApiIssueContext,
 } from "./authResilience.ts";
-import { checkAiHealth } from "./safeApiFetch.ts";
+import { beginLongAiCall, checkAiHealth, getLongAiCallCount } from "./safeApiFetch.ts";
+import { buildIframePrintStyles } from "./printArea.ts";
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -517,10 +518,11 @@ describe("authResilience (single-flight refresh, 503/401/409 handling, cooldown 
 describe("checkAiHealth resilience & diagnostics", () => {
   it("retenta 1x em falha transitoria e reporta online quando /api/health responde", async () => {
     const originalFetch = globalThis.fetch;
-    let calls = 0;
-    globalThis.fetch = (async () => {
-      calls += 1;
-      if (calls === 1) {
+    const calledUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (calledUrls.length === 1) {
         throw new Error("ECONNRESET");
       }
       return jsonResponse(200, {
@@ -534,9 +536,10 @@ describe("checkAiHealth resilience & diagnostics", () => {
     }) as typeof fetch;
 
     try {
-      const status = await checkAiHealth({ retries: 1, retryDelayMs: 100 });
-      assert.equal(calls, 2);
+      const status = await checkAiHealth({ retries: 1, retryDelayMs: 50 });
+      assert.deepEqual(calledUrls, ["/api/health", "/api/health", "/api/health/deep"]);
       assert.equal(status.online, true);
+      assert.equal(status.serverReachable, true);
       assert.equal(status.aiConfigured, true);
       assert.deepEqual(status.missingEnvVars, []);
     } finally {
@@ -588,5 +591,44 @@ describe("checkAiHealth resilience & diagnostics", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("beginLongAiCall controla chamadas de IA longas e separa serverReachable de aiAvailable", async () => {
+    const startCount = getLongAiCallCount();
+    const end1 = beginLongAiCall();
+    assert.equal(getLongAiCallCount(), startCount + 1);
+    end1();
+    end1(); // idempotente
+    assert.equal(getLongAiCallCount(), startCount);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      jsonResponse(200, {
+        ok: true,
+        serverReachable: true,
+        aiConfigured: false,
+        aiAvailable: false,
+        hasGeminiKey: false,
+        hasSupabaseUrl: true,
+        hasSupabaseAnonKey: true,
+        missingEnvVars: ["GEMINI_API_KEY"],
+      })) as typeof fetch;
+
+    try {
+      const status = await checkAiHealth({ retries: 0 });
+      assert.equal(status.serverReachable, true);
+      assert.equal(status.aiAvailable, false);
+      assert.match(status.message || "", /Servidor no ar, mas IA indisponível/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
+describe("printArea multi-page A4 styles", () => {
+  it("gera CSS de impressao em fluxo normal sem position fixed e com margem A4 de 15mm", () => {
+    const css = buildIframePrintStyles();
+    assert.match(css, /@page\s*\{\s*size:\s*A4 portrait;\s*margin:\s*15mm;/);
+    assert.match(css, /break-inside:\s*avoid/);
+    assert.doesNotMatch(css, /position:\s*fixed/i);
+  });
+});

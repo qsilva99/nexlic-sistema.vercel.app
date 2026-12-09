@@ -27,6 +27,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
+import { printElementById } from "../lib/printArea";
 import {
   calcularPrecificacaoItem,
   formatCurrency,
@@ -3492,7 +3493,12 @@ export function FinanceView({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() =>
+                  printElementById(
+                    "printable-area",
+                    `Ofício de Cobrança — NF ${collectionModal.record?.numeroNfVenda || ""}`
+                  )
+                }
                 className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" /> Imprimir / Salvar PDF

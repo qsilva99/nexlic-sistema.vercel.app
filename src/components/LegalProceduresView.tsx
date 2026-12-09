@@ -4,22 +4,29 @@ import {
   CalendarPlus,
   CheckCircle2,
   Clock,
+  Download,
   FileText,
   Gavel,
   History,
+  Loader2,
   Paperclip,
   Plus,
+  Printer,
   Send,
   ShieldAlert,
   Sparkles,
   Trash2,
+  Wand2,
 } from "lucide-react";
-import { formatDate } from "../data/seed";
+import { INITIAL_COMPANY, formatDate } from "../data/seed";
 import { todayLocalISO } from "../lib/dates";
+import { exportLegalProcedureAsDocxBlob } from "../lib/docxExport";
 import { getLegalProcedureDeadlineInfo } from "../lib/enterpriseSuite";
+import { printElementById } from "../lib/printArea";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
   ActiveRole,
+  CompanyProfile,
   CoreTask,
   LegalProcedure,
   LegalProcedureAttachment,
@@ -35,6 +42,7 @@ import { PenaltiesDefensesPanel } from "./PenaltiesDefensesPanel";
 interface LegalProceduresViewProps {
   activeRole: ActiveRole;
   currentActorName: string;
+  company?: CompanyProfile;
   tenders: Tender[];
   procedures: LegalProcedure[];
   penalties?: PenaltyRecord[];
@@ -59,6 +67,7 @@ const TYPE_LABELS: Record<LegalProcedureType, string> = {
   intencao_recurso: "Intenção de Recurso",
   recurso_administrativo: "Recurso Administrativo",
   contrarrazoes: "Contrarrazões",
+  reequilibrio_aditivo: "Reequilíbrio / Aditivo Contratual",
 };
 
 const DEFAULT_LEGAL_DEADLINE: Record<LegalProcedureType, string> = {
@@ -67,7 +76,19 @@ const DEFAULT_LEGAL_DEADLINE: Record<LegalProcedureType, string> = {
   intencao_recurso: "Imediata em sessão conforme edital (Art. 165, §1º, I, Lei 14.133/2021)",
   recurso_administrativo: "3 dias úteis após intenção aceita (Art. 165, I, Lei 14.133/2021)",
   contrarrazoes: "3 dias úteis após prazo recursal (Art. 165, §4º, Lei 14.133/2021)",
+  reequilibrio_aditivo:
+    "Durante a vigência contratual, mediante comprovação do fato superveniente (Art. 124, II, 'd', Lei 14.133/2021)",
 };
+
+const IMPUGNACAO_MOTIVOS = [
+  "Direcionamento de marca ou especificação técnica restritiva",
+  "Exigência restritiva ou desproporcional de habilitação / atestado",
+  "Prazo de entrega inexequível / exíguo para cumprimento regular",
+  "Falha, omissão ou contradição no Termo de Referência / Pesquisa de Preços",
+  "Outro fundamento específico do Edital",
+];
+
+const FALLBACK_COMPANY: CompanyProfile = INITIAL_COMPANY;
 
 const STATUS_OPTIONS: LegalProcedureStatus[] = [
   "Rascunho",
@@ -84,6 +105,7 @@ const STATUS_OPTIONS: LegalProcedureStatus[] = [
 export function LegalProceduresView({
   activeRole,
   currentActorName,
+  company,
   tenders,
   procedures,
   penalties = [],
@@ -96,11 +118,43 @@ export function LegalProceduresView({
   onNavigateTab,
   apiFetch,
 }: LegalProceduresViewProps) {
+  const safeCompany = company || FALLBACK_COMPANY;
+  const principalRep =
+    safeCompany.sociosRepresentantes?.find((r) => r.principal) ||
+    safeCompany.sociosRepresentantes?.[0];
+  const repName =
+    principalRep?.nome || safeCompany.representante || currentActorName || "Representante Legal";
+  const repCpf = principalRep?.cpf || safeCompany.cpfRepresentante || "Não informado";
+
   const [subTab, setSubTab] = useState<"pecas" | "penalidades">("pecas");
   const [selectedId, setSelectedId] = useState<string>("");
   const [typeFilter, setTypeFilter] = useState("Todos");
   const [statusFilter, setStatusFilter] = useState("Todos");
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showGuidedWizard, setShowGuidedWizard] = useState<boolean>(procedures.length === 0);
+
+  const [wizardForm, setWizardForm] = useState<{
+    licitacaoId: string;
+    tipo: LegalProcedureType;
+    guidedMotivo: string;
+    clausulaAlvo: string;
+    impactoEconomico: string;
+    dataLimite: string;
+    fatos: string;
+    pedidos: string;
+  }>({
+    licitacaoId: tenders[0]?.id || "",
+    tipo: "impugnacao",
+    guidedMotivo: IMPUGNACAO_MOTIVOS[0],
+    clausulaAlvo: "",
+    impactoEconomico: "",
+    dataLimite: todayLocalISO(),
+    fatos: "",
+    pedidos: "",
+  });
+  const [generatingGuided, setGeneratingGuided] = useState(false);
+  const [guidedError, setGuidedError] = useState<string | null>(null);
+  const [exportingDocx, setExportingDocx] = useState(false);
 
   const [newForm, setNewForm] = useState<{
     licitacaoId: string;
@@ -261,6 +315,14 @@ export function LegalProceduresView({
           argumentos: activeProc.argumentos,
           pedidos: activeProc.pedidos,
           prazoEspecificoEdital: activeProc.prazoEspecificoEdital,
+          companyProfile: {
+            razaoSocial: safeCompany.razaoSocial,
+            cnpj: safeCompany.cnpj,
+            endereco: safeCompany.endereco,
+            representante: repName,
+            cpfRepresentante: repCpf,
+            cargoRepresentante: principalRep?.cargo || safeCompany.cargoRepresentante,
+          },
         }),
       });
       const data = await safeParseApiResponse<{
@@ -302,6 +364,148 @@ export function LegalProceduresView({
       setAiError(err instanceof Error ? err.message : "Erro ao solicitar minuta.");
     } finally {
       setGeneratingAi(false);
+    }
+  };
+
+  const handleGenerateGuidedProcedure = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGeneratingGuided(true);
+    setGuidedError(null);
+    try {
+      const tender = tenders.find((t) => t.id === wizardForm.licitacaoId);
+      const numeroPregao = tender?.numeroPregao || "Certame / Contrato Administrativo";
+      const orgao = tender?.orgao || "Órgão Público Licitante";
+      const portal = tender?.portal || "PNCP / Compras.gov.br";
+      const motivoFinal =
+        wizardForm.tipo === "impugnacao"
+          ? wizardForm.guidedMotivo
+          : wizardForm.tipo === "reequilibrio_aditivo"
+            ? "Reequilíbrio econômico-financeiro / Revisão contratual (Art. 124, II, 'd', Lei 14.133/2021)"
+            : TYPE_LABELS[wizardForm.tipo];
+
+      const res = await apiFetch("/api/ai/legal-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tipo: wizardForm.tipo,
+          numeroPregao,
+          orgao,
+          portal,
+          objeto: tender?.objeto || "",
+          fatos: wizardForm.fatos,
+          argumentos: motivoFinal,
+          pedidos: wizardForm.pedidos,
+          prazoEspecificoEdital: DEFAULT_LEGAL_DEADLINE[wizardForm.tipo],
+          guidedMotivo: motivoFinal,
+          clausulaAlvo: wizardForm.clausulaAlvo,
+          impactoEconomico: wizardForm.impactoEconomico,
+          companyProfile: {
+            razaoSocial: safeCompany.razaoSocial,
+            cnpj: safeCompany.cnpj,
+            endereco: safeCompany.endereco,
+            representante: repName,
+            cpfRepresentante: repCpf,
+            cargoRepresentante: principalRep?.cargo || safeCompany.cargoRepresentante,
+          },
+        }),
+      });
+      const data = await safeParseApiResponse<{
+        minutaTexto: string;
+        fatosEstruturados: string;
+        argumentosEstruturados: string;
+        pedidosEstruturados: string;
+        fundamentosSugeridos: Array<{
+          diploma: string;
+          artigoOuSumula: string;
+          aplicabilidade: string;
+        }>;
+        avisosConferencia: string[];
+      }>(res);
+
+      const nowIso = new Date().toISOString();
+      const newId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `leg-${crypto.randomUUID().slice(0, 12)}`
+          : `leg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      const citations: LegalProcedureCitation[] = (data.fundamentosSugeridos || []).map(
+        (c, idx) => ({
+          id: `cit-${Date.now()}-${idx}`,
+          diploma: c.diploma,
+          artigoOuSumula: c.artigoOuSumula,
+          aplicabilidade: c.aplicabilidade,
+          conferidoPorHumano: false,
+        })
+      );
+
+      const created: LegalProcedure = {
+        id: newId,
+        licitacaoId: tender?.id || "",
+        numeroPregao,
+        orgao,
+        portal,
+        tipo: wizardForm.tipo,
+        status: "Em Revisão",
+        titulo: `${TYPE_LABELS[wizardForm.tipo]} — ${numeroPregao}${
+          wizardForm.clausulaAlvo.trim() ? ` (${wizardForm.clausulaAlvo.trim().slice(0, 32)})` : ""
+        }`,
+        prazoLegalBase: DEFAULT_LEGAL_DEADLINE[wizardForm.tipo],
+        prazoEspecificoEdital: wizardForm.clausulaAlvo.trim() || "Conferir cláusula do edital/contrato",
+        dataLimite: wizardForm.dataLimite || todayLocalISO(),
+        alertaAntecipadoDias: 2,
+        fatos: data.fatosEstruturados || wizardForm.fatos.trim(),
+        argumentos: data.argumentosEstruturados || motivoFinal,
+        fundamentacao: citations.map((c) => `${c.diploma} (${c.artigoOuSumula})`).join("; "),
+        pedidos: data.pedidosEstruturados || wizardForm.pedidos.trim(),
+        minutaTexto: data.minutaTexto || "",
+        fundamentosSugeridos: citations,
+        versoes: [
+          {
+            id: `ver-${Date.now()}`,
+            versao: 1,
+            titulo: `${TYPE_LABELS[wizardForm.tipo]} — ${numeroPregao}`,
+            texto: data.minutaTexto || "",
+            alteradoPor: currentActorName,
+            alteradoEm: nowIso,
+            observacao: "Peça gerada via Assistente Guiado Lei nº 14.133/2021",
+          },
+        ],
+        anexos: [],
+        responsavelNome: currentActorName,
+        criadoPor: currentActorName,
+        criadoEm: nowIso,
+        atualizadoEm: nowIso,
+      };
+
+      onSaveProcedure(created);
+      setAiNotices(data.avisosConferencia || []);
+      setSelectedId(created.id);
+      setShowGuidedWizard(false);
+    } catch (err) {
+      setGuidedError(
+        err instanceof Error ? err.message : "Erro ao gerar peça jurídica guiada."
+      );
+    } finally {
+      setGeneratingGuided(false);
+    }
+  };
+
+  const handleDownloadActiveDocx = async () => {
+    if (!activeProc) return;
+    setExportingDocx(true);
+    try {
+      const blob = await exportLegalProcedureAsDocxBlob(activeProc, safeCompany);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const slug = `${activeProc.tipo}_${activeProc.numeroPregao}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+      a.download = `${slug}.docx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingDocx(false);
     }
   };
 
@@ -508,14 +712,28 @@ export function LegalProceduresView({
             </button>
           </div>
           {subTab === "pecas" && (
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              Nova Peça / Procedimento
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowGuidedWizard((prev) => !prev)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  showGuidedWizard
+                    ? "bg-[#041128] text-white border-[#041128]"
+                    : "bg-white hover:bg-slate-50 text-slate-800 border-slate-300"
+                }`}
+              >
+                <Wand2 className="w-4 h-4 text-[#00D4AA]" />
+                Assistente Lei 14.133/2021
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Nova Peça / Procedimento
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -533,6 +751,225 @@ export function LegalProceduresView({
         />
       ) : (
         <>
+
+      {/* ASSISTENTE GUIADO DE PEÇAS ADMINISTRATIVAS — LEI 14.133/2021 */}
+      {showGuidedWizard && (
+        <form
+          onSubmit={(e) => void handleGenerateGuidedProcedure(e)}
+          className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-[#0077FF]" />
+                Assistente Guiado de Peças Administrativas (Lei nº 14.133/2021)
+              </h3>
+              <p className="text-slate-500 mt-0.5">
+                Preenche automaticamente a qualificação completa da empresa, vincula o certame e estrutura a minuta sem inventar jurisprudência.
+              </p>
+            </div>
+            <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+              Qualificação automática: <strong>{safeCompany.razaoSocial}</strong> · CNPJ{" "}
+              <span className="tabular-nums">{safeCompany.cnpj || "a preencher"}</span> · Rep.:{" "}
+              <strong>{repName}</strong>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                1. Tipo de Peça Administrativa
+              </label>
+              <select
+                value={wizardForm.tipo}
+                onChange={(e) =>
+                  setWizardForm((p) => ({ ...p, tipo: e.target.value as LegalProcedureType }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+              >
+                <option value="pedido_esclarecimento">Pedido de Esclarecimento</option>
+                <option value="impugnacao">Impugnação ao Edital</option>
+                <option value="recurso_administrativo">Razões de Recurso Administrativo</option>
+                <option value="contrarrazoes">Contrarrazões de Recurso</option>
+                <option value="reequilibrio_aditivo">
+                  Reequilíbrio Econômico-Financeiro / Aditivo
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                2. Licitação / Processo Vinculado
+              </label>
+              <select
+                value={wizardForm.licitacaoId}
+                onChange={(e) =>
+                  setWizardForm((p) => ({ ...p, licitacaoId: e.target.value }))
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+              >
+                <option value="">Processo avulso / sem vínculo direto</option>
+                {tenders.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.numeroPregao} — {t.orgao}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                3. Prazo Limite de Protocolo
+              </label>
+              <input
+                type="date"
+                value={wizardForm.dataLimite}
+                onChange={(e) => setWizardForm((p) => ({ ...p, dataLimite: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+          </div>
+
+          {wizardForm.tipo === "impugnacao" && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Motivo Estruturado da Impugnação
+                </label>
+                <select
+                  value={wizardForm.guidedMotivo}
+                  onChange={(e) =>
+                    setWizardForm((p) => ({ ...p, guidedMotivo: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                >
+                  {IMPUGNACAO_MOTIVOS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Cláusula / Item Alvo do Edital ou TR
+                </label>
+                <input
+                  type="text"
+                  value={wizardForm.clausulaAlvo}
+                  onChange={(e) =>
+                    setWizardForm((p) => ({ ...p, clausulaAlvo: e.target.value }))
+                  }
+                  placeholder="Ex: Item 8.4.2 do Edital / Especificação do Lote 02 no TR"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+            </div>
+          )}
+
+          {wizardForm.tipo !== "impugnacao" && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Cláusula / Item / Ato Impugnado ou Questionado
+                </label>
+                <input
+                  type="text"
+                  value={wizardForm.clausulaAlvo}
+                  onChange={(e) =>
+                    setWizardForm((p) => ({ ...p, clausulaAlvo: e.target.value }))
+                  }
+                  placeholder={
+                    wizardForm.tipo === "reequilibrio_aditivo"
+                      ? "Ex: Cláusula 5ª do Contrato / Ata SRP — Item 03"
+                      : "Ex: Item 10.2 do Edital / Decisão do pregoeiro no lote 01"
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              {wizardForm.tipo === "reequilibrio_aditivo" && (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Impacto Econômico / Variação de Custo Comprovada
+                  </label>
+                  <input
+                    type="text"
+                    value={wizardForm.impactoEconomico}
+                    onChange={(e) =>
+                      setWizardForm((p) => ({ ...p, impactoEconomico: e.target.value }))
+                    }
+                    placeholder="Ex: Reajuste extraordinário de +18,4% no insumo (NF-e e tabela de fábrica anexas)"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Síntese Objetiva dos Fatos *
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={wizardForm.fatos}
+                onChange={(e) => setWizardForm((p) => ({ ...p, fatos: e.target.value }))}
+                placeholder="Descreva objetivamente o que ocorreu na cláusula, na disputa ou na execução contratual..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Pedido Principal ao Órgão
+              </label>
+              <textarea
+                rows={3}
+                value={wizardForm.pedidos}
+                onChange={(e) => setWizardForm((p) => ({ ...p, pedidos: e.target.value }))}
+                placeholder="Ex: Retificação do edital para suprimir a restrição / Reclassificação / Recomposição do equilíbrio econômico-financeiro..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+          </div>
+
+          {guidedError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800">
+              {guidedError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <span className="text-[11px] text-slate-500">
+              Prazo legal de referência: {DEFAULT_LEGAL_DEADLINE[wizardForm.tipo]}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowGuidedWizard(false)}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+              >
+                Recolher Assistente
+              </button>
+              <button
+                type="submit"
+                disabled={generatingGuided}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {generatingGuided ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00D4AA]" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-[#00D4AA]" />
+                )}
+                {generatingGuided
+                  ? "Estruturando Peça..."
+                  : "Gerar Peça Guiada (Lei 14.133/2021)"}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
       {/* DEADLINE ALERTS */}
       {summary.urgent.length > 0 && (
@@ -760,9 +1197,9 @@ export function LegalProceduresView({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
-                    <FileText className="w-4 h-4 text-[#0077FF]" /> Minuta da Peça
+                    <FileText className="w-4 h-4 text-[#0077FF]" /> Minuta da Peça (Editor Completo)
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={generatingAi}
@@ -783,6 +1220,32 @@ export function LegalProceduresView({
                       className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-bold text-slate-700 whitespace-nowrap cursor-pointer"
                     >
                       Salvar Nova Versão
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingDocx}
+                      onClick={() => void handleDownloadActiveDocx()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold text-slate-800 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      {exportingDocx ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5 text-[#0077FF]" />
+                      )}
+                      Baixar .DOCX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printElementById(
+                          `nexlic-legal-print-${activeProc.id}`,
+                          `${TYPE_LABELS[activeProc.tipo]} — ${activeProc.numeroPregao}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold text-slate-800 whitespace-nowrap cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Imprimir / PDF
                     </button>
                   </div>
                 </div>
@@ -982,6 +1445,52 @@ export function LegalProceduresView({
                       ))}
                     </div>
                   )}
+                </div>
+              </div>
+              {/* ÁREA DEDICADA PARA IMPRESSÃO MULTIPÁGINA / PDF */}
+              <div id={`nexlic-legal-print-${activeProc.id}`} className="hidden print:block space-y-4 text-xs text-slate-900">
+                <div className="border-b border-slate-300 pb-3 space-y-1">
+                  <p className="text-sm font-extrabold uppercase">{safeCompany.razaoSocial}</p>
+                  <p>
+                    CNPJ: {safeCompany.cnpj || "-"} · Endereço: {safeCompany.endereco || "-"}
+                  </p>
+                  <p>
+                    Representante Legal: {repName} · CPF: {repCpf}
+                  </p>
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold uppercase">
+                    {TYPE_LABELS[activeProc.tipo]} — {activeProc.numeroPregao}
+                  </h2>
+                  <p className="text-slate-700">
+                    Órgão Público: <strong>{activeProc.orgao}</strong> · Portal: {activeProc.portal}
+                  </p>
+                </div>
+                <div className="whitespace-pre-wrap leading-relaxed font-serif text-[12px]">
+                  {activeProc.minutaTexto && activeProc.minutaTexto.trim().length > 0
+                    ? activeProc.minutaTexto
+                    : `I. DOS FATOS\n${activeProc.fatos || "-"}\n\nII. DAS RAZÕES E FUNDAMENTOS\n${activeProc.argumentos || "-"}\n\nIII. DOS PEDIDOS\n${activeProc.pedidos || "-"}`}
+                </div>
+                {activeProc.fundamentosSugeridos.some((c) => c.conferidoPorHumano) && (
+                  <div className="border-t border-slate-300 pt-3 space-y-1">
+                    <p className="font-bold uppercase text-[11px]">
+                      Fundamentação Normativa Conferida
+                    </p>
+                    {activeProc.fundamentosSugeridos
+                      .filter((c) => c.conferidoPorHumano)
+                      .map((c) => (
+                        <p key={c.id} className="text-[11px]">
+                          • {c.diploma} ({c.artigoOuSumula}): {c.aplicabilidade}
+                        </p>
+                      ))}
+                  </div>
+                )}
+                <div className="pt-8 text-center print-avoid-break">
+                  <p>____________________________________________________</p>
+                  <p className="font-bold uppercase">{repName}</p>
+                  <p className="text-[11px]">
+                    CPF: {repCpf} · {safeCompany.razaoSocial}
+                  </p>
                 </div>
               </div>
             </>

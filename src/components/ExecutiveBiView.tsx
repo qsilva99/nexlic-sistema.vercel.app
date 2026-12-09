@@ -7,6 +7,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { formatCurrency } from "../data/seed";
+import { printElementById } from "../lib/printArea";
 import { parseDateSafe } from "../lib/dates";
 import type {
   ActiveRole,
@@ -216,7 +217,7 @@ export function ExecutiveBiView({
   const maxTrendCount = Math.max(1, ...monthlyTrend.map((m) => m.disputas));
 
   return (
-    <div className="space-y-6">
+    <div id="executive-bi-printable" className="space-y-6">
       {/* HEADER */}
       <div className="bg-gradient-to-r from-[#041128] via-[#0A2048] to-[#0D2E66] text-white rounded-2xl p-6 shadow-md">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -244,7 +245,9 @@ export function ExecutiveBiView({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printElementById("executive-bi-printable", "BI Executivo — NEXLIC")
+              }
               className="min-h-[44px] px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-4 h-4" />

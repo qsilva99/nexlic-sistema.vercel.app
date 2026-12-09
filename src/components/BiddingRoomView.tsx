@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
   Award,
   BarChart3,
   BellRing,
+  Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Copy,
   Database,
@@ -22,6 +25,7 @@ import {
   RefreshCw,
   Rocket,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
@@ -30,6 +34,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  INITIAL_COMPANY,
   PORTAL_LINKS,
   PORTAL_QUICK_SHORTCUTS,
   calcularPrecificacaoItem,
@@ -43,11 +48,16 @@ import {
   sanitizeHttpUrl,
 } from "../data/seed";
 import {
+  DEFAULT_ITEM_BIDDING_STRATEGY,
   buildBidScenarios,
+  buildTenderFeasibilityMemory,
+  computeAutomatedBidSuggestion,
   simulateBidPrice,
   type PricingAlertOptions,
 } from "../lib/pricingEngine";
 import { parseDateSafe, toDatetimeLocalValue } from "../lib/dates";
+import { getGuaranteeCostForTarget } from "../lib/financialGuarantees";
+import { getSupabaseClient } from "../lib/supabaseClient";
 import {
   BRAZIL_UF_LIST,
   inferUfFromText,
@@ -56,9 +66,14 @@ import {
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
   ActiveRole,
+  BiddingStrategyMode,
   CompanyProfile,
+  ExecutedPortalBidLog,
+  FinancialGuarantee,
   GlobalParams,
+  ItemBiddingStrategy,
   PortalFee,
+  PregoeiroChatMessage,
   PricingHistoryEntry,
   RbacUser,
   Supplier,
@@ -67,6 +82,8 @@ import type {
   Tender,
   TenderItem,
 } from "../types";
+import { FeasibilityBreakdownPanel } from "./FeasibilityBreakdownPanel";
+import { PregoeiroChatPanel } from "./PregoeiroChatPanel";
 import { SupplierQuotesBlock } from "./SupplierQuotesBlock";
 
 export type AuctionStep = "preparacao" | "cockpit" | "resultado";
@@ -76,17 +93,31 @@ interface BiddingRoomViewProps {
   activeTender: Tender | null;
   onSelectTender: (id: string) => void;
   activeRole: ActiveRole;
+  activeEmpresaId?: string;
   portalFees: PortalFee[];
   globalParams: GlobalParams;
   company?: CompanyProfile;
   suppliers?: Supplier[];
+  financialGuarantees?: FinancialGuarantee[];
   deliveryCity?: string;
   supabaseConnected?: boolean;
   onOpenNewTenderModal: () => void;
   onOpenProposalModal?: () => void;
   onUpdateTenderMeta: (
     tenderId: string,
-    patch: Partial<Pick<Tender, "numeroPregao" | "orgao" | "portal" | "linkDisputa" | "dataSessao" | "objeto">>
+    patch: Partial<
+      Pick<
+        Tender,
+        | "numeroPregao"
+        | "orgao"
+        | "portal"
+        | "linkDisputa"
+        | "dataSessao"
+        | "objeto"
+        | "executedPortalBids"
+        | "pregoeiroChat"
+      >
+    >
   ) => void;
   onAddTenderItem: (tenderId: string) => void;
   onRemoveTenderItem: (tenderId: string, itemId: string) => void;
@@ -94,7 +125,12 @@ interface BiddingRoomViewProps {
     tenderId: string,
     itemId: string,
     field: keyof TenderItem,
-    value: number | string | SupplierQuoteOption[] | PricingHistoryEntry[]
+    value:
+      | number
+      | string
+      | SupplierQuoteOption[]
+      | PricingHistoryEntry[]
+      | ItemBiddingStrategy
   ) => void;
   onQuickUndercut: (
     tender: Tender,
@@ -150,10 +186,12 @@ export function BiddingRoomView({
   activeTender,
   onSelectTender,
   activeRole,
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
   portalFees,
   globalParams,
   company,
   suppliers = [],
+  financialGuarantees = [],
   deliveryCity = "",
   supabaseConnected = false,
   onOpenNewTenderModal,
@@ -182,6 +220,90 @@ export function BiddingRoomView({
   const [uploadingDocId, setUploadingDocId] = useState<string | null>(null);
   const [pendingDeleteTender, setPendingDeleteTender] = useState<Tender | null>(null);
   const [ownerFilter, setOwnerFilter] = useState<string>("TODAS");
+  const [expandedRobotItemId, setExpandedRobotItemId] = useState<string | null>(null);
+  const [execDraftByItem, setExecDraftByItem] = useState<
+    Record<string, { colocacao: string; observacao: string }>
+  >({});
+
+  const matchedPortalConnection = useMemo(() => {
+    const connections = company?.portalConnections || [];
+    const targetPortal = (activeTender?.portal || "").toLowerCase();
+    return (
+      connections.find((c) => c.ativo && targetPortal.includes(c.portal.toLowerCase())) ||
+      connections.find((c) => c.ativo) ||
+      null
+    );
+  }, [company?.portalConnections, activeTender?.portal]);
+
+  const handleRecordExecutedPortalBid = async (
+    tender: Tender,
+    item: TenderItem,
+    valorExecutado: number,
+    travaRespeitada: boolean
+  ) => {
+    if (valorExecutado <= 0) {
+      onNotifyToast("Informe um valor de lance válido antes de registrar.", "error");
+      return;
+    }
+    const draft = execDraftByItem[item.id] || { colocacao: "1º Lugar", observacao: "" };
+    const id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `exec-${Date.now()}`;
+    const entry: ExecutedPortalBidLog = {
+      id,
+      itemId: item.id,
+      itemNumero: item.numero,
+      valorExecutado,
+      colocacaoAtual: draft.colocacao.trim() || "Em disputa",
+      portal: tender.portal,
+      horario: new Date().toISOString(),
+      operador: matchedPortalConnection?.operadorNome || currentUserName || "Operador",
+      observacao: draft.observacao.trim() || undefined,
+      travaRespeitada,
+    };
+
+    const nextLogs = [entry, ...(tender.executedPortalBids || [])].slice(0, 80);
+    onUpdateItem(tender.id, item.id, "meuLanceAtual", valorExecutado);
+    onUpdateTenderMeta(tender.id, { executedPortalBids: nextLogs });
+    onRegisterBidLog(tender, { ...item, meuLanceAtual: valorExecutado }, travaRespeitada);
+
+    const client = getSupabaseClient();
+    if (client) {
+      try {
+        await client.from("tender_portal_bidding_logs").insert({
+          id: entry.id,
+          empresa_id: activeEmpresaId,
+          licitacao_id: tender.id,
+          item_id: item.id,
+          item_numero: item.numero,
+          tipo_registro: "lance_executado",
+          valor_executado: entry.valorExecutado,
+          colocacao_atual: entry.colocacaoAtual,
+          portal: entry.portal,
+          mensagem: entry.observacao || `Lance executado Item #${item.numero}`,
+          operador_nome: entry.operador,
+          trava_respeitada: entry.travaRespeitada,
+          registrado_em: entry.horario,
+        });
+      } catch {
+        // Silencioso: persistência primária no Tender já concluída
+      }
+    }
+
+    setExecDraftByItem((prev) => ({
+      ...prev,
+      [item.id]: { colocacao: draft.colocacao, observacao: "" },
+    }));
+    onNotifyToast(
+      `Lance executado no portal (${formatCurrency(valorExecutado)} · ${entry.colocacaoAtual}) registrado!`,
+      "success"
+    );
+  };
+
+  const handleSavePregoeiroChat = (tenderId: string, nextChat: PregoeiroChatMessage[]) => {
+    onUpdateTenderMeta(tenderId, { pregoeiroChat: nextChat });
+  };
 
   const organIntelCacheRef = useRef<Record<string, OrganCompetitiveIntelPayload>>({});
   const [organIntelState, setOrganIntelState] = useState<{
@@ -266,6 +388,47 @@ export function BiddingRoomView({
     if (!activeTender) return;
     setSimUfDestino(inferUfFromText(activeTender.orgao, effectiveTaxConfig.ufOrigem));
   }, [activeTender?.id, activeTender?.orgao, effectiveTaxConfig.ufOrigem]);
+
+  const feasibilityMemory = useMemo(() => {
+    if (activeRole === "tecnico" || !activeTender) return null;
+    const guaranteeCost = getGuaranteeCostForTarget(financialGuarantees, {
+      licitacaoId: activeTender.id,
+      numeroPregao: activeTender.numeroPregao,
+    });
+    const portalFeeCfg = getPortalFeeConfig(activeTender.portal, portalFees);
+    return buildTenderFeasibilityMemory({
+      tender: activeTender,
+      defaultImposto: globalParams.defaultImposto,
+      defaultMargem: globalParams.defaultMargem,
+      portalFeeConfig: portalFeeCfg,
+      custoFixoEmpresaPerc: Number(globalParams.custoFixoPerc) || 0,
+      custoGarantiasTotal: guaranteeCost,
+      pricingOptions: {
+        alertaMargemMinimaPerc: globalParams.alertaMargemMinimaPerc,
+        taxConfig: effectiveTaxConfig,
+        ufDestino: simUfDestino,
+        tipoOperacao: simTipoOperacao,
+        possuiIcmsSt: simIcmsSt,
+        comissaoPerc: simComissaoPerc,
+        useTaxEngine: useRealTaxEngine,
+      },
+    });
+  }, [
+    activeRole,
+    activeTender,
+    effectiveTaxConfig,
+    financialGuarantees,
+    globalParams.alertaMargemMinimaPerc,
+    globalParams.custoFixoPerc,
+    globalParams.defaultImposto,
+    globalParams.defaultMargem,
+    portalFees,
+    simComissaoPerc,
+    simIcmsSt,
+    simTipoOperacao,
+    simUfDestino,
+    useRealTaxEngine,
+  ]);
 
   const activeTeamMembers = teamUsers.filter((u) => u.ativo !== false);
   const filteredTenders = tenders.filter((t) => {
@@ -1532,6 +1695,287 @@ export function BiddingRoomView({
                               </div>
                             </div>
 
+                            {/* MOTOR DO ROBÔ DE LANCES + TRAVA DE PISO + EXECUÇÃO NO PORTAL */}
+                            {(() => {
+                              const strategy: ItemBiddingStrategy = {
+                                ...DEFAULT_ITEM_BIDDING_STRATEGY,
+                                ...(matchedPortalConnection?.decrementoPadrao
+                                  ? { decrementoValor: matchedPortalConnection.decrementoPadrao }
+                                  : {}),
+                                ...(item.biddingStrategy || {}),
+                              };
+                              const autoSuggestion = computeAutomatedBidSuggestion({
+                                item,
+                                strategy,
+                                activeRole,
+                                defaultTaxPerc: globalParams.defaultImposto,
+                                defaultMarginPerc: globalParams.defaultMargem,
+                                portalFee: fee,
+                                totalItemsCount: activeTender.itens.length,
+                              });
+                              const isRobotExpanded = expandedRobotItemId === item.id;
+                              const execDraft = execDraftByItem[item.id] || {
+                                colocacao: "1º Lugar",
+                                observacao: "",
+                              };
+
+                              const patchStrategy = (patch: Partial<ItemBiddingStrategy>) => {
+                                onUpdateItem(activeTender.id, item.id, "biddingStrategy", {
+                                  ...strategy,
+                                  ...patch,
+                                });
+                              };
+
+                              return (
+                                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Bot className="w-4 h-4 text-[#005FCC] shrink-0" />
+                                      <strong className="text-slate-900">
+                                        Próximo Lance Sugerido (Robô):{" "}
+                                        <span className="text-sm font-extrabold text-[#005FCC] tabular-nums">
+                                          {formatCurrency(autoSuggestion.suggestedUnitPrice)}/un
+                                        </span>
+                                      </strong>
+                                      <span
+                                        className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                          autoSuggestion.travaAtivada
+                                            ? "bg-amber-100 border-amber-300 text-amber-900"
+                                            : !autoSuggestion.competitorBeatPossible &&
+                                                (Number(item.concorrenteAtual) || 0) > 0
+                                              ? "bg-rose-100 border-rose-300 text-rose-900"
+                                              : "bg-emerald-100 border-emerald-300 text-emerald-800"
+                                        }`}
+                                      >
+                                        {autoSuggestion.statusLabel}
+                                      </span>
+                                      {activeRole !== "tecnico" &&
+                                        autoSuggestion.floorUnitPrice !== null && (
+                                          <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                                            Piso rígido: {formatCurrency(autoSuggestion.floorUnitPrice)}
+                                          </span>
+                                        )}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateItem(
+                                            activeTender.id,
+                                            item.id,
+                                            "meuLanceAtual",
+                                            autoSuggestion.suggestedUnitPrice
+                                          )
+                                        }
+                                        className="px-2.5 py-1.5 rounded-lg bg-[#041128] hover:bg-[#0A2048] text-white font-bold cursor-pointer"
+                                      >
+                                        Aplicar Sugestão
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            await navigator.clipboard.writeText(
+                                              autoSuggestion.suggestedUnitPrice
+                                                .toFixed(2)
+                                                .replace(".", ",")
+                                            );
+                                            onNotifyToast(
+                                              `Valor ${autoSuggestion.suggestedUnitPrice.toFixed(2).replace(".", ",")} copiado (pt-BR)!`,
+                                              "success"
+                                            );
+                                          } catch {
+                                            onNotifyToast("Falha ao copiar valor.", "error");
+                                          }
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Copy className="w-3 h-3 text-[#005FCC]" /> Copiar Sugestão
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedRobotItemId((cur) =>
+                                            cur === item.id ? null : item.id
+                                          )
+                                        }
+                                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        Estratégia
+                                        {isRobotExpanded ? (
+                                          <ChevronUp className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <p className="text-[11px] text-slate-600">{autoSuggestion.explanation}</p>
+
+                                  {/* PONTE RÁPIDA: REGISTRAR LANCE EXECUTADO NO PORTAL */}
+                                  <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                                    <select
+                                      value={execDraft.colocacao}
+                                      onChange={(e) =>
+                                        setExecDraftByItem((prev) => ({
+                                          ...prev,
+                                          [item.id]: { ...execDraft, colocacao: e.target.value },
+                                        }))
+                                      }
+                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                                    >
+                                      <option value="1º Lugar">1º Lugar</option>
+                                      <option value="Top 3">Top 3</option>
+                                      <option value="Abaixo do Top 3">Abaixo do Top 3</option>
+                                      <option value="Empate ME/EPP">Empate ME/EPP</option>
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={execDraft.observacao}
+                                      onChange={(e) =>
+                                        setExecDraftByItem((prev) => ({
+                                          ...prev,
+                                          [item.id]: { ...execDraft, observacao: e.target.value },
+                                        }))
+                                      }
+                                      placeholder="Observação rápida da rodada (opcional)..."
+                                      className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleRecordExecutedPortalBid(
+                                          activeTender,
+                                          item,
+                                          meuLance > 0 ? meuLance : autoSuggestion.suggestedUnitPrice,
+                                          !autoSuggestion.travaAtivada && !isRed
+                                        )
+                                      }
+                                      className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      <ShieldCheck className="w-3.5 h-3.5" /> Registrar Lance Executado
+                                    </button>
+                                  </div>
+
+                                  {isRobotExpanded && (
+                                    <div className="pt-3 border-t border-slate-200 space-y-3">
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                        <div>
+                                          <label className="block font-bold text-slate-600 mb-1">
+                                            Modo da Estratégia
+                                          </label>
+                                          <select
+                                            value={strategy.modo}
+                                            onChange={(e) =>
+                                              patchStrategy({
+                                                modo: e.target.value as BiddingStrategyMode,
+                                              })
+                                            }
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                                          >
+                                            <option value="cobrir_primeiro">Cobrir 1º Lugar</option>
+                                            <option value="manter_top3">Manter no Top 3</option>
+                                            <option value="agressivo_piso">Agressivo até Piso</option>
+                                            <option value="manual_assistido">Manual Assistido</option>
+                                          </select>
+                                        </div>
+                                        <div>
+                                          <label className="block font-bold text-slate-600 mb-1">
+                                            Tipo Decremento
+                                          </label>
+                                          <select
+                                            value={strategy.decrementoTipo}
+                                            onChange={(e) =>
+                                              patchStrategy({
+                                                decrementoTipo: e.target.value as "fixo" | "percentual",
+                                              })
+                                            }
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                                          >
+                                            <option value="fixo">Fixo (R$)</option>
+                                            <option value="percentual">Percentual (%)</option>
+                                          </select>
+                                        </div>
+                                        <div>
+                                          <label className="block font-bold text-slate-600 mb-1">
+                                            Valor Decremento
+                                          </label>
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min={0.01}
+                                            value={strategy.decrementoValor}
+                                            onChange={(e) =>
+                                              patchStrategy({
+                                                decrementoValor: Math.max(
+                                                  0.01,
+                                                  Number(e.target.value) || 0.01
+                                                ),
+                                              })
+                                            }
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block font-bold text-slate-600 mb-1">
+                                            Intervalo Reação (seg.)
+                                          </label>
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            value={strategy.intervaloSegundos}
+                                            onChange={(e) =>
+                                              patchStrategy({
+                                                intervaloSegundos: Math.max(
+                                                  1,
+                                                  Number(e.target.value) || 5
+                                                ),
+                                              })
+                                            }
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                                          />
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={strategy.travaPisoAtiva}
+                                            onChange={(e) =>
+                                              patchStrategy({ travaPisoAtiva: e.target.checked })
+                                            }
+                                            className="rounded border-slate-300 text-[#0077FF]"
+                                          />
+                                          Trava Rígida de Piso Mínimo (impedir lance abaixo da margem segura)
+                                        </label>
+
+                                        {autoSuggestion.queueSteps.length > 0 && (
+                                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                            <span className="font-bold text-slate-500">Fila robô:</span>
+                                            {autoSuggestion.queueSteps.map((qs) => (
+                                              <span
+                                                key={qs.step}
+                                                className={`px-2 py-0.5 rounded border tabular-nums font-bold ${
+                                                  qs.atingePiso
+                                                    ? "bg-amber-50 border-amber-300 text-amber-900"
+                                                    : "bg-white border-slate-200 text-slate-700"
+                                                }`}
+                                              >
+                                                #{qs.step}: {formatCurrency(qs.lanceUnitario)}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
                             {/* LUCRO LÍQUIDO ESTIMADO & SEMÁFORO DE SEGURANÇA */}
                             {meuLance > 0 && (
                               <div className="space-y-2.5 pt-1">
@@ -1885,6 +2329,85 @@ export function BiddingRoomView({
                         </div>
                       </div>
 
+                      {/* PORTAL CONECTADO & LANCES EXECUTADOS NO PORTAL */}
+                      <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                            <Link2 className="w-4 h-4 text-[#0077FF]" /> Ponte com o Portal
+                          </h3>
+                          <a
+                            href={sanitizeHttpUrl(matchedPortalConnection?.urlPortal) || directTargetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#041128] text-white font-bold text-[11px]"
+                          >
+                            Abrir Portal <ExternalLink className="w-3 h-3 text-[#00D4AA]" />
+                          </a>
+                        </div>
+                        {matchedPortalConnection ? (
+                          <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1">
+                            <strong className="block text-slate-900">
+                              {matchedPortalConnection.portal} · Operador:{" "}
+                              {matchedPortalConnection.operadorNome || "Cadastrado"}
+                            </strong>
+                            <span className="text-[11px] text-slate-600 block">
+                              Autenticação: {matchedPortalConnection.tipoAutenticacao.replace(/_/g, " ")}
+                              {matchedPortalConnection.validadeCertificado
+                                ? ` · Validade: ${matchedPortalConnection.validadeCertificado}`
+                                : ""}
+                            </span>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            Configure o operador e certificado do portal em &ldquo;Configurações da Empresa → Portais de Licitação&rdquo;.
+                          </p>
+                        )}
+
+                        {(activeTender.executedPortalBids || []).length > 0 && (
+                          <div className="space-y-1.5 max-h-44 overflow-y-auto pt-1 border-t border-slate-100">
+                            <span className="block text-[10px] font-bold uppercase text-slate-500">
+                              Lances Executados no Portal ({activeTender.executedPortalBids?.length})
+                            </span>
+                            {(activeTender.executedPortalBids || []).slice(0, 8).map((eb) => (
+                              <div
+                                key={eb.id}
+                                className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <strong className="text-slate-900 tabular-nums">
+                                    Item #{eb.itemNumero} · {formatCurrency(eb.valorExecutado)}
+                                  </strong>
+                                  <span className="block text-[10px] text-slate-500 truncate">
+                                    {eb.colocacaoAtual} · {eb.operador}
+                                    {eb.observacao ? ` · ${eb.observacao}` : ""}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                                    eb.travaRespeitada
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : "bg-rose-100 text-rose-800"
+                                  }`}
+                                >
+                                  {eb.travaRespeitada ? "Piso OK" : "Fora Piso"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* CENTRAL DE CONTATO COM O PREGOEIRO */}
+                      <PregoeiroChatPanel
+                        tender={activeTender}
+                        company={company || INITIAL_COMPANY}
+                        activeEmpresaId={activeEmpresaId}
+                        currentUserId={currentUserId}
+                        currentUserName={currentUserName || "Operador"}
+                        onSavePregoeiroChat={handleSavePregoeiroChat}
+                        onNotifyToast={onNotifyToast}
+                      />
+
                       <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
                         <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                           <History className="w-4 h-4 text-[#0077FF]" /> Histórico de Lances da
@@ -1925,6 +2448,18 @@ export function BiddingRoomView({
                       </div>
                     </div>
                   </div>
+
+                  {activeRole !== "tecnico" && feasibilityMemory && (
+                    <FeasibilityBreakdownPanel
+                      activeRole={activeRole}
+                      tender={activeTender}
+                      company={company || INITIAL_COMPANY}
+                      memory={feasibilityMemory}
+                      cenarioNome="Lances Atuais — Sala de Disputa"
+                      compact
+                      onNotifyToast={onNotifyToast}
+                    />
+                  )}
                 </div>
               )}
 

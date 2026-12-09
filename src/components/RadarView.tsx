@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
+  Bell,
+  BellOff,
   BellRing,
   Bookmark,
+  BrainCircuit,
   Building2,
   Check,
   ChevronRight,
@@ -11,11 +14,13 @@ import {
   Database,
   ExternalLink,
   Eye,
+  FileSpreadsheet,
   Globe,
   History,
   Info,
   Package,
   Plus,
+  Radar,
   RefreshCw,
   RotateCcw,
   Search,
@@ -23,6 +28,8 @@ import {
   Sparkles,
   Star,
   Tag,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Volume2,
   VolumeX,
@@ -41,10 +48,12 @@ import {
 import {
   deduplicateOpportunities,
   evaluateOpportunityCompatibility,
+  expandRadarKeywordsWithSynonyms,
   matchesCnaeFilter,
   normalizeRadarText,
   type OpportunityCompatibilityResult,
 } from "../lib/radarCompatibility";
+import { RadarAtasVigentesPanel } from "./RadarAtasVigentesPanel";
 import {
   addLocalDays,
   parseDateSafe,
@@ -59,8 +68,17 @@ import {
   type RadarAdherenceContext,
 } from "../lib/radarAdherence";
 import { publishNotificationsBatch } from "../services/notificationHub";
+import {
+  buildAiLearnedPreferences,
+  readRadarTriageFeedback,
+  recordRadarTriageFeedback,
+  removeRadarTriageFeedbackEntry,
+  resetRadarTriageLearning,
+  syncRadarTriageFeedbackFromSupabase,
+} from "../lib/aiTriageLearning";
 import type {
   ActiveRole,
+  AiLearnedPreferences,
   CatalogProduct,
   CompanyProfile,
   ComplianceDoc,
@@ -71,6 +89,8 @@ import type {
   RadarKeyword,
   RadarOpportunity,
   RadarSearchHistoryEntry,
+  RadarTriageFeedbackEntry,
+  RadarTriageRejectReason,
   RadarWatchlist,
   Supplier,
   UasgInfo,
@@ -113,7 +133,12 @@ interface RadarViewProps {
   onMonitorUasg?: (codigo: string) => void;
   onFilterByUasg?: (codigo: string) => void;
   onSearchMyUasgs?: () => void;
-  uasgScanSummary?: { pagesScanned: number; daysWindow: number; totalMatches: number } | null;
+  uasgScanSummary?: {
+    pagesScanned: number;
+    daysWindow: number;
+    totalMatches: number;
+    hasMorePages?: boolean;
+  } | null;
   onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
   radarPubStart?: string;
   onChangePubStart?: (v: string) => void;
@@ -159,6 +184,9 @@ interface RadarViewProps {
   onSaveWatchlist?: (nome: string) => void;
   onApplyWatchlist?: (wl: RadarWatchlist) => void;
   onDeleteWatchlist?: (id: string) => void;
+  onToggleWatchlistDigest?: (id: string) => void;
+  expandSynonyms?: boolean;
+  onToggleExpandSynonyms?: (val: boolean) => void;
   alertSoundEnabled?: boolean;
   onToggleAlertSound?: (val: boolean) => void;
   alertHighMatchOnly?: boolean;
@@ -264,6 +292,9 @@ export function RadarView({
   onSaveWatchlist,
   onApplyWatchlist,
   onDeleteWatchlist,
+  onToggleWatchlistDigest,
+  expandSynonyms,
+  onToggleExpandSynonyms,
   alertSoundEnabled = false,
   onToggleAlertSound,
   alertHighMatchOnly = false,
@@ -285,6 +316,14 @@ export function RadarView({
   priceBankDataset,
   onUpdateGlobalParams,
 }: RadarViewProps) {
+  const [radarModeTab, setRadarModeTab] = useState<"oportunidades" | "atas_vigentes">("oportunidades");
+  const [localExpandSynonyms, setLocalExpandSynonyms] = useState<boolean>(true);
+  const effectiveExpandSynonyms =
+    typeof expandSynonyms === "boolean" ? expandSynonyms : localExpandSynonyms;
+  const handleSynonymToggle = (nextVal: boolean) => {
+    setLocalExpandSynonyms(nextVal);
+    onToggleExpandSynonyms?.(nextVal);
+  };
   const [newKwTerm, setNewKwTerm] = useState("");
   const [newKwCat, setNewKwCat] = useState("Geral");
   const [showKeywordsPanel, setShowKeywordsPanel] = useState(true);
@@ -304,11 +343,93 @@ export function RadarView({
   const [showWatchlistForm, setShowWatchlistForm] = useState(false);
   const [copiedUasgId, setCopiedUasgId] = useState<string | null>(null);
   const [selectedDateWindowDays, setSelectedDateWindowDays] = useState<number | null>(null);
+  const [uasgInputText, setUasgInputText] = useState(radarUasg);
+  const [uasgSuggestions, setUasgSuggestions] = useState<
+    Array<{
+      codigo: string;
+      nome: string;
+      orgaoNome: string;
+      cnpj: string;
+      municipio: string;
+      uf: string;
+      fonte: string;
+    }>
+  >([]);
+  const [uasgSearchLoading, setUasgSearchLoading] = useState(false);
+  const [showUasgDropdown, setShowUasgDropdown] = useState(false);
   const [adherenceMap, setAdherenceMap] = useState<Record<string, RadarAdherenceScore>>({});
   const [adherenceAiRunning, setAdherenceAiRunning] = useState(false);
   const [localAlertThreshold, setLocalAlertThreshold] = useState<number>(
     Number(globalParams?.radarAdherenceAlertThreshold ?? 70)
   );
+  const [triageEntries, setTriageEntries] = useState<RadarTriageFeedbackEntry[]>(() =>
+    readRadarTriageFeedback(activeEmpresaId)
+  );
+  const [showLearnedInspector, setShowLearnedInspector] = useState(false);
+  const [rejectPopoverKey, setRejectPopoverKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTriageEntries(readRadarTriageFeedback(activeEmpresaId));
+    void syncRadarTriageFeedbackFromSupabase(activeEmpresaId).then((merged) => {
+      setTriageEntries(merged);
+    });
+  }, [activeEmpresaId]);
+
+  const learnedPreferences = useMemo<AiLearnedPreferences>(
+    () => buildAiLearnedPreferences(triageEntries),
+    [triageEntries]
+  );
+
+  const triageByOpKey = useMemo(() => {
+    const map = new Map<string, RadarTriageFeedbackEntry>();
+    for (const entry of triageEntries) {
+      map.set(entry.opportunityKey, entry);
+    }
+    return map;
+  }, [triageEntries]);
+
+  const handleTriageApprove = async (op: RadarOpportunity) => {
+    const key = getOpportunityKey(op);
+    const res = await recordRadarTriageFeedback({
+      empresaId: activeEmpresaId,
+      opportunity: op,
+      opportunityKey: key,
+      decision: "approve",
+      createdBy: company?.representante || "Equipe",
+    });
+    setTriageEntries(res.entries);
+    setRejectPopoverKey(null);
+    onNotifyToast?.("Feedback positivo salvo! A aderência da IA foi recalibrada.", "success");
+  };
+
+  const handleTriageReject = async (op: RadarOpportunity, reason: RadarTriageRejectReason) => {
+    const key = getOpportunityKey(op);
+    const res = await recordRadarTriageFeedback({
+      empresaId: activeEmpresaId,
+      opportunity: op,
+      opportunityKey: key,
+      decision: "reject",
+      reason,
+      createdBy: company?.representante || "Equipe",
+    });
+    setTriageEntries(res.entries);
+    setRejectPopoverKey(null);
+    onNotifyToast?.(`Descarte registrado (${reason}). Score da IA recalibrado.`, "info");
+  };
+
+  const handleUndoTriage = async (opKey: string) => {
+    const res = await removeRadarTriageFeedbackEntry(activeEmpresaId, opKey);
+    setTriageEntries(res.entries);
+    setRejectPopoverKey(null);
+    onNotifyToast?.("Decisão de triagem removida da memória da IA.", "info");
+  };
+
+  const handleResetLearning = async () => {
+    const res = await resetRadarTriageLearning(activeEmpresaId);
+    setTriageEntries(res.entries);
+    setShowLearnedInspector(false);
+    onNotifyToast?.("Calibração de aprendizado da IA reiniciada.", "info");
+  };
 
   useEffect(() => {
     setLocalAlertThreshold(Number(globalParams?.radarAdherenceAlertThreshold ?? 70));
@@ -317,6 +438,52 @@ export function RadarView({
   useEffect(() => {
     setJumpPageInput(String(radarPage));
   }, [radarPage]);
+
+  useEffect(() => {
+    setUasgInputText((prev) => {
+      const prevDigits = prev.replace(/\D/g, "");
+      if (radarUasg === prevDigits) return prev;
+      return radarUasg;
+    });
+  }, [radarUasg]);
+
+  useEffect(() => {
+    if (!apiFetch || !showUasgDropdown) return;
+    const raw = uasgInputText.trim();
+    const digitsOnly = raw.replace(/\D/g, "");
+    const hasLetters = /[a-zA-ZÀ-ÿ]/.test(raw);
+    if (!raw || (hasLetters && raw.length < 2) || (!hasLetters && digitsOnly.length < 2)) {
+      setUasgSuggestions([]);
+      return;
+    }
+
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setUasgSearchLoading(true);
+      const qs = new URLSearchParams({ q: raw });
+      if (radarUf && radarUf !== "TODOS") qs.set("uf", radarUf);
+      if (radarMunicipio?.nome) qs.set("municipio", radarMunicipio.nome);
+      apiFetch(`/api/uasg/search?${qs.toString()}`, { signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data || !Array.isArray(data.items)) return;
+          setUasgSuggestions(data.items);
+        })
+        .catch(() => {
+          if (active) setUasgSuggestions([]);
+        })
+        .finally(() => {
+          if (active) setUasgSearchLoading(false);
+        });
+    }, 320);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [uasgInputText, showUasgDropdown, radarUf, radarMunicipio?.nome, apiFetch]);
 
   useEffect(() => {
     if (!onLookupUasg) return;
@@ -418,6 +585,10 @@ export function RadarView({
   };
 
   const activeKeywords = useMemo(() => radarKeywords.filter((k) => k.ativo), [radarKeywords]);
+  const synonymExpansions = useMemo(
+    () => expandRadarKeywordsWithSynonyms(activeKeywords.map((k) => k.termo)),
+    [activeKeywords]
+  );
 
   const adherenceContext = useMemo<RadarAdherenceContext>(
     () => ({
@@ -428,9 +599,11 @@ export function RadarView({
       inventory,
       suppliers,
       activeKeywords,
+      expandSynonyms: effectiveExpandSynonyms,
       complianceDocs,
       priceBankDataset,
       portalFees,
+      learnedPreferences,
     }),
     [
       activeRole,
@@ -440,9 +613,11 @@ export function RadarView({
       inventory,
       suppliers,
       activeKeywords,
+      effectiveExpandSynonyms,
       complianceDocs,
       priceBankDataset,
       portalFees,
+      learnedPreferences,
     ]
   );
 
@@ -600,7 +775,8 @@ export function RadarView({
         suppliers,
         activeKeywords,
         portalFees,
-        detectedPortal
+        detectedPortal,
+        { expandSynonyms: effectiveExpandSynonyms }
       );
 
       if (hideExpired && compat.deadline.isExpired) continue;
@@ -696,6 +872,7 @@ export function RadarView({
     adherenceMap,
     adherenceContext,
     minAdherenceFilter,
+    effectiveExpandSynonyms,
   ]);
 
   const highCompatibilityCount = useMemo(
@@ -707,12 +884,28 @@ export function RadarView({
     () =>
       opportunities.filter((op) => {
         if (!newIdSet.has(op.id)) return false;
-        const compat = evaluateOpportunityCompatibility(op, inventory, suppliers, activeKeywords, portalFees);
+        const compat = evaluateOpportunityCompatibility(
+          op,
+          inventory,
+          suppliers,
+          activeKeywords,
+          portalFees,
+          undefined,
+          { expandSynonyms: effectiveExpandSynonyms }
+        );
         return activeKeywords.length === 0
           ? compat.level !== "Baixo"
           : compat.matchedKeywords.length > 0 || compat.level === "Alto";
       }).length,
-    [opportunities, newIdSet, inventory, suppliers, activeKeywords, portalFees]
+    [
+      opportunities,
+      newIdSet,
+      inventory,
+      suppliers,
+      activeKeywords,
+      portalFees,
+      effectiveExpandSynonyms,
+    ]
   );
 
   const formattedConsultedAt = lastConsultedAt
@@ -771,6 +964,45 @@ export function RadarView({
         </div>
       </div>
 
+      {/* SELETOR DE MODO DO RADAR: OPORTUNIDADES vs ATAS VIGENTES (PNCP) */}
+      <div className="bg-white p-1.5 rounded-xl border border-slate-200 inline-flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setRadarModeTab("oportunidades")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            radarModeTab === "oportunidades"
+              ? "bg-[#041128] text-white shadow-xs"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Radar className="w-3.5 h-3.5 text-[#00D4AA]" />
+          Oportunidades & Editais (PNCP)
+        </button>
+        <button
+          type="button"
+          onClick={() => setRadarModeTab("atas_vigentes")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            radarModeTab === "atas_vigentes"
+              ? "bg-[#041128] text-white shadow-xs"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5 text-[#00A3FF]" />
+          Atas Vigentes (PNCP)
+        </button>
+      </div>
+
+      {radarModeTab === "atas_vigentes" ? (
+        <RadarAtasVigentesPanel
+          activeRole={activeRole}
+          apiFetch={apiFetch}
+          initialKeyword={radarKeyword}
+          initialUf={radarUf}
+          initialOrgao={radarOrgao}
+          onNotifyToast={onNotifyToast}
+        />
+      ) : (
+        <>
       {/* MONITORAMENTO AUTOMÁTICO, ALERTAS CONFIGURÁVEIS & FAVORITOS */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -1036,6 +1268,29 @@ export function RadarView({
                           .join(" · ")}
                       </span>
                     </button>
+                    {onToggleWatchlistDigest && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleWatchlistDigest(wl.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer transition ${
+                          wl.boletimDiarioAtivo !== false
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                            : "bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200"
+                        }`}
+                        title={
+                          wl.boletimDiarioAtivo !== false
+                            ? "Assinada no Boletim Diário (clique para pausar)"
+                            : "Boletim Diário pausado (clique para assinar)"
+                        }
+                      >
+                        {wl.boletimDiarioAtivo !== false ? (
+                          <Bell className="w-3 h-3" />
+                        ) : (
+                          <BellOff className="w-3 h-3" />
+                        )}
+                        Boletim
+                      </button>
+                    )}
                     {onDeleteWatchlist && (
                       <button
                         type="button"
@@ -1150,6 +1405,40 @@ export function RadarView({
                   ))}
                 </div>
               )}
+
+              {/* BUSCA AMPLIADA POR SINÔNIMOS */}
+              <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#041128] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={effectiveExpandSynonyms}
+                      onChange={(e) => handleSynonymToggle(e.target.checked)}
+                      className="rounded border-slate-300 text-[#0077FF]"
+                    />
+                    <Sparkles className="w-3.5 h-3.5 text-[#0077FF]" />
+                    Busca Ampliada por Sinônimos (expande termos correlatos do mercado público)
+                  </label>
+                  <span className="text-[11px] text-slate-500">
+                    {effectiveExpandSynonyms
+                      ? "Ativo: combina cada palavra-chave com sinônimos setoriais."
+                      : "Desativado: apenas correspondência literal."}
+                  </span>
+                </div>
+                {effectiveExpandSynonyms && synonymExpansions.some((s) => s.expandedTerms.length > 0) && (
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600 space-y-1">
+                    {synonymExpansions
+                      .filter((s) => s.expandedTerms.length > 0)
+                      .slice(0, 4)
+                      .map((item) => (
+                        <div key={item.original}>
+                          <strong className="text-[#041128]">{item.original}:</strong>{" "}
+                          {item.expandedTerms.slice(0, 6).join(", ")}
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -1321,28 +1610,47 @@ export function RadarView({
 
         {/* Linha 2 de Filtros: UASG (Principal), Datas, Prazo, Palavra-chave (Objeto), Compatibilidade */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          <div>
+          <div className="relative">
             <label className="block text-xs font-bold text-[#041128] mb-1">
-              UASG (Unidade SIASG)
+              UASG / Órgão / CNPJ (Autocomplete)
             </label>
             <div className="flex items-center gap-1.5">
               <input
                 type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                placeholder="Ex: 160001 ou 080012"
-                value={radarUasg}
+                placeholder="Código (ex: 160001), nome do órgão ou CNPJ..."
+                value={uasgInputText}
+                onFocus={() => setShowUasgDropdown(true)}
+                onBlur={() => {
+                  window.setTimeout(() => setShowUasgDropdown(false), 180);
+                }}
                 onChange={(e) => {
-                  const digitsOnly = e.target.value.replace(/\D/g, "");
-                  onChangeUasg?.(digitsOnly);
-                  if (digitsOnly.length >= 4 && !radarPubStart && !radarPubEnd && onChangePubStart && onChangePubEnd) {
-                    const endIso = todayLocalISO();
-                    onChangePubStart(addLocalDays(endIso, -30));
-                    onChangePubEnd(endIso);
-                    setSelectedDateWindowDays(30);
+                  const val = e.target.value;
+                  setUasgInputText(val);
+                  setShowUasgDropdown(true);
+                  const hasLetters = /[a-zA-ZÀ-ÿ]/.test(val);
+                  const digitsOnly = val.replace(/\D/g, "");
+                  if (!val.trim()) {
+                    onChangeUasg?.("");
+                    setUasgSuggestions([]);
+                    return;
+                  }
+                  if (!hasLetters && digitsOnly.length <= 10) {
+                    onChangeUasg?.(digitsOnly);
+                    if (
+                      digitsOnly.length >= 4 &&
+                      !radarPubStart &&
+                      !radarPubEnd &&
+                      onChangePubStart &&
+                      onChangePubEnd
+                    ) {
+                      const endIso = todayLocalISO();
+                      onChangePubStart(addLocalDays(endIso, -30));
+                      onChangePubEnd(endIso);
+                      setSelectedDateWindowDays(30);
+                    }
                   }
                 }}
-                className="w-full min-w-[110px] px-3 py-2 rounded-xl border border-[#0077FF]/50 focus:border-[#0077FF] text-xs font-bold tabular-nums bg-blue-50/30"
+                className="w-full min-w-[140px] px-3 py-2 rounded-xl border border-[#0077FF]/50 focus:border-[#0077FF] text-xs font-semibold bg-blue-50/30"
               />
               {radarUasg.trim().length >= 4 && onLookupUasg && (
                 <button
@@ -1366,6 +1674,61 @@ export function RadarView({
                 </button>
               )}
             </div>
+
+            {showUasgDropdown && (uasgSearchLoading || uasgSuggestions.length > 0) && (
+              <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border border-slate-200 bg-white shadow-lg max-h-64 overflow-y-auto text-xs divide-y divide-slate-100">
+                {uasgSearchLoading && (
+                  <div className="px-3 py-2.5 text-slate-500 font-semibold flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#0077FF]" />
+                    Buscando unidades no SIASG e histórico local...
+                  </div>
+                )}
+                {!uasgSearchLoading &&
+                  uasgSuggestions.map((item) => (
+                    <button
+                      key={`${item.codigo}-${item.cnpj}`}
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        setUasgInputText(item.codigo);
+                        setShowUasgDropdown(false);
+                        onChangeUasg?.(item.codigo);
+                        const endIso = radarPubEnd || todayLocalISO();
+                        const startIso = radarPubStart || addLocalDays(endIso, -30);
+                        if (!radarPubStart || !radarPubEnd) {
+                          onChangePubStart?.(startIso);
+                          onChangePubEnd?.(endIso);
+                          setSelectedDateWindowDays(30);
+                        }
+                        onLookupUasg?.(item.codigo);
+                        onSearchRadarWithOverrides?.({
+                          uasg: item.codigo,
+                          orgao: "",
+                          pubStart: startIso,
+                          pubEnd: endIso,
+                        });
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-blue-50/80 transition flex items-start justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <strong className="text-slate-900 block truncate">
+                          UASG {item.codigo} · {item.nome}
+                        </strong>
+                        <span className="text-[11px] text-slate-500 block truncate">
+                          {item.orgaoNome || "Órgão público"}
+                          {item.municipio || item.uf
+                            ? ` · ${[item.municipio, item.uf].filter(Boolean).join("/")}`
+                            : ""}
+                          {item.cnpj ? ` · CNPJ ${item.cnpj}` : ""}
+                        </span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-600 uppercase shrink-0">
+                        {item.fonte}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
 
           <div>
@@ -1446,8 +1809,8 @@ export function RadarView({
         <div className="space-y-2.5 pt-2 border-t border-slate-100 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-500 mr-1">Janela de datas:</span>
-              {[7, 30, 60, 90].map((days) => (
+              <span className="text-[11px] font-bold text-slate-500 mr-1">Período da pesquisa:</span>
+              {[7, 30, 90, 180].map((days) => (
                 <button
                   key={days}
                   type="button"
@@ -1738,18 +2101,128 @@ export function RadarView({
             : "bg-emerald-50 border-emerald-200 text-emerald-900"
         }`}
       >
-        <span className="font-semibold flex items-center gap-2">
+        <span className="font-semibold flex flex-wrap items-center gap-2">
           <Info className="w-4 h-4 shrink-0" />
           {radarUasg.trim() && uasgScanSummary
             ? uasgScanSummary.totalMatches > 0
-              ? `${uasgScanSummary.totalMatches} oportunidade(s) da UASG ${radarUasg.trim()} (${uasgScanSummary.pagesScanned} pág. nos últimos ${uasgScanSummary.daysWindow} dias)`
-              : `Nenhum resultado em ${uasgScanSummary.pagesScanned} páginas (últimos ${uasgScanSummary.daysWindow} dias) para a UASG ${radarUasg.trim()}`
+              ? `${uasgScanSummary.totalMatches} oportunidade(s) da UASG ${radarUasg.trim()} · Varredura em ${uasgScanSummary.pagesScanned} página(s) (últimos ${uasgScanSummary.daysWindow} dias)${
+                  uasgScanSummary.hasMorePages
+                    ? " · Há mais páginas disponíveis neste período"
+                    : ""
+                }`
+              : uasgInfo
+                ? `UASG ${uasgInfo.codigo} (${uasgInfo.nome}) localizada, porém sem publicações no PNCP nos últimos ${uasgScanSummary.daysWindow} dias (varredura em ${uasgScanSummary.pagesScanned} página(s))`
+                : `Nenhum resultado em ${uasgScanSummary.pagesScanned} página(s) (últimos ${uasgScanSummary.daysWindow} dias) para a UASG ${radarUasg.trim()}`
             : radarStatusBanner.text}
+          {uasgScanSummary?.hasMorePages && (
+            <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold">
+              Há mais resultados nas próximas páginas — refine UF/modalidade/período
+            </span>
+          )}
         </span>
         <span className="text-[11px] font-semibold opacity-90 tabular-nums">
           Fonte: {apiSourceLabel}
           {formattedConsultedAt ? ` · Consultado em ${formattedConsultedAt}` : ""}
         </span>
+      </div>
+
+      {/* BARRA DE CALIBRAÇÃO DA IA POR CLIQUE */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-xs space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <BrainCircuit className="w-4 h-4 text-[#005FCC] shrink-0" />
+            <strong className="text-slate-900 tabular-nums">
+              IA calibrada com {learnedPreferences.totalDecisions}{" "}
+              {learnedPreferences.totalDecisions === 1 ? "decisão sua" : "decisões suas"}
+            </strong>
+            <span className="text-[11px] text-slate-500 tabular-nums">
+              ({learnedPreferences.approvedCount} Gostei · {learnedPreferences.rejectedCount} Não serve)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLearnedInspector((p) => !p)}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+            >
+              {showLearnedInspector ? "Fechar Calibração" : "Inspecionar / Ajustar"}
+            </button>
+            {learnedPreferences.totalDecisions > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleResetLearning()}
+                className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer"
+              >
+                Resetar Aprendizado
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showLearnedInspector && (
+          <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+            {triageEntries.length === 0 ? (
+              <p className="text-slate-500">
+                Clique em &ldquo;Gostei / Participar&rdquo; ou &ldquo;Não serve / Descartar&rdquo; nos cards abaixo para calibrar automaticamente a aderência do Radar e do NEXLIC Decisão.
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <strong className="block text-emerald-900 mb-1">
+                      Termos que elevam sua Aderência
+                    </strong>
+                    <p className="text-[11px] text-emerald-800">
+                      {Object.entries(learnedPreferences.positiveTokenWeights)
+                        .sort((a, b) => b[1] - a[1])
+                        .slice(0, 8)
+                        .map(([tok, w]) => `${tok} (+${w})`)
+                        .join(" · ") || "Aguardando mais aprovações"}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200">
+                    <strong className="block text-rose-900 mb-1">
+                      Termos / Motivos penalizados
+                    </strong>
+                    <p className="text-[11px] text-rose-800">
+                      {Object.entries(learnedPreferences.negativeTokenWeights)
+                        .sort((a, b) => b[1] - a[1])
+                        .slice(0, 8)
+                        .map(([tok, w]) => `${tok} (-${w})`)
+                        .join(" · ") || "Nenhum termo penalizado"}
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {triageEntries.slice(0, 10).map((te) => (
+                    <div
+                      key={te.id}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="truncate text-slate-700">
+                        <strong
+                          className={
+                            te.decision === "approve" ? "text-emerald-700" : "text-rose-700"
+                          }
+                        >
+                          {te.decision === "approve" ? "Gostei" : `Descarte (${te.reason || "Outro"})`}
+                        </strong>{" "}
+                        · {te.orgao} — {te.objeto}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleUndoTriage(te.opportunityKey)}
+                        className="text-slate-500 hover:text-rose-700 font-bold shrink-0 cursor-pointer"
+                      >
+                        Desfazer
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* CONECTORES EXTERNOS + HISTÓRICO DE VARREDURAS */}
@@ -1870,18 +2343,6 @@ export function RadarView({
                   type="button"
                   onClick={() => {
                     const endIso = todayLocalISO();
-                    const startIso = addLocalDays(endIso, -60);
-                    setSelectedDateWindowDays(60);
-                    onSearchRadarWithOverrides({ pubStart: startIso, pubEnd: endIso });
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-blue-50 border border-blue-200 text-[#005FCC] text-xs font-bold hover:bg-blue-100 cursor-pointer"
-                >
-                  Ampliar para 60 dias
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const endIso = todayLocalISO();
                     const startIso = addLocalDays(endIso, -90);
                     setSelectedDateWindowDays(90);
                     onSearchRadarWithOverrides({ pubStart: startIso, pubEnd: endIso });
@@ -1889,6 +2350,18 @@ export function RadarView({
                   className="px-3.5 py-2 rounded-xl bg-blue-50 border border-blue-200 text-[#005FCC] text-xs font-bold hover:bg-blue-100 cursor-pointer"
                 >
                   Ampliar para 90 dias
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const endIso = todayLocalISO();
+                    const startIso = addLocalDays(endIso, -180);
+                    setSelectedDateWindowDays(180);
+                    onSearchRadarWithOverrides({ pubStart: startIso, pubEnd: endIso });
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-50 border border-blue-200 text-[#005FCC] text-xs font-bold hover:bg-blue-100 cursor-pointer"
+                >
+                  Ampliar para 180 dias
                 </button>
                 {radarModalidade !== "TODOS" && (
                   <button
@@ -2183,7 +2656,80 @@ export function RadarView({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                {(() => {
+                  const opKey = getOpportunityKey(op);
+                  const currentTriage = triageByOpKey.get(opKey);
+                  const isRejectOpen = rejectPopoverKey === opKey;
+                  const rejectReasons: RadarTriageRejectReason[] = [
+                    "Fora do ramo",
+                    "Serviço/Locação",
+                    "Prazo curto",
+                    "Margem baixa",
+                    "Região distante",
+                  ];
+                  return (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              currentTriage?.decision === "approve"
+                                ? void handleUndoTriage(opKey)
+                                : void handleTriageApprove(resolvedOp)
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition ${
+                              currentTriage?.decision === "approve"
+                                ? "bg-emerald-600 border-emerald-700 text-white"
+                                : "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
+                            }`}
+                          >
+                            <ThumbsUp className="w-3 h-3" />
+                            {currentTriage?.decision === "approve"
+                              ? "Aprovado (Desfazer)"
+                              : "Gostei / Participar"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              currentTriage?.decision === "reject"
+                                ? void handleUndoTriage(opKey)
+                                : setRejectPopoverKey((cur) => (cur === opKey ? null : opKey))
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition ${
+                              currentTriage?.decision === "reject"
+                                ? "bg-rose-600 border-rose-700 text-white"
+                                : "bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100"
+                            }`}
+                          >
+                            <ThumbsDown className="w-3 h-3" />
+                            {currentTriage?.decision === "reject"
+                              ? `Descartado: ${currentTriage.reason || "Motivo"} (Desfazer)`
+                              : "Não serve / Descartar"}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isRejectOpen && (
+                        <div className="p-2.5 rounded-xl bg-rose-50/80 border border-rose-200 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-bold text-rose-900 mr-1">Motivo rápido:</span>
+                          {rejectReasons.map((reason) => (
+                            <button
+                              key={reason}
+                              type="button"
+                              onClick={() => void handleTriageReject(resolvedOp, reason)}
+                              className="px-2 py-0.5 rounded bg-white border border-rose-200 hover:bg-rose-100 text-rose-900 font-semibold cursor-pointer"
+                            >
+                              {reason}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                   {onSelectOpportunityDetail && (
                     <button
                       type="button"
@@ -2349,6 +2895,8 @@ export function RadarView({
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

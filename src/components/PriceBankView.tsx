@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { ROLE_LABELS, formatCurrency } from "../data/seed";
 import { todayLocalISO } from "../lib/dates";
+import { printElementById } from "../lib/printArea";
 import {
   PRICE_SOURCE_BADGE_CLASS,
   PRICE_SOURCE_LABELS,
@@ -549,7 +550,7 @@ export function PriceBankView({
   };
 
   return (
-    <div className="space-y-6">
+    <div id="price-bank-printable" className="space-y-6">
       {/* CABEÇALHO & AÇÕES */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4 print:hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -619,7 +620,7 @@ export function PriceBankView({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => printElementById("price-bank-printable", "Banco de Preços Inteligente — NEXLIC")}
               className="px-3.5 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5 text-[#00D4AA]" /> Imprimir / PDF

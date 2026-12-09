@@ -619,6 +619,8 @@ export function mapRowToTender(row: Record<string, unknown>): Tender {
     comments: Array.isArray(extra.comments) ? extra.comments : undefined,
     attachments: Array.isArray(extra.attachments) ? extra.attachments : undefined,
     timelineEvents: Array.isArray(extra.timelineEvents) ? extra.timelineEvents : undefined,
+    executedPortalBids: Array.isArray(extra.executedPortalBids) ? extra.executedPortalBids : undefined,
+    pregoeiroChat: Array.isArray(extra.pregoeiroChat) ? extra.pregoeiroChat : undefined,
     responsavel_id:
       row.responsavel_id != null
         ? String(row.responsavel_id)
@@ -684,6 +686,8 @@ export function mapTenderToRow(tender: Tender, userId?: string) {
       comments: tender.comments,
       attachments: tender.attachments,
       timelineEvents: tender.timelineEvents,
+      executedPortalBids: tender.executedPortalBids,
+      pregoeiroChat: tender.pregoeiroChat,
       responsavel_id: tender.responsavel_id,
       responsavel_nome: tender.responsavel_nome,
       responsavel_cargo: tender.responsavel_cargo,

@@ -21,6 +21,7 @@ import {
   canUserAccessCorporateDoc,
   exportCorporateDocAsDocxBlob,
 } from "../lib/enterpriseSuite";
+import { printElementById } from "../lib/printArea";
 import type {
   ActiveRole,
   CompanyProfile,
@@ -277,7 +278,7 @@ export function CorporateDocsView({
 
   const handlePrintPdf = () => {
     if (!activeDoc) return;
-    window.print();
+    printElementById("corporate-doc-printable", activeDoc.titulo || "Documento Corporativo");
   };
 
   return (
@@ -408,7 +409,7 @@ export function CorporateDocsView({
           </div>
         </div>
 
-        <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
+        <div id="corporate-doc-printable" className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
           {!activeDoc ? (
             <div className="py-12 text-center text-slate-500">
               Crie um documento interno a partir dos modelos pré-preenchidos ou cadastre um novo registro.

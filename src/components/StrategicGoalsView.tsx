@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { formatCurrency } from "../data/seed";
 import { computeStrategicOverview } from "../lib/enterpriseSuite";
+import { printElementById } from "../lib/printArea";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
   ActiveRole,
@@ -207,7 +208,7 @@ export function StrategicGoalsView({
   };
 
   return (
-    <div className="space-y-5">
+    <div id="strategic-goals-printable" className="space-y-5">
       {/* HEADER */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-xl border border-slate-200 p-5 no-print">
         <div>
@@ -222,7 +223,9 @@ export function StrategicGoalsView({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              printElementById("strategic-goals-printable", `Relatório Executivo — Metas ${overview.competenciaAtual}`)
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 whitespace-nowrap cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" /> Relatório Executivo

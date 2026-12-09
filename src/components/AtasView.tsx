@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { CATALOG_CATEGORIES, CATALOG_UNITS, formatCurrency, formatShortDate } from "../data/seed";
 import { addLocalDays, diffLocalDays, todayLocalISO } from "../lib/dates";
+import { printElementById } from "../lib/printArea";
 import {
   EMPENHO_STAGES,
   advanceEmpenhoStage,
@@ -1771,7 +1772,10 @@ export function AtasView({
                       reequilibrioDraft.newPrice
                     );
                   }
-                  window.print();
+                  printElementById(
+                    "printable-area",
+                    `Reequilíbrio Econômico — ${reeqModal.contract?.numeroAta || ""}`
+                  );
                 }}
                 className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >

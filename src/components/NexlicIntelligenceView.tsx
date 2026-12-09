@@ -55,6 +55,7 @@ import {
   checkAiHealth,
   safeParseApiResponse,
 } from "../lib/safeApiFetch";
+import { printElementById } from "../lib/printArea";
 import type { PriceBankDataset } from "../lib/priceBank";
 import type {
   ImportLocalPriceBankResult,
@@ -426,7 +427,14 @@ export function NexlicIntelligenceView({
 
   const handlePrintReport = (msg: AssistantMessage) => {
     setActivePrintableReport(msg);
-    setTimeout(() => window.print(), 120);
+    setTimeout(
+      () =>
+        printElementById(
+          "intelligence-printable-report",
+          msg.reportTitle || "Relatório NEXLIC Inteligência"
+        ),
+      120
+    );
   };
 
   const handleConfirmAction = (msgId: string, action: AssistantProposedAction) => {
@@ -1024,7 +1032,10 @@ export function NexlicIntelligenceView({
 
       {/* Área Exclusiva de Impressão Institucional (PDF via Navegador) */}
       {activePrintableReport && (
-        <div className="hidden print:block bg-white text-slate-900 p-6 space-y-5">
+        <div
+          id="intelligence-printable-report"
+          className="hidden print:block bg-white text-slate-900 p-6 space-y-5"
+        >
           <div className="flex items-center justify-between border-b border-slate-300 pb-4">
             <BrandLogo
               logoUrl={company.logoUrl}

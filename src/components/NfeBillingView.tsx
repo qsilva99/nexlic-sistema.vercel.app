@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { computeWarrantyEndDate, formatCurrency } from "../data/seed";
 import { formatLocalDateBR, todayLocalISO } from "../lib/dates";
+import { printElementById } from "../lib/printArea";
 import { getNfePrazoInfo, type EmissorNfeStatus } from "../services/emissorAdapter";
 import type {
   ActiveRole,
@@ -1888,7 +1889,12 @@ export function NfeBillingView({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printElementById(
+                      "printable-area",
+                      `DANFE — NF-e #${previewDanfe.numero}`
+                    )
+                  }
                   className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" /> Imprimir / Salvar PDF

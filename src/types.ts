@@ -4,6 +4,7 @@ export type TabId =
   | "dashboard"
   | "esteira-integrada"
   | "radar"
+  | "analise-cnpj"
   | "analisador"
   | "analisador-oferta"
   | "gestao-risco"
@@ -33,7 +34,8 @@ export type TabId =
   | "tarefas-notificacoes"
   | "robo-automacoes"
   | "inteligencia"
-  | "verificacao-sistema";
+  | "verificacao-sistema"
+  | "atualizacoes";
 
 export type AnalysisSubTab =
   | "cotacao"
@@ -101,6 +103,7 @@ export interface CompanyProfile {
   sociosRepresentantes?: LegalRepresentative[];
   ufOrigem?: string;
   taxConfig?: CompanyTaxConfig;
+  portalConnections?: CompanyPortalConnection[];
 }
 
 export interface RbacUser {
@@ -349,6 +352,7 @@ export interface RadarWatchlist {
   pubStart?: string;
   pubEnd?: string;
   deadlineFilter?: string;
+  boletimDiarioAtivo?: boolean;
   criadoEm: string;
 }
 
@@ -472,6 +476,7 @@ export interface TenderItem {
   meuLanceAtual: number;
   cotacoes?: SupplierQuoteOption[];
   historicoPrecificacao?: PricingHistoryEntry[];
+  biddingStrategy?: ItemBiddingStrategy;
 }
 
 export type TenderRequirementCategory =
@@ -522,6 +527,8 @@ export interface Tender {
   attachments?: TenderAttachment[];
   timelineEvents?: TenderTimelineEvent[];
   decisionAssessment?: DecisionAssessment;
+  executedPortalBids?: ExecutedPortalBidLog[];
+  pregoeiroChat?: PregoeiroChatMessage[];
 }
 
 export interface InvoiceLineItem {
@@ -952,7 +959,7 @@ export interface OfferAnalysisRecord {
   id: string;
   createdAt: string;
   createdBy: string;
-  sourceType: "texto" | "pdf" | "pncp";
+  sourceType: "texto" | "pdf" | "pncp" | "imagem";
   actionMode?: "completa" | "resumo" | "viabilidade" | "checklist";
   pncpControl?: string;
   pncpUrl?: string;
@@ -998,6 +1005,10 @@ export interface OfferAnalysisRecord {
   dadosAusentes?: string[];
   veredito: OfferAnalysisVerdict;
   justificativaVeredito: string;
+  vereditoTriage?: "SIM" | "NÃO";
+  ocrApplied?: boolean;
+  lotesRanqueados?: RankedEditalLot[];
+  comparacaoPortal?: EditalPortalDivergenceRow[];
   importedTenderId?: string;
 }
 
@@ -1053,6 +1064,11 @@ export interface PncpHomologatedRecord {
   valorHomologado: number;
   descontoPerc: number;
   linkPncp: string;
+  numeroAta?: string;
+  vigenciaInicio?: string;
+  vigenciaFim?: string;
+  situacao?: string;
+  unidadeCodigo?: string;
 }
 
 export interface PncpHomologatedSummary {
@@ -1739,7 +1755,8 @@ export type LegalProcedureType =
   | "impugnacao"
   | "intencao_recurso"
   | "recurso_administrativo"
-  | "contrarrazoes";
+  | "contrarrazoes"
+  | "reequilibrio_aditivo";
 
 export type LegalProcedureStatus =
   | "Rascunho"
@@ -2635,3 +2652,316 @@ export interface GlobalSearchApiItem {
   tenderId?: string;
   source: "server" | "local";
 }
+
+export interface EditalChatCitation {
+  clausulaOuPagina: string;
+  trecho: string;
+}
+
+export interface EditalChatMessage {
+  id: string;
+  contextKey: string;
+  licitacaoId?: string;
+  analiseId?: string;
+  numeroPregao?: string;
+  pergunta: string;
+  resposta: string;
+  citacoes: EditalChatCitation[];
+  naoConsta: boolean;
+  modelUsed?: string;
+  criadoPor: string;
+  criadoEm: string;
+}
+
+export interface CostCompositionRow {
+  itemId: string;
+  numero: number;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  custoUnitarioAquisicao: number;
+  freteUnitario: number;
+  seguroUnitario: number;
+  entregaAdicionalUnitario: number;
+  impostoPerc: number;
+  impostoUnitario: number;
+  taxaPortalUnitario: number;
+  despesaOperacionalPerc: number;
+  despesaOperacionalUnitario: number;
+  garantiaRateadaUnitario: number;
+  custoTotalUnitario: number;
+  breakEvenUnitario: number;
+  precoOfertadoUnitario: number;
+  valorRefUnitario: number;
+  descontoSobreEditalPerc: number | null;
+  lucroLiquidoUnitario: number;
+  lucroLiquidoTotal: number;
+  margemLiquidaPerc: number;
+  statusExequibilidade: "Exequível" | "Atenção / Diligência (<50% Ref.)" | "Inexequível / Deficitário";
+  alertaDetalhe?: string;
+}
+
+export interface FeasibilityMemorySummary {
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  regimeTributario: string;
+  receitaGlobal: number;
+  custoAquisicaoGlobal: number;
+  freteSeguroGlobal: number;
+  impostosGlobal: number;
+  taxaPortalGlobal: number;
+  despesasOperacionaisGlobal: number;
+  custoGarantiasGlobal: number;
+  custoTotalGlobal: number;
+  lucroLiquidoGlobal: number;
+  margemLiquidaGlobalPerc: number;
+  breakEvenGlobal: number;
+  itensExequiveis: number;
+  itensDiligencia: number;
+  itensInexequiveis: number;
+  rows: CostCompositionRow[];
+}
+
+export type PortalAuthType =
+  | "certificado_a1"
+  | "certificado_a3"
+  | "govbr_senha"
+  | "acesso_portal";
+
+export interface CompanyPortalConnection {
+  id: string;
+  portal: string;
+  ativo: boolean;
+  tipoAutenticacao: PortalAuthType;
+  operadorNome: string;
+  cpfOperador?: string;
+  validadeCertificado?: string;
+  urlPortal?: string;
+  decrementoPadrao?: number;
+  margemSegurancaPerc?: number;
+  observacoes?: string;
+}
+
+export type BiddingStrategyMode =
+  | "cobrir_primeiro"
+  | "manter_top3"
+  | "agressivo_piso"
+  | "manual_assistido";
+
+export interface ItemBiddingStrategy {
+  modo: BiddingStrategyMode;
+  decrementoTipo: "fixo" | "percentual";
+  decrementoValor: number;
+  intervaloSegundos: number;
+  lanceInicialAlvo?: number;
+  travaPisoAtiva: boolean;
+  ativo?: boolean;
+  ultimaAcao?: string;
+}
+
+export interface ExecutedPortalBidLog {
+  id: string;
+  itemId: string;
+  itemNumero: number;
+  valorExecutado: number;
+  colocacaoAtual: string;
+  portal: string;
+  horario: string;
+  operador: string;
+  observacao?: string;
+  travaRespeitada: boolean;
+}
+
+export type PregoeiroChatTemplateType =
+  | "envio_anexo"
+  | "negociacao_lance"
+  | "esclarecimento_item"
+  | "intencao_recurso"
+  | "envio_amostra_doc";
+
+export interface PregoeiroChatMessage {
+  id: string;
+  tenderId: string;
+  templateTipo: PregoeiroChatTemplateType;
+  portal: string;
+  mensagemEnviada: string;
+  enviadoPor: string;
+  enviadoEm: string;
+  retornoPregoeiro?: string;
+  retornoRegistradoEm?: string;
+}
+
+export interface EditalPortalDivergenceRow {
+  itemNumero: number;
+  descricaoEdital: string;
+  descricaoPortal: string;
+  notaDivergencia: 1 | 2 | 3 | 4 | 5;
+  alertaRegraOuro: boolean;
+  diferencas: string[];
+  recomendacao: string;
+}
+
+export interface RankedEditalLot {
+  loteNumero: string;
+  titulo: string;
+  itensCount: number;
+  valorEstimado: number;
+  aderenciaPerc: number;
+  prioridade: "Alta" | "Média" | "Baixa";
+  motivo: string;
+}
+
+export type RadarTriageDecisionType = "approve" | "reject";
+
+export type RadarTriageRejectReason =
+  | "Fora do ramo"
+  | "Serviço/Locação"
+  | "Prazo curto"
+  | "Margem baixa"
+  | "Região distante";
+
+export interface RadarTriageFeedbackEntry {
+  id: string;
+  opportunityKey: string;
+  decision: RadarTriageDecisionType;
+  reason?: RadarTriageRejectReason | string;
+  objeto: string;
+  orgao: string;
+  uf: string;
+  valorEstimado: number;
+  tokens: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AiLearnedPreferences {
+  totalDecisions: number;
+  approvedCount: number;
+  rejectedCount: number;
+  positiveTokenWeights: Record<string, number>;
+  negativeTokenWeights: Record<string, number>;
+  rejectReasonCounts: Record<string, number>;
+  preferredUfs: Record<string, number>;
+  avoidedUfs: Record<string, number>;
+  updatedAt: string;
+}
+
+export interface CnpjSanctionRegistryResult {
+  cadastro: "CEIS" | "CNEP" | "CEPIM" | "CEAF";
+  titulo: string;
+  descricao: string;
+  status: "nada_consta" | "sancao_encontrada" | "indisponivel" | "sem_credencial";
+  totalRegistros: number;
+  registros: Array<{
+    orgaoSancionador: string;
+    tipoSancao: string;
+    fundamentacao?: string;
+    dataInicio?: string;
+    dataFim?: string;
+    valorMulta?: number;
+  }>;
+  observacao?: string;
+}
+
+export interface CnpjCertificationLink {
+  id: string;
+  orgao: string;
+  certidao: string;
+  status: "Nada consta" | "Verificar" | "Impedimento" | "Aguardando consulta";
+  detalhe: string;
+  urlEmissao: string;
+  consultadoEm?: string;
+}
+
+export interface CnpjConsultHistoryItem {
+  id: string;
+  cnpj: string;
+  razaoSocial: string;
+  nomeFantasia: string;
+  uf: string;
+  situacao: string;
+  aptidaoStatus: "apta" | "atencao" | "impedida" | "pendente";
+  contratosPncp: number;
+  itensGanhos5Anos: number;
+  favorito: boolean;
+  isMeuCnpj?: boolean;
+  consultadoEm: string;
+}
+
+export interface CnpjAnalysisDossier {
+  cnpj: string;
+  consultadoEm: string;
+  cadastro: {
+    razaoSocial: string;
+    nomeFantasia: string;
+    situacao: string;
+    dataSituacao?: string;
+    dataAbertura?: string;
+    porte?: string;
+    naturezaJuridica?: string;
+    capitalSocial?: number;
+    simplesNacional?: boolean | null;
+    mei?: boolean | null;
+    cnaePrincipalCodigo?: string;
+    cnaePrincipalDescricao?: string;
+    cnaesSecundarios: Array<{ codigo: string; descricao: string }>;
+    endereco: string;
+    municipio?: string;
+    uf?: string;
+    cep?: string;
+    telefone?: string;
+    email?: string;
+    qsa: Array<{ nome: string; qualificacao: string; faixaEtaria?: string }>;
+    fonte?: string;
+  };
+  sancoes: {
+    statusApi: "ok" | "partial" | "needs_credentials" | "unavailable";
+    mensagemApi: string;
+    cadastros: CnpjSanctionRegistryResult[];
+    certidoes: CnpjCertificationLink[];
+    aptidaoStatus: "apta" | "atencao" | "impedida" | "pendente";
+    aptidaoLabel: string;
+  };
+  pncp: {
+    contratosCount: number;
+    valorTotalContratos: number;
+    itensGanhos5AnosCount: number;
+    sessoesPublicasCount: number;
+    partialData: boolean;
+    aviso?: string;
+    contratos: Array<{
+      id: string;
+      numeroContrato: string;
+      orgao: string;
+      cnpjOrgao: string;
+      uf: string;
+      objeto: string;
+      valorGlobal: number;
+      dataAssinatura: string;
+      vigenciaInicio: string;
+      vigenciaFim: string;
+      linkPncp: string;
+    }>;
+    itensGanhos: Array<{
+      id: string;
+      contratoNumero: string;
+      orgao: string;
+      uf: string;
+      objeto: string;
+      valorHomologado: number;
+      dataReferencia: string;
+    }>;
+    sessoesPublicas: Array<{
+      id: string;
+      processo: string;
+      orgao: string;
+      uf: string;
+      modalidade: string;
+      dataSessao: string;
+      valorHomologado: number;
+      linkPncp: string;
+    }>;
+  };
+}
+

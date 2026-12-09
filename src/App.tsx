@@ -15,6 +15,7 @@ import {
 import {
   AuthScreen,
   AuditView,
+  CnpjAnalysisView,
   CompanyView,
   ComplianceLgpdView,
   ConsolidatedGroupView,
@@ -28,6 +29,7 @@ import {
   TaskNotificationCenterView,
   TeamPerformanceView,
   TopHeader,
+  UpdatesView,
   type GlobalSearchItem,
 } from "./features/governance";
 import {
@@ -510,6 +512,17 @@ function AppContent() {
             />
           )}
 
+          {ws.activeTab === "atualizacoes" && (
+            <UpdatesView
+              activeRole={activeRole}
+              onSelectTab={(tab) => {
+                ws.setActiveTab(tab);
+                ws.setMobileMenuOpen(false);
+              }}
+              onNotifyToast={showToast}
+            />
+          )}
+
           {ws.activeTab === "radar" && (
             <RadarView
               opportunities={ws.radarOpportunities}
@@ -576,6 +589,9 @@ function AppContent() {
               onSaveWatchlist={ws.handleSaveRadarWatchlist}
               onApplyWatchlist={ws.handleApplyRadarWatchlist}
               onDeleteWatchlist={ws.handleDeleteRadarWatchlist}
+              onToggleWatchlistDigest={ws.handleToggleWatchlistDigest}
+              expandSynonyms={ws.radarExpandSynonyms}
+              onToggleExpandSynonyms={ws.handleToggleRadarExpandSynonyms}
               alertSoundEnabled={ws.radarAlertSound}
               onToggleAlertSound={ws.handleToggleRadarAlertSound}
               alertHighMatchOnly={ws.radarAlertHighMatchOnly}
@@ -617,6 +633,19 @@ function AppContent() {
               catalogProducts={es.suite.catalogProducts}
               priceBankDataset={ws.priceBankDataset}
               onUpdateGlobalParams={ws.handleUpdateGlobalParams}
+            />
+          )}
+
+          {ws.activeTab === "analise-cnpj" && (
+            <CnpjAnalysisView
+              company={ws.company}
+              suppliers={inv.suppliers}
+              activeEmpresaId={activeEmpresaId}
+              activeRole={activeRole}
+              currentUserId={supabaseUser?.id || authUser.id || ""}
+              currentUserName={currentActorName}
+              apiFetch={apiFetch}
+              onNotifyToast={showToast}
             />
           )}
 
@@ -774,6 +803,10 @@ function AppContent() {
               priceBank={ws.priceBankDataset}
               autoOpenRfqTenderId={tnd.pendingRfqPipelineTenderId}
               onConsumeAutoOpenRfq={() => tnd.setPendingRfqPipelineTenderId(null)}
+              activeEmpresaId={activeEmpresaId}
+              onSavePregoeiroChat={(tid, nextChat) =>
+                tnd.handleUpdateTenderMeta(tid, { pregoeiroChat: nextChat })
+              }
               onNotifyToast={showToast}
             />
           )}
@@ -810,6 +843,7 @@ function AppContent() {
               globalParams={ws.globalParams}
               company={ws.company}
               suppliers={inv.suppliers}
+              financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
               deliveryCity={ws.company.endereco}
               supabaseConnected={Boolean(supabaseUser)}
               onOpenNewTenderModal={() => tnd.setShowNewTenderModal(true)}
@@ -838,6 +872,7 @@ function AppContent() {
               onOpenPriceBankLookup={(q) =>
                 ws.setPriceBankLookupModal({ open: true, initialQuery: q || "" })
               }
+              activeEmpresaId={activeEmpresaId}
               apiFetch={apiFetch}
               onNotifyToast={showToast}
             />
@@ -1241,6 +1276,7 @@ function AppContent() {
             <LegalProceduresView
               activeRole={activeRole}
               currentActorName={currentActorName}
+              company={ws.company}
               tenders={tnd.tenders}
               procedures={es.suite.legalProcedures}
               penalties={es.penalties}
@@ -1443,6 +1479,7 @@ function AppContent() {
         apiFetch={apiFetch}
         inventory={inv.inventory}
         suppliers={inv.suppliers}
+        currentUserName={currentActorName}
       />
 
       <NewEditalModal

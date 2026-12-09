@@ -435,6 +435,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     pagesScanned: number;
     daysWindow: number;
     totalMatches: number;
+    hasMorePages?: boolean;
   } | null>(null);
   const [radarCnaeFilter, setRadarCnaeFilter] = useState("");
   const [radarPubStart, setRadarPubStart] = useState("");
@@ -469,6 +470,14 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       activeEmpresaId
     );
     return Array.isArray(parsed) ? parsed : [];
+  });
+  const [radarExpandSynonyms, setRadarExpandSynonyms] = useState<boolean>(() => {
+    const parsed = readTenantLocalJson<boolean>(
+      "nexlic_radar_expand_synonyms_v1",
+      true,
+      activeEmpresaId
+    );
+    return typeof parsed === "boolean" ? parsed : true;
   });
   const [radarAlertSound, setRadarAlertSound] = useState<boolean>(() => {
     const parsed = readTenantLocalJson<{ sound?: boolean }>(
@@ -2079,6 +2088,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         pubStart: radarPubStart || undefined,
         pubEnd: radarPubEnd || undefined,
         deadlineFilter: radarDeadlineFilter,
+        boletimDiarioAtivo: true,
         criadoEm: new Date().toISOString(),
       };
       setRadarWatchlists((prev) => {
@@ -2090,7 +2100,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         }
         return next;
       });
-      showToast(`Watchlist "${clean}" salva!`);
+      showToast(`Watchlist "${clean}" salva e assinada no Boletim Diário!`);
     },
     [
       activeEmpresaId,
@@ -2109,6 +2119,40 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       showToast,
       supabaseUserIdRef,
     ]
+  );
+
+  const handleToggleWatchlistDigest = useCallback(
+    (id: string) => {
+      let enabledNow = true;
+      setRadarWatchlists((prev) => {
+        const next = prev.map((w) => {
+          if (w.id !== id) return w;
+          enabledNow = w.boletimDiarioAtivo === false;
+          return { ...w, boletimDiarioAtivo: enabledNow };
+        });
+        writeTenantLocalJson("nexlic_radar_watchlists_v1", next, activeEmpresaId);
+        if (supabaseUserIdRef.current) {
+          void upsertRadarWatchlistsInSupabase(next).catch(() => {});
+          void upsertEmpresaConfigPatchInSupabase({ radar_watchlists: next }).catch(() => {});
+        }
+        return next;
+      });
+      showToast(
+        enabledNow
+          ? "Watchlist ativada no Boletim Diário automático."
+          : "Watchlist pausada no Boletim Diário.",
+        "info"
+      );
+    },
+    [activeEmpresaId, showToast, supabaseUserIdRef]
+  );
+
+  const handleToggleRadarExpandSynonyms = useCallback(
+    (val: boolean) => {
+      setRadarExpandSynonyms(val);
+      writeTenantLocalJson("nexlic_radar_expand_synonyms_v1", val, activeEmpresaId);
+    },
+    [activeEmpresaId]
   );
 
   const handleDeleteRadarWatchlist = useCallback(
@@ -2570,19 +2614,26 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
             setRadarPage(1);
             setRadarTotalPages(lastTotalPages);
             setRadarTotalRecords(deduped.length);
+            const hasMorePages = lastTotalPages > pagesScanned || lastTotalPages > 20;
             setUasgScanSummary({
               pagesScanned,
               daysWindow: daysWindowCalc,
               totalMatches: deduped.length,
+              hasMorePages,
             });
             const partialSuffix =
               failedPages > 0
                 ? ` (aviso: ${failedPages} pág. falharam temporariamente; mantendo resultados coletados)`
                 : "";
+            const morePagesSuffix = hasMorePages
+              ? ` · Há mais páginas no período (${lastTotalPages} pág. no PNCP — refine os filtros ou período)`
+              : "";
             const bannerText =
               deduped.length > 0
-                ? `UASG ${uasgDigits}: ${deduped.length} oportunidade(s) encontrada(s) em ${pagesScanned} página(s) (últimos ${daysWindowCalc} dias)${partialSuffix}.`
-                : `Nenhum resultado em ${pagesScanned} páginas (últimos ${daysWindowCalc} dias) para a UASG ${uasgDigits}${partialSuffix}.`;
+                ? `UASG ${uasgDigits}: ${deduped.length} oportunidade(s) em ${pagesScanned} página(s) (últimos ${daysWindowCalc} dias)${morePagesSuffix}${partialSuffix}.`
+                : resolvedUasg
+                  ? `UASG ${resolvedUasg.codigo} (${resolvedUasg.nome}) localizada, porém sem publicações no PNCP nos últimos ${daysWindowCalc} dias (varredura em ${pagesScanned} página(s))${morePagesSuffix}${partialSuffix}.`
+                  : `Nenhum resultado em ${pagesScanned} página(s) (últimos ${daysWindowCalc} dias) para a UASG ${uasgDigits}${morePagesSuffix}${partialSuffix}.`;
             setRadarOpportunities(deduped);
             setRadarStatusBanner({
               mode: failedPages > 0 ? "fallback" : "live",
@@ -2677,6 +2728,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
                   pagesScanned: targetPage,
                   daysWindow: daysWindowCalc,
                   totalMatches: filteredOps.length,
+                  hasMorePages: totalPgs > targetPage,
                 });
               }
 
@@ -3251,6 +3303,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       minVal: "",
       maxVal: "",
       deadlineFilter: "TODAS",
+      boletimDiarioAtivo: true,
       criadoEm: new Date().toISOString(),
     };
     setRadarWatchlists((prev) => {
@@ -3982,6 +4035,8 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         complianceDocs,
         radarOpportunities,
         radarKeywords,
+        watchlists: radarWatchlists,
+        expandSynonyms: radarExpandSynonyms,
         newRadarOpportunityIds: newOpportunityIds,
         financeiroLancamentos,
         issuedNfes,
@@ -3997,6 +4052,8 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       complianceDocs,
       radarOpportunities,
       radarKeywords,
+      radarWatchlists,
+      radarExpandSynonyms,
       newOpportunityIds,
       financeiroLancamentos,
       issuedNfes,
@@ -4846,6 +4903,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     setPriceBankLookupModal,
     radarFavorites,
     radarWatchlists,
+    radarExpandSynonyms,
     radarAlertSound,
     radarAlertHighMatchOnly,
     radarOpportunities,
@@ -4893,6 +4951,8 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     handleDeleteRadarKeyword,
     handleToggleFavoriteRadar,
     handleSaveRadarWatchlist,
+    handleToggleWatchlistDigest,
+    handleToggleRadarExpandSynonyms,
     handleDeleteRadarWatchlist,
     handleToggleRadarAlertSound,
     handleToggleRadarAlertHighMatchOnly,

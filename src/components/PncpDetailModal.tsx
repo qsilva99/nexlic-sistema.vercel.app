@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Building2,
   CalendarClock,
   CheckCircle2,
@@ -7,10 +8,12 @@ import {
   ExternalLink,
   FileText,
   Gavel,
+  GitCompare,
   Loader2,
   Package,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   X,
 } from "lucide-react";
 import {
@@ -20,6 +23,8 @@ import {
   parsePncpControlNumber,
   sanitizeHttpUrl,
 } from "../data/seed";
+import { EditalAskCopilot } from "./EditalAskCopilot";
+import { compareEditalVsPortalDescriptions } from "../lib/editalCrossCheck";
 import { normalizeRadarText } from "../lib/radarCompatibility";
 import { safeParseApiResponse } from "../lib/safeApiFetch";
 import type {
@@ -39,9 +44,10 @@ interface PncpDetailModalProps {
   apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   inventory?: InventoryItem[];
   suppliers?: Supplier[];
+  currentUserName?: string;
 }
 
-type ModalTab = "ficha" | "itens" | "arquivos";
+type ModalTab = "ficha" | "itens" | "arquivos" | "copilot" | "comparador";
 
 const PNCP_DETAILS_MEMORY_TTL_MS = 5 * 60 * 1000;
 
@@ -190,6 +196,7 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
   apiFetch,
   inventory = [],
   suppliers = [],
+  currentUserName = "Operador",
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>("ficha");
   const [items, setItems] = useState<PncpItemDetail[]>([]);
@@ -442,9 +449,10 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
 
   const handleSelectTab = (tab: ModalTab) => {
     setActiveTab(tab);
-    if (tab === "itens" && !itemsLoaded && !loadingItems) {
+    if ((tab === "itens" || tab === "copilot") && !itemsLoaded && !loadingItems) {
       void loadPncpItems(opportunity, false);
-    } else if (tab === "arquivos" && !filesLoaded && !loadingFiles) {
+    }
+    if ((tab === "arquivos" || tab === "copilot") && !filesLoaded && !loadingFiles) {
       void loadPncpFiles(opportunity, false);
     }
   };
@@ -584,6 +592,38 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
                 : filesLoaded
                   ? `Arquivos (${safeFiles.length})`
                   : "Anexos & Edital"}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleSelectTab("copilot");
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === "copilot"
+                  ? "bg-[#041128] text-white"
+                  : "text-[#005FCC] bg-blue-50/70 hover:bg-blue-100"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Pergunte ao Edital
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                handleSelectTab("comparador");
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === "comparador"
+                  ? "bg-[#041128] text-white"
+                  : "text-slate-600 hover:bg-slate-200/60"
+              }`}
+            >
+              <GitCompare className="w-3.5 h-3.5" />
+              Edital × Portal
             </button>
           </div>
 
@@ -1016,6 +1056,27 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
               )}
             </div>
           )}
+
+          {activeTab === "copilot" && (
+            <EditalAskCopilot
+              contextKey={`pncp:${opportunity.numeroControlePNCP || opportunity.id}`}
+              numeroPregao={opportunity.numeroControlePNCP}
+              orgao={opportunity.orgao}
+              pncpSummary={opportunity}
+              pncpItems={safeItems}
+              pncpFiles={safeFiles}
+              currentUserName={currentUserName}
+              apiFetch={apiFetch}
+            />
+          )}
+
+          {activeTab === "comparador" && (
+            <PncpEditalComparatorPane
+              safeItems={safeItems}
+              loadingItems={loadingItems}
+              onLoadItems={() => void loadPncpItems(opportunity, true)}
+            />
+          )}
         </div>
 
         {/* Sticky Footer CTA */}
@@ -1094,3 +1155,137 @@ export const PncpDetailModal: React.FC<PncpDetailModalProps> = ({
     </div>
   );
 };
+
+function PncpEditalComparatorPane({
+  safeItems,
+  loadingItems,
+  onLoadItems,
+}: {
+  safeItems: PncpItemDetail[];
+  loadingItems: boolean;
+  onLoadItems: () => void;
+}) {
+  const [editalText, setEditalText] = useState("");
+  const parsedEditalItems = React.useMemo(() => {
+    const lines = editalText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    return lines.map((line, idx) => {
+      const m = /^(\d+)[\s).:-]+(.+)$/.exec(line);
+      return {
+        itemNumero: m ? Number(m[1]) : idx + 1,
+        descricao: m ? m[2].trim() : line,
+      };
+    });
+  }, [editalText]);
+
+  const rows = React.useMemo(() => {
+    if (parsedEditalItems.length === 0) return [];
+    const portalMapped = safeItems.map((it, idx) => ({
+      itemNumero: Number(it?.numeroItem) || idx + 1,
+      descricao: String(it?.descricao || ""),
+      unidade: String(it?.unidadeMedida || ""),
+      qtd: Number(it?.quantidade) || 0,
+    }));
+    return compareEditalVsPortalDescriptions(parsedEditalItems, portalMapped);
+  }, [parsedEditalItems, safeItems]);
+
+  const criticalCount = rows.filter((r) => r.notaDivergencia >= 3).length;
+
+  return (
+    <div className="space-y-4 text-xs">
+      <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong className="text-sm text-slate-900 block">
+              Comparador Divergência Edital × Portal (Nota 1 a 5)
+            </strong>
+            <p className="text-[11px] text-slate-500">
+              Cole abaixo os itens do Termo de Referência / PDF do Edital (um item por linha) para confrontar com os{" "}
+              <strong className="text-slate-800">{safeItems.length}</strong> item(ns) publicados no Portal PNCP.
+            </p>
+          </div>
+          {safeItems.length === 0 && (
+            <button
+              type="button"
+              disabled={loadingItems}
+              onClick={onLoadItems}
+              className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingItems ? "animate-spin" : ""}`} />
+              Carregar Itens do Portal
+            </button>
+          )}
+        </div>
+        <textarea
+          rows={4}
+          value={editalText}
+          onChange={(e) => setEditalText(e.target.value)}
+          placeholder={"Ex:\n1 - Papel sulfite A4 75g branco caixa com 10 resmas 500 folhas\n2 - Caneta esferográfica azul ponta média 1.0mm caixa c/ 50"}
+          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs"
+        />
+      </div>
+
+      {rows.length > 0 && (
+        <div className="space-y-3">
+          {criticalCount > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center gap-2 font-bold">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Regra de ouro: cote pela descrição do Edital ({criticalCount} item(ns) com divergência nota 3 a 5 entre Edital e Portal).
+              </span>
+            </div>
+          )}
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs min-w-[680px]">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="p-2.5 w-14">Item</th>
+                  <th className="p-2.5">Descrição Oficial do Edital/TR</th>
+                  <th className="p-2.5">Descrição Publicada no Portal</th>
+                  <th className="p-2.5 w-28 text-center">Nota (1–5)</th>
+                  <th className="p-2.5">Análise / Recomendação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((row) => {
+                  const badgeCls =
+                    row.notaDivergencia >= 4
+                      ? "bg-rose-100 text-rose-900 border-rose-300"
+                      : row.notaDivergencia === 3
+                        ? "bg-amber-100 text-amber-900 border-amber-300"
+                        : row.notaDivergencia === 2
+                          ? "bg-blue-50 text-[#005FCC] border-blue-200"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-200";
+                  return (
+                    <tr key={`${row.itemNumero}-${row.descricaoEdital.slice(0, 12)}`}>
+                      <td className="p-2.5 font-bold tabular-nums">#{row.itemNumero}</td>
+                      <td className="p-2.5 text-slate-800 align-top">{row.descricaoEdital}</td>
+                      <td className="p-2.5 text-slate-600 align-top">{row.descricaoPortal}</td>
+                      <td className="p-2.5 text-center align-top">
+                        <span className={`inline-block px-2 py-0.5 rounded border font-extrabold tabular-nums ${badgeCls}`}>
+                          Nota {row.notaDivergencia}/5
+                        </span>
+                      </td>
+                      <td className="p-2.5 align-top space-y-1">
+                        {row.alertaRegraOuro && (
+                          <strong className="block text-amber-900">
+                            Regra de ouro: cote pela descrição do Edital
+                          </strong>
+                        )}
+                        <p className="text-slate-600">{row.recomendacao}</p>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

@@ -15,6 +15,7 @@ import { formatCurrency, valorPorExtenso } from "../data/seed";
 import { calculateItemPricing } from "./pricingEngine";
 import type {
   CompanyProfile,
+  FeasibilityMemorySummary,
   GlobalParams,
   LegalProcedure,
   PortalFeeConfig,
@@ -346,6 +347,7 @@ export async function exportLegalProcedureAsDocxBlob(
     company.sociosRepresentantes?.[0];
   const repName = principalRep?.nome || company.representante || "Representante Legal";
   const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
 
   const typeLabelMap: Record<string, string> = {
     pedido_esclarecimento: "PEDIDO DE ESCLARECIMENTO",
@@ -353,6 +355,7 @@ export async function exportLegalProcedureAsDocxBlob(
     intencao_recurso: "MANIFESTAÇÃO DE INTENÇÃO DE RECURSO",
     recurso_administrativo: "RAZÕES DE RECURSO ADMINISTRATIVO",
     contrarrazoes: "CONTRARRAZÕES DE RECURSO ADMINISTRATIVO",
+    reequilibrio_aditivo: "PEDIDO DE REEQUILÍBRIO ECONÔMICO-FINANCEIRO / ADITIVO CONTRATUAL",
   };
 
   const checkedCitations = (proc.fundamentosSugeridos || []).filter((c) => c.conferidoPorHumano);
@@ -379,7 +382,15 @@ export async function exportLegalProcedureAsDocxBlob(
     new Paragraph({
       children: [
         new TextRun({
-          text: `Licitante: ${company.razaoSocial}  |  CNPJ: ${company.cnpj || "-"}  |  Status Interno: ${proc.status}`,
+          text: `Requerente: ${company.razaoSocial}  |  CNPJ: ${company.cnpj || "-"}  |  End.: ${company.endereco || "-"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Representante Legal: ${repName} (${repCargo})  |  CPF: ${repCpf}  |  Status Interno: ${proc.status}`,
           size: 20,
         }),
       ],
@@ -659,4 +670,231 @@ export async function exportUnifiedDeclarationAsDocxBlob(
   const doc = new Document({ sections: [{ properties: {}, children }] });
   return Packer.toBlob(doc);
 }
+
+export async function exportFeasibilityMemoryAsDocxBlob(
+  memory: FeasibilityMemorySummary,
+  tender: Tender,
+  company: CompanyProfile,
+  opts?: { cenarioNome?: string; impostoPerc?: number }
+): Promise<Blob> {
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+
+  const todayLong = new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+
+  const cellBorder = {
+    top: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    bottom: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    left: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    right: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+  };
+
+  const makeCell = (
+    text: string,
+    bold = false,
+    align: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT
+  ) =>
+    new TableCell({
+      borders: cellBorder,
+      children: [
+        new Paragraph({
+          alignment: align,
+          children: [new TextRun({ text, bold, size: 16 })],
+        }),
+      ],
+    });
+
+  const headerRow = new TableRow({
+    tableHeader: true,
+    children: [
+      makeCell("Item", true, AlignmentType.CENTER),
+      makeCell("Descrição / Qtd", true),
+      makeCell("Aquisição (Un)", true, AlignmentType.RIGHT),
+      makeCell("Frete/Seg (Un)", true, AlignmentType.RIGHT),
+      makeCell("Tributos+Portal (Un)", true, AlignmentType.RIGHT),
+      makeCell("Desp.Op+Gar (Un)", true, AlignmentType.RIGHT),
+      makeCell("Break-Even (Un)", true, AlignmentType.RIGHT),
+      makeCell("Ofertado (Un)", true, AlignmentType.RIGHT),
+      makeCell("Lucro Líq. Total", true, AlignmentType.RIGHT),
+      makeCell("Margem %", true, AlignmentType.RIGHT),
+      makeCell("Exequibilidade", true),
+    ],
+  });
+
+  const itemRows = memory.rows.map((row) => {
+    const logUnit =
+      row.freteUnitario + row.seguroUnitario + row.entregaAdicionalUnitario;
+    const tribPortalUnit = row.impostoUnitario + row.taxaPortalUnitario;
+    const despGarUnit = row.despesaOperacionalUnitario + row.garantiaRateadaUnitario;
+    return new TableRow({
+      children: [
+        makeCell(String(row.numero), false, AlignmentType.CENTER),
+        makeCell(`${row.descricao} (${row.qtd} ${row.unidade})`),
+        makeCell(formatCurrency(row.custoUnitarioAquisicao), false, AlignmentType.RIGHT),
+        makeCell(formatCurrency(logUnit), false, AlignmentType.RIGHT),
+        makeCell(formatCurrency(tribPortalUnit), false, AlignmentType.RIGHT),
+        makeCell(formatCurrency(despGarUnit), false, AlignmentType.RIGHT),
+        makeCell(formatCurrency(row.breakEvenUnitario), false, AlignmentType.RIGHT),
+        makeCell(formatCurrency(row.precoOfertadoUnitario), true, AlignmentType.RIGHT),
+        makeCell(formatCurrency(row.lucroLiquidoTotal), false, AlignmentType.RIGHT),
+        makeCell(`${row.margemLiquidaPerc.toFixed(1)}%`, false, AlignmentType.RIGHT),
+        makeCell(row.statusExequibilidade),
+      ],
+    });
+  });
+
+  const table = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [headerRow, ...itemRows],
+  });
+
+  const children: (Paragraph | Table)[] = [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      heading: HeadingLevel.HEADING_1,
+      children: [
+        new TextRun({
+          text: company.razaoSocial.toUpperCase(),
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: `CNPJ: ${company.cnpj || "-"}  |  ${company.endereco || "-"}  |  ${company.email || "-"}`,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [
+        new TextRun({
+          text: `PLANILHA DE COMPOSIÇÃO DE CUSTOS E MEMÓRIA DE EXEQUIBILIDADE — ${tender.numeroPregao}`,
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Órgão Licitante: ${tender.orgao}  |  Cenário: ${opts?.cenarioNome || "Proposta / Disputa"}  |  Regime Tributário: ${memory.regimeTributario}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Objeto: ${tender.objeto || "Conforme Edital e Termo de Referência."}`,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    table,
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: "CONSOLIDAÇÃO ECONÔMICO-FINANCEIRA GLOBAL", bold: true })],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Receita Bruta Ofertada: ${formatCurrency(memory.receitaGlobal)} (${valorPorExtenso(memory.receitaGlobal)})`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Aquisição de Mercadorias / Insumos: ${formatCurrency(memory.custoAquisicaoGlobal)}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Logística (Frete, Seguro e Entrega Adicional): ${formatCurrency(memory.freteSeguroGlobal)}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Carga Tributária Efetiva + Taxas de Portal: ${formatCurrency(memory.impostosGlobal + memory.taxaPortalGlobal)} (Impostos: ${formatCurrency(memory.impostosGlobal)} | Portal: ${formatCurrency(memory.taxaPortalGlobal)})`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Despesas Operacionais Fixas + Rateio de Garantias: ${formatCurrency(memory.despesasOperacionaisGlobal + memory.custoGarantiasGlobal)} (Operacional: ${formatCurrency(memory.despesasOperacionaisGlobal)} | Garantias: ${formatCurrency(memory.custoGarantiasGlobal)})`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Custo Total Consolidado (Ponto de Equilíbrio): ${formatCurrency(memory.custoTotalGlobal)}  |  Break-Even Estimado Global: ${formatCurrency(memory.breakEvenGlobal)}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Lucro Líquido Projetado: ${formatCurrency(memory.lucroLiquidoGlobal)} (${memory.margemLiquidaGlobalPerc.toFixed(2)}% sobre a receita)`,
+          bold: true,
+          size: 22,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `DEMONSTRAÇÃO DE EXEQUIBILIDADE (Art. 59, § 4º, e Art. 11 da Lei nº 14.133/2021): A presente planilha comprova a integral cobertura dos custos diretos de aquisição, encargos logísticos, tributação aplicável, taxas de plataforma, despesas operacionais e garantias financeiras vinculadas ao certame. Itens exequíveis sem ressalvas: ${memory.itensExequiveis}; itens com desconto >50% ou pendentes de comprovação documental complementar: ${memory.itensDiligencia}; itens deficitários/acima do teto: ${memory.itensInexequiveis}.`,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: todayLong, size: 18 })],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: `${repName.toUpperCase()} — ${repCargo} (CPF: ${repCpf})`,
+          bold: true,
+          size: 18,
+        }),
+      ],
+    }),
+  ];
+
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  return Packer.toBlob(doc);
+}
+
 

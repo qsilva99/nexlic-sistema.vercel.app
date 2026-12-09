@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { ROLE_LABELS, formatDate } from "../data/seed";
 import { computeAuditDiffRows, enrichAuditLog } from "../lib/auditUtils";
+import { printElementById } from "../lib/printArea";
 import type {
   ActiveRole,
   AuditLog,
@@ -180,7 +181,7 @@ export function AuditView({ company, auditLogs, onExportCSV }: AuditViewProps) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => printElementById("printable-area", "Auditoria Corporativa — NEXLIC")}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4 text-[#0077FF]" /> Imprimir / PDF

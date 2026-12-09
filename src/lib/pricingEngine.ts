@@ -1,9 +1,13 @@
 import type {
   ActiveRole,
+  BiddingStrategyMode,
   CompanyTaxConfig,
+  CostCompositionRow,
+  FeasibilityMemorySummary,
   FinancialGuarantee,
   FinancialRecord,
   IssuedNfe,
+  ItemBiddingStrategy,
   ItemTaxBreakdown,
   PortalFee,
   PortalFeeConfig,
@@ -994,4 +998,507 @@ export function computeTenderProfitabilityOverview(
     itens: itensDetalhes,
   };
 }
+
+export interface BuildFeasibilityMemoryParams {
+  tender: Tender;
+  defaultImposto: number;
+  defaultMargem: number;
+  portalFeeConfig: PortalFeeConfig;
+  custoFixoEmpresaPerc?: number;
+  overrideUnitPrices?: Record<string, number>;
+  overrideImpostoPerc?: number;
+  overrideMargemPerc?: number;
+  overrideDespesaOpPerc?: number;
+  custoGarantiasTotal?: number;
+  pricingOptions?: PricingAlertOptions;
+}
+
+export function buildTenderFeasibilityMemory(
+  params: BuildFeasibilityMemoryParams
+): FeasibilityMemorySummary {
+  const {
+    tender,
+    defaultImposto,
+    defaultMargem,
+    portalFeeConfig,
+    custoFixoEmpresaPerc = 0,
+    overrideUnitPrices,
+    overrideImpostoPerc,
+    overrideMargemPerc,
+    overrideDespesaOpPerc,
+    custoGarantiasTotal = 0,
+    pricingOptions,
+  } = params;
+
+  const items = tender.itens || [];
+  const fixedPct = Math.max(0, Number(custoFixoEmpresaPerc) || 0);
+  const totalGarantias = Math.max(0, Number(custoGarantiasTotal) || 0);
+
+  const preliminary = items.map((item) => {
+    const effItem: TenderItem = {
+      ...item,
+      impostoPerc: overrideImpostoPerc ?? item.impostoPerc,
+      margemPerc: overrideMargemPerc ?? item.margemPerc,
+      despesaOperacionalPerc: overrideDespesaOpPerc ?? item.despesaOperacionalPerc,
+    };
+
+    const calc = calculateItemPricing(
+      effItem,
+      defaultImposto,
+      defaultMargem,
+      "financeiro",
+      portalFeeConfig,
+      items.length,
+      pricingOptions
+    );
+
+    const qtd = Math.max(1, Number(item.qtd) || 1);
+    const chosenUnit =
+      overrideUnitPrices && overrideUnitPrices[item.id] !== undefined
+        ? Math.max(0, Number(overrideUnitPrices[item.id]) || 0)
+        : Number(item.meuLanceAtual) > 0
+          ? Number(item.meuLanceAtual)
+          : calc.precoMinimoUnitario;
+
+    const sim = simulateBidPrice(
+      effItem,
+      chosenUnit,
+      defaultImposto,
+      defaultMargem,
+      "financeiro",
+      portalFeeConfig,
+      items.length,
+      pricingOptions
+    );
+
+    return {
+      item,
+      effItem,
+      calc,
+      sim,
+      qtd,
+      chosenUnit,
+      receitaItem: chosenUnit * qtd,
+    };
+  });
+
+  const receitaTotalPrelim = preliminary.reduce((acc, p) => acc + p.receitaItem, 0);
+
+  let receitaGlobal = 0;
+  let custoAquisicaoGlobal = 0;
+  let freteSeguroGlobal = 0;
+  let impostosGlobal = 0;
+  let taxaPortalGlobal = 0;
+  let despesasOperacionaisGlobal = 0;
+  let custoGarantiasGlobal = 0;
+  let custoTotalGlobal = 0;
+  let lucroLiquidoGlobal = 0;
+  let breakEvenGlobal = 0;
+  let regimeTributario =
+    pricingOptions?.taxConfig?.regime || "Parametrização Padrão";
+
+  const rows: CostCompositionRow[] = preliminary.map((p, idx) => {
+    const { item, calc, sim, qtd, chosenUnit, receitaItem } = p;
+    if (sim.taxBreakdown?.regime && idx === 0) {
+      regimeTributario = sim.taxBreakdown.regime;
+    }
+
+    const custoUnitarioAquisicao = Math.max(0, Number(item.custoFornecedor) || 0);
+    const freteUnitario = Math.max(0, Number(item.frete) || 0);
+    const seguroUnitario = Math.max(0, Number(item.seguroUnitario) || 0);
+    const entregaAdicionalUnitario = Math.max(0, Number(item.custoEntregaAdicional) || 0);
+
+    const impostoPerc = sim.taxBreakdown
+      ? sim.taxBreakdown.cargaTributariaEfetivaPerc
+      : calc.impostoPerc;
+    const impostoUnitario = Math.max(0, sim.impostoValorUnitario || 0);
+    const taxaPortalUnitario = Math.max(0, sim.portalValorUnitario || 0);
+    const despesaOpItemPct = Math.max(0, calc.despesaOperacionalPerc || 0);
+    const despesaOperacionalPerc = despesaOpItemPct + fixedPct;
+    const despesaOperacionalUnitario =
+      Math.max(0, sim.despesaOperacionalValorUnitario || 0) +
+      chosenUnit * (fixedPct / 100);
+
+    const shareWeight =
+      receitaTotalPrelim > 0
+        ? receitaItem / receitaTotalPrelim
+        : preliminary.length > 0
+          ? 1 / preliminary.length
+          : 0;
+    const garantiaItemTotal = totalGarantias * shareWeight;
+    const garantiaRateadaUnitario = qtd > 0 ? garantiaItemTotal / qtd : 0;
+
+    const custoTotalUnitario =
+      custoUnitarioAquisicao +
+      freteUnitario +
+      seguroUnitario +
+      entregaAdicionalUnitario +
+      impostoUnitario +
+      taxaPortalUnitario +
+      despesaOperacionalUnitario +
+      garantiaRateadaUnitario;
+
+    const directAndLogisticsUnit =
+      custoUnitarioAquisicao +
+      freteUnitario +
+      seguroUnitario +
+      entregaAdicionalUnitario +
+      garantiaRateadaUnitario;
+    const portalPerc = portalFeeConfig?.tipo === "percentual" ? Number(portalFeeConfig.valor) : 0;
+    const variableRateDenom = 1 - (impostoPerc + portalPerc + despesaOperacionalPerc) / 100;
+    const breakEvenUnitario =
+      variableRateDenom > 0.05
+        ? (directAndLogisticsUnit +
+            (portalFeeConfig?.tipo === "fixo"
+              ? Number(portalFeeConfig.valor) / Math.max(1, items.length) / qtd
+              : 0)) /
+          variableRateDenom
+        : Math.max(sim.breakEvenUnitario || 0, custoTotalUnitario);
+
+    const valorRefUnitario = Math.max(0, Number(item.valorRef) || 0);
+    const descontoSobreEditalPerc =
+      valorRefUnitario > 0 && chosenUnit > 0
+        ? ((valorRefUnitario - chosenUnit) / valorRefUnitario) * 100
+        : null;
+
+    const lucroLiquidoUnitario = chosenUnit - custoTotalUnitario;
+    const lucroLiquidoTotal = lucroLiquidoUnitario * qtd;
+    const margemLiquidaPerc =
+      chosenUnit > 0 ? (lucroLiquidoUnitario / chosenUnit) * 100 : 0;
+
+    let statusExequibilidade: CostCompositionRow["statusExequibilidade"] = "Exequível";
+    let alertaDetalhe: string | undefined;
+
+    if (chosenUnit > 0 && custoUnitarioAquisicao > 0 && lucroLiquidoUnitario <= 0) {
+      statusExequibilidade = "Inexequível / Deficitário";
+      alertaDetalhe = "Preço ofertado inferior ao custo total (margem negativa / prejuízo).";
+    } else if (valorRefUnitario > 0 && chosenUnit > valorRefUnitario) {
+      statusExequibilidade = "Inexequível / Deficitário";
+      alertaDetalhe = "Preço ofertado acima do valor máximo de referência do edital.";
+    } else if (valorRefUnitario > 0 && chosenUnit > 0 && chosenUnit < valorRefUnitario * 0.5) {
+      statusExequibilidade = "Atenção / Diligência (<50% Ref.)";
+      alertaDetalhe =
+        "Desconto acima de 50% do estimado (Art. 59, §4º, Lei nº 14.133/2021 — recomenda-se anexar notas/orçamentos comprobatórios).";
+    } else if (custoUnitarioAquisicao <= 0) {
+      statusExequibilidade = "Atenção / Diligência (<50% Ref.)";
+      alertaDetalhe = "Custo unitário de aquisição ainda não informado.";
+    }
+
+    receitaGlobal += receitaItem;
+    custoAquisicaoGlobal += custoUnitarioAquisicao * qtd;
+    freteSeguroGlobal +=
+      (freteUnitario + seguroUnitario + entregaAdicionalUnitario) * qtd;
+    impostosGlobal += impostoUnitario * qtd;
+    taxaPortalGlobal += taxaPortalUnitario * qtd;
+    despesasOperacionaisGlobal += despesaOperacionalUnitario * qtd;
+    custoGarantiasGlobal += garantiaItemTotal;
+    custoTotalGlobal += custoTotalUnitario * qtd;
+    lucroLiquidoGlobal += lucroLiquidoTotal;
+    breakEvenGlobal += breakEvenUnitario * qtd;
+
+    return {
+      itemId: item.id,
+      numero: item.numero,
+      descricao: item.descricao,
+      unidade: item.unidade || "UN",
+      qtd,
+      custoUnitarioAquisicao,
+      freteUnitario,
+      seguroUnitario,
+      entregaAdicionalUnitario,
+      impostoPerc,
+      impostoUnitario,
+      taxaPortalUnitario,
+      despesaOperacionalPerc,
+      despesaOperacionalUnitario,
+      garantiaRateadaUnitario,
+      custoTotalUnitario,
+      breakEvenUnitario,
+      precoOfertadoUnitario: chosenUnit,
+      valorRefUnitario,
+      descontoSobreEditalPerc,
+      lucroLiquidoUnitario,
+      lucroLiquidoTotal,
+      margemLiquidaPerc,
+      statusExequibilidade,
+      alertaDetalhe,
+    };
+  });
+
+  const margemLiquidaGlobalPerc =
+    receitaGlobal > 0 ? (lucroLiquidoGlobal / receitaGlobal) * 100 : 0;
+
+  return {
+    licitacaoId: tender.id,
+    numeroPregao: tender.numeroPregao,
+    orgao: tender.orgao,
+    regimeTributario,
+    receitaGlobal,
+    custoAquisicaoGlobal,
+    freteSeguroGlobal,
+    impostosGlobal,
+    taxaPortalGlobal,
+    despesasOperacionaisGlobal,
+    custoGarantiasGlobal,
+    custoTotalGlobal,
+    lucroLiquidoGlobal,
+    margemLiquidaGlobalPerc,
+    breakEvenGlobal,
+    itensExequiveis: rows.filter((r) => r.statusExequibilidade === "Exequível").length,
+    itensDiligencia: rows.filter(
+      (r) => r.statusExequibilidade === "Atenção / Diligência (<50% Ref.)"
+    ).length,
+    itensInexequiveis: rows.filter(
+      (r) => r.statusExequibilidade === "Inexequível / Deficitário"
+    ).length,
+    rows,
+  };
+}
+
+export interface AutomatedBidSuggestionResult {
+  suggestedUnitPrice: number;
+  floorUnitPrice: number | null;
+  targetRawUnitPrice: number;
+  travaPisoAtiva: boolean;
+  travaAtivada: boolean;
+  competitorBeatPossible: boolean;
+  marginAtSuggestedPerc: number | null;
+  statusLabel: string;
+  explanation: string;
+  queueSteps: Array<{
+    step: number;
+    lanceUnitario: number;
+    bateConcorrente: boolean;
+    atingePiso: boolean;
+  }>;
+}
+
+export const DEFAULT_ITEM_BIDDING_STRATEGY: ItemBiddingStrategy = {
+  modo: "cobrir_primeiro",
+  decrementoTipo: "fixo",
+  decrementoValor: 0.5,
+  intervaloSegundos: 5,
+  lanceInicialAlvo: undefined,
+  travaPisoAtiva: true,
+  ativo: false,
+};
+
+function round2(value: number): number {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+/**
+ * Motor determinístico de sugestão de lances do Robô da Sala de Disputa.
+ * Aplica regra rígida de piso mínimo rentável (impostos + taxa portal + custo fixo + margem mínima),
+ * ocultando detalhes financeiros quando activeRole === "tecnico".
+ */
+export function computeAutomatedBidSuggestion(params: {
+  item: TenderItem;
+  strategy?: Partial<ItemBiddingStrategy> | null;
+  activeRole: ActiveRole;
+  defaultTaxPerc: number;
+  defaultMarginPerc: number;
+  portalFee?: PortalFeeConfig;
+  totalItemsCount?: number;
+  custoFixoPerc?: number;
+  guaranteeCostUnit?: number;
+}): AutomatedBidSuggestionResult {
+  const {
+    item,
+    activeRole,
+    defaultTaxPerc,
+    defaultMarginPerc,
+    portalFee,
+    totalItemsCount = 1,
+    custoFixoPerc = 0,
+    guaranteeCostUnit = 0,
+  } = params;
+
+  const st: ItemBiddingStrategy = {
+    ...DEFAULT_ITEM_BIDDING_STRATEGY,
+    ...(params.strategy || {}),
+    ...(item.biddingStrategy || {}),
+    decrementoValor: Math.max(
+      0.01,
+      Number(
+        params.strategy?.decrementoValor ??
+          item.biddingStrategy?.decrementoValor ??
+          DEFAULT_ITEM_BIDDING_STRATEGY.decrementoValor
+      ) || 0.01
+    ),
+    intervaloSegundos: Math.max(
+      1,
+      Number(
+        params.strategy?.intervaloSegundos ??
+          item.biddingStrategy?.intervaloSegundos ??
+          DEFAULT_ITEM_BIDDING_STRATEGY.intervaloSegundos
+      ) || 5
+    ),
+    travaPisoAtiva:
+      params.strategy?.travaPisoAtiva ??
+      item.biddingStrategy?.travaPisoAtiva ??
+      true,
+  };
+
+  const resolvedPortalFee: PortalFeeConfig = portalFee || {
+    tipo: "isento",
+    valor: 0,
+    label: "Portal Isento de Taxa",
+  };
+
+  // Cálculo interno real usando papel financeiro para calcular trava de piso com exatidão
+  const internalPricing = calculateItemPricing(
+    item,
+    defaultTaxPerc,
+    defaultMarginPerc,
+    "admin",
+    resolvedPortalFee,
+    totalItemsCount
+  );
+
+  const qtd = Math.max(1, Number(item.qtd) || 1);
+  const fixedShare =
+    custoFixoPerc > 0
+      ? (internalPricing.precoMinimoUnitario * custoFixoPerc) / 100
+      : 0;
+  const rawFloor =
+    internalPricing.precoMinimoUnitario > 0
+      ? internalPricing.precoMinimoUnitario + fixedShare + guaranteeCostUnit
+      : 0;
+  const floorUnit = rawFloor > 0 ? round2(rawFloor) : 0;
+
+  const competitor = Number(item.concorrenteAtual) || 0;
+  const currentMine = Number(item.meuLanceAtual) || 0;
+  const valorRef = Number(item.valorRef) || 0;
+  const baseline =
+    competitor > 0
+      ? competitor
+      : currentMine > 0
+        ? currentMine
+        : Number(st.lanceInicialAlvo) > 0
+          ? Number(st.lanceInicialAlvo)
+          : valorRef > 0
+            ? valorRef
+            : round2(floorUnit * 1.15);
+
+  const stepAmount =
+    st.decrementoTipo === "percentual"
+      ? Math.max(0.01, round2((baseline * st.decrementoValor) / 100))
+      : round2(st.decrementoValor);
+
+  let targetRaw = baseline;
+  const mode: BiddingStrategyMode = st.modo;
+
+  if (mode === "cobrir_primeiro") {
+    targetRaw = competitor > 0 ? round2(competitor - stepAmount) : round2(baseline);
+  } else if (mode === "manter_top3") {
+    if (competitor > 0 && floorUnit > 0) {
+      // Mantém folga segura acima do 1º lugar caso cobrir fique muito próximo do piso
+      const top3Cap = round2(competitor + stepAmount * 2);
+      targetRaw =
+        currentMine > 0 && currentMine <= top3Cap
+          ? round2(Math.max(floorUnit, currentMine - stepAmount))
+          : top3Cap;
+    } else {
+      targetRaw = round2(baseline - stepAmount * 0.5);
+    }
+  } else if (mode === "agressivo_piso") {
+    if (floorUnit > 0 && competitor > floorUnit) {
+      const gap = competitor - floorUnit;
+      const aggressiveDrop = Math.max(stepAmount, round2(gap * 0.45));
+      targetRaw = round2(competitor - aggressiveDrop);
+    } else {
+      targetRaw = round2(baseline - stepAmount * 2);
+    }
+  } else {
+    // manual_assistido
+    targetRaw =
+      competitor > 0
+        ? round2(competitor - stepAmount)
+        : currentMine > 0
+          ? round2(currentMine)
+          : round2(baseline);
+  }
+
+  targetRaw = Math.max(0.01, targetRaw);
+
+  const hasFloor = floorUnit > 0;
+  const wouldBreachFloor = hasFloor && targetRaw < floorUnit;
+  const suggestedUnitPrice =
+    st.travaPisoAtiva && wouldBreachFloor ? floorUnit : targetRaw;
+  const travaAtivada = Boolean(st.travaPisoAtiva && wouldBreachFloor);
+
+  const simAtSuggested = simulateBidPrice(
+    item,
+    suggestedUnitPrice,
+    defaultTaxPerc,
+    defaultMarginPerc,
+    "admin",
+    resolvedPortalFee,
+    totalItemsCount
+  );
+
+  const competitorBeatPossible =
+    competitor <= 0 ? true : suggestedUnitPrice < competitor;
+
+  // Simula até 4 passos subsequentes da fila do robô respeitando a trava
+  const queueSteps: AutomatedBidSuggestionResult["queueSteps"] = [];
+  let cursor = baseline;
+  for (let i = 1; i <= 4; i += 1) {
+    const nextStepRaw = round2(Math.max(0.01, cursor - stepAmount * i));
+    const clamped =
+      st.travaPisoAtiva && hasFloor && nextStepRaw < floorUnit
+        ? floorUnit
+        : nextStepRaw;
+    if (queueSteps.length > 0 && queueSteps[queueSteps.length - 1].lanceUnitario === clamped) {
+      break;
+    }
+    queueSteps.push({
+      step: i,
+      lanceUnitario: clamped,
+      bateConcorrente: competitor <= 0 ? true : clamped < competitor,
+      atingePiso: hasFloor ? clamped <= floorUnit : false,
+    });
+    if (hasFloor && clamped <= floorUnit) break;
+  }
+
+  const hideFinancials = activeRole === "tecnico";
+  const statusLabel = travaAtivada
+    ? "Trava de Piso Ativada"
+    : !competitorBeatPossible && competitor > 0
+      ? "Concorrente abaixo do Piso"
+      : "Lance Seguro Sugerido";
+
+  let explanation = "";
+  if (travaAtivada) {
+    explanation = hideFinancials
+      ? "Trava rígida de piso mínimo ativada: o robô impediu redução abaixo do limite autorizado pela diretoria financeira."
+      : `Trava rígida ativada no piso de R$ ${floorUnit.toFixed(2)}/un (R$ ${(floorUnit * qtd).toFixed(2)} no lote). Cobrir R$ ${targetRaw.toFixed(2)} geraria prejuízo após impostos e taxas.`;
+  } else if (competitor > 0 && !competitorBeatPossible) {
+    explanation = hideFinancials
+      ? "Concorrente está abaixo do limite mínimo autorizado pela empresa."
+      : `Concorrente (R$ ${competitor.toFixed(2)}) está abaixo do seu piso mínimo rentável (R$ ${floorUnit.toFixed(2)}). Não recomendado cobrir.`;
+  } else {
+    explanation = hideFinancials
+      ? `Estratégia "${mode}" calculou próximo passo com margem operacional autorizada.`
+      : `Estratégia "${mode}" mantém margem estimada de ${simAtSuggested.margemEfetivaPerc.toFixed(1)}% acima dos custos e tributos.`;
+  }
+
+  return {
+    suggestedUnitPrice: round2(suggestedUnitPrice),
+    floorUnitPrice: hideFinancials ? null : hasFloor ? floorUnit : null,
+    targetRawUnitPrice: round2(targetRaw),
+    travaPisoAtiva: st.travaPisoAtiva,
+    travaAtivada,
+    competitorBeatPossible,
+    marginAtSuggestedPerc: hideFinancials
+      ? null
+      : Number(simAtSuggested.margemEfetivaPerc.toFixed(2)),
+    statusLabel,
+    explanation,
+    queueSteps,
+  };
+}
+
+
 

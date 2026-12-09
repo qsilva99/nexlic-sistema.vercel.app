@@ -14,9 +14,11 @@ import {
   EyeOff,
   FileSignature,
   FolderCheck,
+  Globe,
   ImagePlus,
   Info,
   KeyRound,
+  Link2,
   Loader2,
   Plus,
   RefreshCw,
@@ -46,6 +48,7 @@ import {
 import type {
   ActiveRole,
   AuditLog,
+  CompanyPortalConnection,
   CompanyProfile,
   CompanyTaxConfig,
   ComplianceDoc,
@@ -53,6 +56,7 @@ import type {
   EmpresaOption,
   GlobalParams,
   LegalRepresentative,
+  PortalAuthType,
   RbacUser,
   SimplesAnexo,
   SimplesFaixa,
@@ -314,6 +318,49 @@ export function CompanyView({
     }
     const next = reps.filter((r) => r.id !== repId);
     syncRepsWithCompany(next);
+  };
+
+  const portalConnections = useMemo<CompanyPortalConnection[]>(
+    () => company.portalConnections || [],
+    [company.portalConnections]
+  );
+
+  const handleAddPortalConnection = (preset?: { portal: string; urlPortal: string }) => {
+    const id =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `portal-${Date.now()}`;
+    const newConn: CompanyPortalConnection = {
+      id,
+      portal: preset?.portal || "Compras.gov.br",
+      ativo: true,
+      tipoAutenticacao: "certificado_a1",
+      operadorNome: company.representante || currentAuthUser.nome || "",
+      cpfOperador: company.cpfRepresentante || "",
+      validadeCertificado: "",
+      urlPortal: preset?.urlPortal || "https://www.gov.br/compras",
+      decrementoPadrao: 0.5,
+      margemSegurancaPerc: 8,
+      observacoes: "",
+    };
+    onUpdateCompany({ portalConnections: [...portalConnections, newConn] });
+    onNotifyToast?.(`Conexão com ${newConn.portal} adicionada ao perfil da empresa.`, "success");
+  };
+
+  const handleUpdatePortalConnection = (
+    connId: string,
+    patch: Partial<CompanyPortalConnection>
+  ) => {
+    onUpdateCompany({
+      portalConnections: portalConnections.map((c) => (c.id === connId ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const handleRemovePortalConnection = (connId: string) => {
+    onUpdateCompany({
+      portalConnections: portalConnections.filter((c) => c.id !== connId),
+    });
+    onNotifyToast?.("Conexão de portal removida.", "info");
   };
 
   const handleSignatureUpload = async (repId: string, e: ChangeEvent<HTMLInputElement>) => {
@@ -973,6 +1020,217 @@ export function CompanyView({
                 </div>
               ))}
             </div>
+          </div>
+
+          {/* CONEXÃO COM PORTAIS DE LICITAÇÃO */}
+          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-[#0077FF]" /> Conexão com Portais de Licitação
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Cadastre os portais onde a empresa opera, o preposto/operador autorizado, tipo de
+                  autenticação e parâmetros padrão de lance para a Sala de Disputa e Chat com o Pregoeiro.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleAddPortalConnection()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#00D4AA]" /> Adicionar Portal
+              </button>
+            </div>
+
+            {/* Atalhos rápidos dos 5 portais */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-bold text-slate-500 mr-1">Adicionar rápido:</span>
+              {[
+                { portal: "Compras.gov.br", urlPortal: "https://www.gov.br/compras" },
+                { portal: "BLL Compras", urlPortal: "https://bllcompras.com" },
+                { portal: "BNC", urlPortal: "https://bnc.org.br" },
+                { portal: "Licitanet", urlPortal: "https://licitanet.com.br" },
+                {
+                  portal: "Portal de Compras Públicas",
+                  urlPortal: "https://www.portaldecompraspublicas.com.br",
+                },
+              ].map((preset) => {
+                const exists = portalConnections.some(
+                  (c) => c.portal.toLowerCase() === preset.portal.toLowerCase()
+                );
+                return (
+                  <button
+                    key={preset.portal}
+                    type="button"
+                    disabled={exists}
+                    onClick={() => handleAddPortalConnection(preset)}
+                    className={`px-2.5 py-1 rounded-lg border font-bold transition ${
+                      exists
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-700 cursor-default"
+                        : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-blue-50 hover:border-blue-300 cursor-pointer"
+                    }`}
+                  >
+                    {exists ? `✓ ${preset.portal}` : `+ ${preset.portal}`}
+                  </button>
+                );
+              })}
+            </div>
+
+            {portalConnections.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                Nenhum portal configurado ainda. Use os botões acima para vincular{" "}
+                <strong>Compras.gov.br</strong>, <strong>BLL</strong>, <strong>BNC</strong>,{" "}
+                <strong>Licitanet</strong> ou <strong>Portal de Compras Públicas</strong>.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {portalConnections.map((conn) => (
+                  <div
+                    key={conn.id}
+                    className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Link2 className="w-3.5 h-3.5 text-[#005FCC] shrink-0" />
+                        <input
+                          type="text"
+                          value={conn.portal}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, { portal: e.target.value })
+                          }
+                          placeholder="Nome do Portal"
+                          className="font-bold text-slate-900 bg-white px-2.5 py-1 rounded-lg border border-slate-300 w-44"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={conn.ativo}
+                            onChange={(e) =>
+                              handleUpdatePortalConnection(conn.id, { ativo: e.target.checked })
+                            }
+                            className="rounded border-slate-300 text-[#0077FF]"
+                          />
+                          <span className={conn.ativo ? "text-emerald-700" : "text-slate-500"}>
+                            {conn.ativo ? "Ativo" : "Inativo"}
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePortalConnection(conn.id)}
+                          className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          title="Remover conexão do portal"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">
+                          Operador / Preposto
+                        </label>
+                        <input
+                          type="text"
+                          value={conn.operadorNome}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, { operadorNome: e.target.value })
+                          }
+                          placeholder="Nome do operador na disputa"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">
+                          Autenticação
+                        </label>
+                        <select
+                          value={conn.tipoAutenticacao}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, {
+                              tipoAutenticacao: e.target.value as PortalAuthType,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                        >
+                          <option value="certificado_a1">Certificado Digital A1</option>
+                          <option value="certificado_a3">Certificado Token A3</option>
+                          <option value="govbr_senha">Gov.br (Prata/Ouro)</option>
+                          <option value="acesso_portal">Usuário & Senha do Portal</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">
+                          Validade do Certificado / Acesso
+                        </label>
+                        <input
+                          type="date"
+                          value={conn.validadeCertificado || ""}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, {
+                              validadeCertificado: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">
+                          URL de Acesso Rápido
+                        </label>
+                        <input
+                          type="url"
+                          value={conn.urlPortal || ""}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, { urlPortal: e.target.value })
+                          }
+                          placeholder="https://..."
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">
+                          Decremento Padrão (R$)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0.01}
+                          value={conn.decrementoPadrao ?? 0.5}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, {
+                              decrementoPadrao: Math.max(0.01, Number(e.target.value) || 0.01),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-600 mb-1">
+                          Margem de Segurança (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={0}
+                          max={60}
+                          value={conn.margemSegurancaPerc ?? 8}
+                          onChange={(e) =>
+                            handleUpdatePortalConnection(conn.id, {
+                              margemSegurancaPerc: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

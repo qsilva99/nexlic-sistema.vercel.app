@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
 
-export const AI_TIMEOUT_MS = 120 * 1000;
+export const AI_TIMEOUT_MS = 90 * 1000;
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite";
@@ -204,13 +204,13 @@ function mapFinalGeminiError(err: unknown, modelName: string): AiModelError {
   if (isRateLimitError(err)) {
     return new AiModelError(
       429,
-      "Limite temporário de requisições da IA atingido (cota Gemini). Aguarde alguns segundos e tente novamente."
+      "Cota temporária da IA Gemini esgotada (HTTP 429). Aguarde instantes ou utilize uma chave com faturamento ativo em Settings > Secrets."
     );
   }
   if (isInvalidArgumentError(err)) {
     return new AiModelError(
       400,
-      "O documento ou texto enviado não pôde ser interpretado pela IA (PDF protegido por senha, corrompido ou muito extenso). Tente enviar um PDF menor ou colar os trechos principais."
+      "O documento ou texto enviado não pôde ser interpretado (PDF protegido por senha, escaneado sem texto ou muito extenso). Tente dividir o PDF ou colar os trechos principais."
     );
   }
   const rawMsg = err instanceof Error ? err.message : String(err);
@@ -254,7 +254,7 @@ export async function generateModelWithTimeoutAndFallback(
   const targetPrimary = params.forceModel || primary;
   const timeoutMs = params.timeoutMs ?? AI_TIMEOUT_MS;
 
-  const invokeModel = async (modelName: string): Promise<{ text: string; modelUsed: string }> => {
+  const invokeModelOnce = async (modelName: string): Promise<{ text: string; modelUsed: string }> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
@@ -262,7 +262,9 @@ export async function generateModelWithTimeoutAndFallback(
           reject(
             new AiModelError(
               504,
-              `A IA demorou demais (${Math.round(timeoutMs / 1000)}s no modelo ${modelName}); envie um PDF menor ou só o texto principal`
+              `IA lenta: o modelo ${modelName} excedeu o tempo limite de ${Math.round(
+                timeoutMs / 1000
+              )}s. Tente novamente ou envie menos páginas/trechos principais.`
             )
           );
         }, timeoutMs);
@@ -286,6 +288,19 @@ export async function generateModelWithTimeoutAndFallback(
       };
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  };
+
+  // 1 retentativa rápida em erro temporário de rede/5xx antes de trocar de modelo
+  const invokeModel = async (modelName: string): Promise<{ text: string; modelUsed: string }> => {
+    try {
+      return await invokeModelOnce(modelName);
+    } catch (firstErr) {
+      if (isTransientUpstreamAiError(firstErr)) {
+        await new Promise((r) => setTimeout(r, 700));
+        return await invokeModelOnce(modelName);
+      }
+      throw firstErr;
     }
   };
 

@@ -156,14 +156,155 @@ export function computeOpportunityDeadline(
   };
 }
 
+export const PROCUREMENT_SYNONYMS_GROUPS: string[][] = [
+  [
+    "material de expediente",
+    "papelaria",
+    "suprimentos de escritorio",
+    "papel a4",
+    "caneta",
+    "grampeador",
+    "pasta arquivo",
+    "envelope",
+    "caderno",
+  ],
+  [
+    "material de limpeza",
+    "higiene e limpeza",
+    "saneantes",
+    "detergente",
+    "desinfetante",
+    "agua sanitaria",
+    "sabao",
+    "alcool 70",
+    "papel higienico",
+    "papel toalha",
+  ],
+  [
+    "informatica",
+    "tecnologia da informacao",
+    "hardware",
+    "computador",
+    "notebook",
+    "desktop",
+    "impressora",
+    "toner",
+    "cartucho",
+    "ssd",
+    "monitor",
+    "perifericos",
+  ],
+  [
+    "mobiliario",
+    "moveis de escritorio",
+    "moveis escolares",
+    "cadeira giratoria",
+    "mesa escritorio",
+    "armario aco",
+    "estante",
+    "longarina",
+  ],
+  [
+    "alimentacao",
+    "generos alimenticios",
+    "merenda escolar",
+    "cesta basica",
+    "coffee break",
+    "kit lanche",
+    "panificacao",
+  ],
+  [
+    "epi",
+    "equipamento de protecao individual",
+    "seguranca do trabalho",
+    "luva",
+    "capacete",
+    "bota seguranca",
+    "oculos protecao",
+    "mascara",
+  ],
+  [
+    "medico hospitalar",
+    "material hospitalar",
+    "insumos hospitalares",
+    "enfermagem",
+    "medicamentos",
+    "seringa",
+    "luva procedimento",
+    "curativo",
+    "reagente",
+  ],
+  [
+    "manutencao predial",
+    "servicos de engenharia",
+    "reforma",
+    "pintura",
+    "eletrica",
+    "hidraulica",
+    "ar condicionado",
+    "climatizacao",
+  ],
+  [
+    "veiculos",
+    "pecas automotivas",
+    "pneus",
+    "lubrificantes",
+    "manutencao veicular",
+    "frota",
+  ],
+  [
+    "uniformes",
+    "vestuario",
+    "confeccao",
+    "camiseta",
+    "jaleco",
+    "fardamento",
+  ],
+];
+
+export function expandSingleTermSynonyms(rawTerm: string): string[] {
+  const norm = normalizeRadarText(rawTerm);
+  if (!norm) return [];
+  const results = new Set<string>([norm]);
+  for (const group of PROCUREMENT_SYNONYMS_GROUPS) {
+    const matchedGroup = group.some(
+      (entry) =>
+        entry === norm ||
+        (norm.length >= 4 && entry.includes(norm)) ||
+        (entry.length >= 4 && norm.includes(entry))
+    );
+    if (matchedGroup) {
+      for (const entry of group) {
+        results.add(entry);
+      }
+    }
+  }
+  return Array.from(results);
+}
+
+export function expandRadarKeywordsWithSynonyms(
+  terms: string[]
+): Array<{ original: string; expandedTerms: string[] }> {
+  return terms
+    .map((t) => String(t || "").trim())
+    .filter(Boolean)
+    .map((original) => {
+      const norm = normalizeRadarText(original);
+      const expanded = expandSingleTermSynonyms(original).filter((e) => e !== norm);
+      return { original, expandedTerms: expanded };
+    });
+}
+
 export function evaluateOpportunityCompatibility(
   op: RadarOpportunity,
   inventory: InventoryItem[] = [],
   suppliers: Supplier[] = [],
   activeKeywords: RadarKeyword[] = [],
   portalFees: PortalFee[] = [],
-  detectedPortal?: string
+  detectedPortal?: string,
+  options?: { expandSynonyms?: boolean }
 ): OpportunityCompatibilityResult {
+  const expandSynonyms = Boolean(options?.expandSynonyms);
   const haystack = normalizeRadarText(
     `${op.objeto} ${op.informacaoComplementar || ""} ${op.categoria} ${op.orgao}`
   );
@@ -206,8 +347,18 @@ export function evaluateOpportunityCompatibility(
   for (const kw of activeKeywords) {
     if (!kw.ativo) continue;
     const needle = normalizeRadarText(kw.termo);
-    if (needle && haystack.includes(needle)) {
+    if (!needle) continue;
+    if (haystack.includes(needle)) {
       matchedKeywords.push(kw.termo);
+      continue;
+    }
+    if (expandSynonyms) {
+      const synHit = expandSingleTermSynonyms(kw.termo).find(
+        (syn) => syn !== needle && haystack.includes(syn)
+      );
+      if (synHit) {
+        matchedKeywords.push(`${kw.termo} (~${synHit})`);
+      }
     }
   }
 
