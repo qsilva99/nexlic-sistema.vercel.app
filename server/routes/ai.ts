@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { Type } from "@google/genai";
 import { requireAuth, requireFinanceiroOrAdmin } from "../middleware/auth.ts";
@@ -16,7 +17,13 @@ import {
   getOfferAnalysisJobForUser,
 } from "../services/offerAnalyzerJobs.ts";
 import { extractPdfInfoAndText } from "../services/pdfExtractor.ts";
+import { resolveAuthorizedEmpresaId } from "../services/tenant.ts";
+import {
+  buildAiLearnedPreferences,
+  extractLearningTokens,
+} from "../../src/lib/aiTriageLearningCore.ts";
 import { todayLocalISO } from "../../src/lib/dates.ts";
+import type { RadarTriageFeedbackEntry } from "../../src/types.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
 export function createAiRouter(): Router {
@@ -1741,6 +1748,249 @@ ${JSON.stringify(pairs)}`,
       const msg =
         error instanceof Error ? error.message : "Erro ao comparar descrições Edital × Portal.";
       res.status(status).json({ error: msg });
+    }
+  });
+
+  // Aprendizado por Clique no Radar ("IA que aprende com cada clique")
+  const mapClickLearningRows = (rows: unknown[]): RadarTriageFeedbackEntry[] =>
+    rows.map((row) => {
+      const r = (row && typeof row === "object" ? row : {}) as Record<string, unknown>;
+      return {
+        id: String(r.id || ""),
+        opportunityKey: String(r.opportunity_key || ""),
+        decision: r.decisao === "reject" ? "reject" : "approve",
+        reason: r.motivo_rejeicao ? String(r.motivo_rejeicao) : undefined,
+        objeto: String(r.objeto || ""),
+        orgao: String(r.orgao || ""),
+        uf: String(r.uf || ""),
+        valorEstimado: Number(r.valor_estimado) || 0,
+        tokens: Array.isArray(r.tokens) ? r.tokens.map(String) : [],
+        createdBy: String(r.autor_nome || "Equipe"),
+        createdAt: String(r.criado_em || new Date().toISOString()),
+      };
+    });
+
+  router.get("/ai/click-learning", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const tenant = await resolveAuthorizedEmpresaId(req, req.query.empresaId);
+      if (!tenant.ok) {
+        res.status(tenant.status).json({ error: tenant.error });
+        return;
+      }
+      if (!req.supabaseClient) {
+        res.status(503).json({ error: "Cliente Supabase autenticado indisponível." });
+        return;
+      }
+
+      const limit = Math.min(250, Math.max(1, Number(req.query.limit) || 200));
+      const { data, error } = await req.supabaseClient
+        .from("radar_triage_feedback")
+        .select("*")
+        .eq("empresa_id", tenant.empresaId)
+        .order("criado_em", { ascending: false })
+        .limit(limit);
+
+      if (error) {
+        res.status(503).json({
+          error: `Falha ao consultar aprendizado do Radar no Supabase: ${error.message}`,
+        });
+        return;
+      }
+
+      const entries = mapClickLearningRows(Array.isArray(data) ? data : []);
+      const learned = buildAiLearnedPreferences(entries);
+
+      res.json({
+        ok: true,
+        empresaId: tenant.empresaId,
+        entries,
+        learned,
+      });
+    } catch (error) {
+      res.status(500).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : "Erro interno ao consultar aprendizado de triagem da IA.",
+      });
+    }
+  });
+
+  router.post("/ai/click-learning", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const tenant = await resolveAuthorizedEmpresaId(req, body.empresaId ?? req.query.empresaId);
+      if (!tenant.ok) {
+        res.status(tenant.status).json({ error: tenant.error });
+        return;
+      }
+      if (!req.supabaseClient) {
+        res.status(503).json({ error: "Cliente Supabase autenticado indisponível." });
+        return;
+      }
+
+      const opportunityKey = String(body.opportunityKey || body.opportunity_key || "")
+        .trim()
+        .slice(0, 220);
+      const rawDecision = String(body.decision || body.decisao || "")
+        .trim()
+        .toLowerCase();
+
+      if (!opportunityKey) {
+        res.status(400).json({ error: "Informe opportunityKey para registrar a decisão de triagem." });
+        return;
+      }
+      if (rawDecision !== "approve" && rawDecision !== "reject") {
+        res.status(400).json({ error: "Informe decision válido: 'approve' ou 'reject'." });
+        return;
+      }
+
+      const objeto = String(body.objeto || "").trim().slice(0, 600);
+      const orgao = String(body.orgao || "").trim().slice(0, 300);
+      const uf = String(body.uf || "").trim().toUpperCase().slice(0, 2);
+      const valorEstimado = Math.max(0, Number(body.valorEstimado ?? body.valor_estimado ?? 0) || 0);
+      const motivoRejeicao =
+        rawDecision === "reject"
+          ? String(body.reason || body.motivoRejeicao || body.motivo_rejeicao || "Fora do ramo")
+              .trim()
+              .slice(0, 120)
+          : "";
+      const rawTokens = Array.isArray(body.tokens)
+        ? body.tokens.map((t) => String(t).trim().toLowerCase()).filter((t) => t.length >= 3).slice(0, 20)
+        : [];
+      const tokens =
+        rawTokens.length > 0
+          ? rawTokens
+          : extractLearningTokens(`${objeto} ${String(body.informacaoComplementar || "")} ${orgao}`);
+
+      const { data: existingRow } = await req.supabaseClient
+        .from("radar_triage_feedback")
+        .select("id")
+        .eq("empresa_id", tenant.empresaId)
+        .eq("opportunity_key", opportunityKey)
+        .maybeSingle();
+
+      const nowIso = new Date().toISOString();
+      const recordId =
+        existingRow && typeof existingRow.id === "string" && existingRow.id
+          ? existingRow.id
+          : typeof body.id === "string" && body.id.trim()
+            ? body.id.trim().slice(0, 120)
+            : crypto.randomUUID();
+
+      const { data: savedRow, error: saveErr } = await req.supabaseClient
+        .from("radar_triage_feedback")
+        .upsert({
+          id: recordId,
+          empresa_id: tenant.empresaId,
+          opportunity_key: opportunityKey,
+          decisao: rawDecision,
+          motivo_rejeicao: motivoRejeicao,
+          objeto,
+          orgao,
+          uf,
+          valor_estimado: valorEstimado,
+          tokens,
+          autor_id: req.authUser?.sub || "",
+          autor_nome: req.authUser?.nome || "Equipe",
+          criado_em: nowIso,
+          atualizado_em: nowIso,
+        })
+        .select("*")
+        .single();
+
+      if (saveErr) {
+        res.status(503).json({
+          error: `Falha ao persistir feedback de triagem no Supabase: ${saveErr.message}`,
+        });
+        return;
+      }
+
+      const { data: allRows } = await req.supabaseClient
+        .from("radar_triage_feedback")
+        .select("*")
+        .eq("empresa_id", tenant.empresaId)
+        .order("criado_em", { ascending: false })
+        .limit(200);
+
+      const entries = mapClickLearningRows(Array.isArray(allRows) ? allRows : savedRow ? [savedRow] : []);
+      const learned = buildAiLearnedPreferences(entries);
+
+      res.status(existingRow ? 200 : 201).json({
+        ok: true,
+        empresaId: tenant.empresaId,
+        entry: mapClickLearningRows(savedRow ? [savedRow] : [])[0],
+        entries,
+        learned,
+      });
+    } catch (error) {
+      res.status(500).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : "Erro interno ao salvar aprendizado de triagem da IA.",
+      });
+    }
+  });
+
+  router.delete("/ai/click-learning", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const tenant = await resolveAuthorizedEmpresaId(req, req.query.empresaId ?? body.empresaId);
+      if (!tenant.ok) {
+        res.status(tenant.status).json({ error: tenant.error });
+        return;
+      }
+      if (!req.supabaseClient) {
+        res.status(503).json({ error: "Cliente Supabase autenticado indisponível." });
+        return;
+      }
+
+      const opportunityKey = String(req.query.opportunityKey || body.opportunityKey || "").trim();
+      const entryId = String(req.query.id || body.id || "").trim();
+
+      let delQuery = req.supabaseClient
+        .from("radar_triage_feedback")
+        .delete()
+        .eq("empresa_id", tenant.empresaId);
+
+      if (entryId) {
+        delQuery = delQuery.eq("id", entryId);
+      } else if (opportunityKey) {
+        delQuery = delQuery.eq("opportunity_key", opportunityKey);
+      }
+
+      const { error: delErr } = await delQuery;
+      if (delErr) {
+        res.status(503).json({
+          error: `Falha ao remover feedback de triagem: ${delErr.message}`,
+        });
+        return;
+      }
+
+      const { data: remainingRows } = await req.supabaseClient
+        .from("radar_triage_feedback")
+        .select("*")
+        .eq("empresa_id", tenant.empresaId)
+        .order("criado_em", { ascending: false })
+        .limit(200);
+
+      const entries = mapClickLearningRows(Array.isArray(remainingRows) ? remainingRows : []);
+      const learned = buildAiLearnedPreferences(entries);
+
+      res.json({
+        ok: true,
+        empresaId: tenant.empresaId,
+        entries,
+        learned,
+      });
+    } catch (error) {
+      res.status(500).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : "Erro interno ao limpar aprendizado de triagem da IA.",
+      });
     }
   });
 

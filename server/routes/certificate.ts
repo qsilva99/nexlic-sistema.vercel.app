@@ -13,7 +13,16 @@ export function createCertificateRouter(): Router {
     requireAuth,
     requireFinanceiroOrAdmin,
     (_req: AuthenticatedRequest, res) => {
-      res.json({ certificate: readStoredCertMeta() });
+      try {
+        res.json({ certificate: readStoredCertMeta() });
+      } catch (err) {
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? `Erro ao consultar certificado armazenado: ${err.message}`
+              : "Erro ao consultar status do certificado.",
+        });
+      }
     }
   );
 
@@ -103,8 +112,17 @@ export function createCertificateRouter(): Router {
     requireAuth,
     requireFinanceiroOrAdmin,
     (_req: AuthenticatedRequest, res) => {
-      writeStoredCertMeta(null);
-      res.json({ ok: true });
+      try {
+        writeStoredCertMeta(null);
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? `Erro ao remover metadados do certificado: ${err.message}`
+              : "Erro ao remover certificado.",
+        });
+      }
     }
   );
 

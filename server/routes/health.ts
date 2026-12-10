@@ -6,7 +6,12 @@ import {
   MISSING_SUPABASE_SECRETS_MSG,
   type SupabaseHealthDiag,
 } from "../middleware/auth.ts";
-import { probeGeminiHealthWithCache, type GeminiHealthProbeResult } from "../services/gemini.ts";
+import {
+  getConfiguredGeminiModels,
+  probeGeminiHealthWithCache,
+  type GeminiHealthProbeResult,
+} from "../services/gemini.ts";
+import { getExternalAlertChannelStatus } from "../services/externalAlerts.ts";
 
 const DEEP_HEALTH_CACHE_TTL_MS = 60 * 1000;
 const HEALTH_PROBE_BUDGET_MS = 3500;
@@ -21,6 +26,7 @@ interface DeepHealthPayload {
   aiConfigured: boolean;
   aiAvailable: boolean;
   geminiModel: string;
+  geminiFallbackModel: string;
   geminiReachable: boolean;
   geminiUsedFallback: boolean;
   geminiError?: string;
@@ -28,6 +34,7 @@ interface DeepHealthPayload {
   supabaseUrlConfigured: boolean;
   supabaseAnonKeyConfigured: boolean;
   supabaseKeyDiagnostics: SupabaseHealthDiag;
+  externalAlerts?: ReturnType<typeof getExternalAlertChannelStatus>;
   missingEnvVars: string[];
   checkedAt: string;
   message?: string;
@@ -95,9 +102,10 @@ async function computeDeepHealth(): Promise<DeepHealthPayload> {
       checkedAt: nowIso,
     },
   };
+  const configuredModels = getConfiguredGeminiModels();
   const fallbackGeminiDiag: GeminiHealthProbeResult = {
     geminiReachable: snap.hasGeminiKey,
-    geminiModel: String(process.env.GEMINI_MODEL || "gemini-4-hydrogen"),
+    geminiModel: configuredModels.primary,
     usedFallback: false,
     checkedAt: nowIso,
     ...(snap.hasGeminiKey
@@ -151,6 +159,7 @@ async function computeDeepHealth(): Promise<DeepHealthPayload> {
     aiConfigured: snap.hasGeminiKey,
     aiAvailable,
     geminiModel: geminiHealth.geminiModel,
+    geminiFallbackModel: configuredModels.fallback,
     geminiReachable: geminiHealth.geminiReachable,
     geminiUsedFallback: geminiHealth.usedFallback,
     ...(geminiHealth.geminiError ? { geminiError: geminiHealth.geminiError } : {}),
@@ -158,6 +167,7 @@ async function computeDeepHealth(): Promise<DeepHealthPayload> {
     supabaseUrlConfigured: snap.hasSupabaseUrl,
     supabaseAnonKeyConfigured: snap.hasSupabaseAnonKey,
     supabaseKeyDiagnostics,
+    externalAlerts: getExternalAlertChannelStatus(),
     missingEnvVars: snap.missingEnvVars,
     checkedAt: new Date().toISOString(),
     message:
@@ -212,6 +222,7 @@ export function createHealthRouter(): Router {
       },
       bankWebhookSecretConfigured: Boolean(String(process.env.BANK_WEBHOOK_SECRET || "").trim()),
       initialAdminEmailConfigured: Boolean(String(process.env.INITIAL_ADMIN_EMAIL || "").trim()),
+      externalAlerts: getExternalAlertChannelStatus(),
       checkedAt: new Date().toISOString(),
     });
   });

@@ -53,12 +53,13 @@ export function createSearchRouter(): Router {
   const router = Router();
 
   router.get("/search", requireAuth, async (req: AuthenticatedRequest, res) => {
-    const rawQ = typeof req.query.q === "string" ? req.query.q : "";
-    const term = sanitizeSearchFilterTerm(rawQ);
-    if (term.length < 2) {
-      res.json({ query: term, results: [] });
-      return;
-    }
+    try {
+      const rawQ = typeof req.query.q === "string" ? req.query.q : "";
+      const term = sanitizeSearchFilterTerm(rawQ);
+      if (term.length < 2) {
+        res.json({ query: term, results: [] });
+        return;
+      }
 
     const supabase = req.supabaseClient;
     const empresaId =
@@ -250,7 +251,15 @@ export function createSearchRouter(): Router {
       if (results.length >= 30) break;
     }
 
-    res.json({ query: term, results });
+      res.json({ query: term, results });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? `Erro na busca global: ${err.message}`
+            : "Erro interno ao executar busca global.",
+      });
+    }
   });
 
   return router;

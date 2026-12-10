@@ -29,6 +29,7 @@ import { createSystemCheckRouter } from "./server/routes/systemCheck.ts";
 import { createConnectorsRouter } from "./server/routes/connectors.ts";
 import { createNotificationsRouter } from "./server/routes/notifications.ts";
 import { createWebhooksRouter } from "./server/routes/webhooks.ts";
+import { createBiddingRouter } from "./server/routes/bidding.ts";
 import type { AuthenticatedRequest } from "./server/types.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -43,6 +44,8 @@ const UPLOAD_JSON_PATHS = new Set([
   "/api/read-compliance-doc",
   "/api/tender/extract-requirements",
   "/api/offer-analyzer/analyze",
+  "/api/edital/ask",
+  "/api/ai/ask-edital",
   "/api/certificate/inspect",
 ]);
 
@@ -93,11 +96,12 @@ async function startServer() {
     "/webhooks/bank-pix",
   ]);
   app.use("/api", (req, res, next) => {
-    if (PUBLIC_API_PATHS.has(req.path)) {
+    const cleanPath = (req.path || "").replace(/\/+$/, "") || "/";
+    if (PUBLIC_API_PATHS.has(cleanPath)) {
       next();
       return;
     }
-    if (req.path.replace(/\/+$/, "") === "/system-check/run") {
+    if (cleanPath === "/system-check/run") {
       // createSystemCheckRouter retorna diagnóstico JSON das variáveis caso Supabase Secrets estejam incompletos,
       // e aplica requireAuth + requireAdmin estritos assim que estiverem configurados.
       next();
@@ -116,6 +120,7 @@ async function startServer() {
   app.use("/api", createReceitaRouter());
   app.use("/api", createConnectorsRouter());
   app.use("/api", createNotificationsRouter());
+  app.use("/api", createBiddingRouter());
   app.use("/api", createSearchRouter());
   app.use("/api", createSystemCheckRouter());
 

@@ -167,7 +167,15 @@ async function dispatchExternalEdgeAlertIdempotent(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: String(Deno.env.get("ALERT_EMAIL_FROM") || "NEXLIC Alertas <alertas@nexlic.com.br>"),
+          from:
+            String(
+              Deno.env.get("RESEND_FROM") ||
+                Deno.env.get("ALERT_EMAIL_FROM") ||
+                Deno.env.get("SMTP_FROM") ||
+                ""
+            )
+              .trim()
+              .replace(/^["'`]+|["'`]+$/g, "") || "NEXLIC Alertas <alertas@nexlic.com.br>",
           to: recipients,
           subject: `[NEXLIC • ${params.severity}] ${safeTitle}`,
           text: `${safeTitle}\n\nMódulo: ${params.modulo}${

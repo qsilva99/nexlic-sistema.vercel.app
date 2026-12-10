@@ -57,9 +57,9 @@ export function createRobotRouter(): Router {
       }
 
       const edgeUrl = `${sbCfg.url.replace(/\/+$/, "")}/functions/v1/nexlic-robot-runner`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 25000);
       try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 25000);
         const upstreamRes = await fetch(edgeUrl, {
           method: "POST",
           headers: {
@@ -69,7 +69,6 @@ export function createRobotRouter(): Router {
           body: JSON.stringify({ trigger: "manual_admin_diagnostico" }),
           signal: controller.signal,
         });
-        clearTimeout(timeout);
 
         const rawText = await upstreamRes.text();
         let parsedBody: Record<string, unknown> | null = null;
@@ -104,6 +103,8 @@ export function createRobotRouter(): Router {
               : err.message
             : "Falha ao chamar a Edge Function nexlic-robot-runner.";
         res.status(502).json({ ok: false, error: msg });
+      } finally {
+        clearTimeout(timeout);
       }
     }
   );
@@ -130,9 +131,9 @@ export function createRobotRouter(): Router {
     const filesUrl = `https://pncp.gov.br/api/pncp/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}/arquivos`;
     const atasUrl = `https://pncp.gov.br/api/consulta/v1/orgaos/${parsed.cnpj}/compras/${parsed.ano}/${parsed.seq}/atas`;
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
       const [compraRes, filesRes, atasRes] = await Promise.all([
         fetch(baseCompraUrl, { headers: { Accept: "application/json" }, signal: controller.signal }),
         fetch(filesUrl, { headers: { Accept: "application/json" }, signal: controller.signal }).catch(
@@ -142,7 +143,6 @@ export function createRobotRouter(): Router {
           () => null
         ),
       ]);
-      clearTimeout(timeout);
 
       if (!compraRes.ok) {
         res.status(compraRes.status === 404 ? 404 : 502).json({
@@ -220,6 +220,8 @@ export function createRobotRouter(): Router {
           ? error.message
           : "Falha ao consultar snapshot de monitoramento no PNCP.";
       res.status(502).json({ error: msg });
+    } finally {
+      clearTimeout(timeout);
     }
   });
 

@@ -1,3 +1,5 @@
+import crypto from "crypto";
+import nodemailer from "nodemailer";
 import { cleanSecretInput } from "../../src/lib/supabaseDiagnostics.ts";
 import { createAdminSupabaseClient } from "../middleware/auth.ts";
 
@@ -17,9 +19,25 @@ export interface ExternalAlertPayload {
 export interface ExternalAlertChannelStatus {
   webhookConfigured: boolean;
   emailConfigured: boolean;
+  resendConfigured: boolean;
+  smtpConfigured: boolean;
   anyConfigured: boolean;
   providerSummary: string;
+  channels: {
+    webhook: { configured: boolean; label: string };
+    resend: { configured: boolean; label: string; recipientsCount: number };
+    smtp: {
+      configured: boolean;
+      label: string;
+      host?: string;
+      port?: number;
+      secure?: boolean;
+      recipientsCount: number;
+    };
+  };
 }
+
+export type ChannelDeliveryState = "sent" | "not_configured" | "failed" | "standby";
 
 export interface ExternalAlertDispatchResult {
   ok: boolean;
@@ -32,11 +50,58 @@ export interface ExternalAlertDispatchResult {
     webhook: "sent" | "not_configured" | "failed";
     email: "sent" | "not_configured" | "failed";
   };
+  channelsDetail?: {
+    webhook: ChannelDeliveryState;
+    resend: ChannelDeliveryState;
+    smtp: ChannelDeliveryState;
+  };
   message: string;
 }
 
+export interface SmtpMailMessage {
+  from: string;
+  to: string[];
+  subject: string;
+  text: string;
+}
+
+export type SmtpSendFn = (
+  config: {
+    host: string;
+    port: number;
+    secure: boolean;
+    user?: string;
+    pass?: string;
+  },
+  mail: SmtpMailMessage
+) => Promise<void>;
+
 const DEFAULT_EMPRESA_ID = "00000000-0000-0000-0000-000000000001";
 const inMemorySentDedupKeys = new Set<string>();
+
+const defaultSmtpSender: SmtpSendFn = async (cfg, mail) => {
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    ...(cfg.user ? { auth: { user: cfg.user, pass: cfg.pass || "" } } : {}),
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+  });
+  await transporter.sendMail({
+    from: mail.from,
+    to: mail.to.join(", "),
+    subject: mail.subject,
+    text: mail.text,
+  });
+};
+
+let activeSmtpSender: SmtpSendFn = defaultSmtpSender;
+
+export function setSmtpSenderForTest(fn: SmtpSendFn | null): void {
+  activeSmtpSender = fn || defaultSmtpSender;
+}
 
 function sanitizeAlertText(raw: string): string {
   return String(raw || "")
@@ -46,10 +111,18 @@ function sanitizeAlertText(raw: string): string {
     .trim();
 }
 
+function cleanPlainEnvText(raw: string | undefined): string {
+  return String(raw || "")
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .replace(/^['"]+|['"]+$/g, "")
+    .trim();
+}
+
 function getExternalEnvConfig() {
   const webhookUrl = cleanSecretInput(process.env.ALERT_WEBHOOK_URL);
   const resendApiKey = cleanSecretInput(process.env.RESEND_API_KEY);
-  const emailToRaw = cleanSecretInput(process.env.ALERT_EMAIL_TO);
+  const emailToRaw = cleanPlainEnvText(process.env.ALERT_EMAIL_TO);
   const emailRecipients = emailToRaw
     .split(/[;,]/)
     .map((e) => e.trim())
@@ -65,30 +138,102 @@ function getExternalEnvConfig() {
     }
   })();
 
-  const emailFrom =
-    cleanSecretInput(process.env.ALERT_EMAIL_FROM) || "NEXLIC Alertas <alertas@nexlic.com.br>";
+  const resendFrom =
+    cleanPlainEnvText(process.env.RESEND_FROM) ||
+    cleanPlainEnvText(process.env.ALERT_EMAIL_FROM) ||
+    cleanPlainEnvText(process.env.SMTP_FROM) ||
+    "NEXLIC Alertas <alertas@nexlic.com.br>";
+
+  const smtpHost = cleanSecretInput(process.env.SMTP_HOST);
+  const rawPort = cleanSecretInput(process.env.SMTP_PORT);
+  const parsedPort = rawPort ? Number(rawPort) : 587;
+  const smtpPortValid = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
+  const smtpPort = smtpPortValid ? parsedPort : 587;
+  const rawSecure = cleanSecretInput(process.env.SMTP_SECURE).toLowerCase();
+  const smtpSecure =
+    rawSecure === "true" || rawSecure === "1"
+      ? true
+      : rawSecure === "false" || rawSecure === "0"
+        ? false
+        : smtpPort === 465;
+  const smtpUser = cleanSecretInput(process.env.SMTP_USER);
+  const smtpPass = cleanSecretInput(process.env.SMTP_PASS);
+  const smtpFrom =
+    cleanPlainEnvText(process.env.SMTP_FROM) ||
+    cleanPlainEnvText(process.env.ALERT_EMAIL_FROM) ||
+    cleanPlainEnvText(process.env.RESEND_FROM) ||
+    (smtpUser && smtpUser.includes("@")
+      ? `NEXLIC Alertas <${smtpUser}>`
+      : "NEXLIC Alertas <alertas@nexlic.com.br>");
+
+  const smtpConfigured = Boolean(
+    smtpHost && smtpPortValid && emailRecipients.length > 0 && (!smtpUser || Boolean(smtpPass))
+  );
 
   return {
     webhookUrl: validWebhook,
     resendApiKey,
     emailRecipients,
-    emailFrom,
+    resendFrom,
+    smtpHost,
+    smtpPort,
+    smtpSecure,
+    smtpUser,
+    smtpPass,
+    smtpFrom,
+    smtpConfigured,
   };
 }
 
 export function getExternalAlertChannelStatus(): ExternalAlertChannelStatus {
   const cfg = getExternalEnvConfig();
   const webhookConfigured = Boolean(cfg.webhookUrl);
-  const emailConfigured = Boolean(cfg.resendApiKey && cfg.emailRecipients.length > 0);
+  const resendConfigured = Boolean(cfg.resendApiKey && cfg.emailRecipients.length > 0);
+  const smtpConfigured = cfg.smtpConfigured;
+  const emailConfigured = resendConfigured || smtpConfigured;
   const anyConfigured = webhookConfigured || emailConfigured;
+
   const parts: string[] = [];
   if (webhookConfigured) parts.push("Webhook WhatsApp/HTTP");
-  if (emailConfigured) parts.push(`E-mail Resend (${cfg.emailRecipients.length} dest.)`);
+  if (resendConfigured) parts.push(`E-mail Resend (${cfg.emailRecipients.length} dest.)`);
+  if (smtpConfigured) {
+    parts.push(`E-mail SMTP (${cfg.smtpHost}:${cfg.smtpPort}, ${cfg.emailRecipients.length} dest.)`);
+  }
+
   return {
     webhookConfigured,
     emailConfigured,
+    resendConfigured,
+    smtpConfigured,
     anyConfigured,
     providerSummary: parts.length > 0 ? parts.join(" + ") : "não configurado",
+    channels: {
+      webhook: {
+        configured: webhookConfigured,
+        label: webhookConfigured ? "Webhook WhatsApp/HTTP ativo" : "Webhook não configurado",
+      },
+      resend: {
+        configured: resendConfigured,
+        label: resendConfigured
+          ? `Resend ativo (${cfg.emailRecipients.length} dest.)`
+          : "Resend não configurado",
+        recipientsCount: cfg.emailRecipients.length,
+      },
+      smtp: {
+        configured: smtpConfigured,
+        label: smtpConfigured
+          ? `SMTP ativo (${cfg.smtpHost}:${cfg.smtpPort})`
+          : "SMTP não configurado",
+        ...(smtpConfigured
+          ? {
+              host: cfg.smtpHost,
+              port: cfg.smtpPort,
+              secure: cfg.smtpSecure,
+            }
+          : {}),
+        recipientsCount: cfg.emailRecipients.length,
+      },
+    },
   };
 }
 
@@ -166,9 +311,14 @@ async function recordAlertDispatchJob(params: {
   }
 }
 
-async function executeChannelSend(payload: ExternalAlertPayload): Promise<{
+async function executeChannelSend(
+  payload: ExternalAlertPayload,
+  options?: { testAllEmailProviders?: boolean }
+): Promise<{
   webhook: "sent" | "not_configured" | "failed";
   email: "sent" | "not_configured" | "failed";
+  resend: ChannelDeliveryState;
+  smtp: ChannelDeliveryState;
   errors: string[];
 }> {
   const cfg = getExternalEnvConfig();
@@ -178,7 +328,8 @@ async function executeChannelSend(payload: ExternalAlertPayload): Promise<{
   const errors: string[] = [];
 
   let webhookState: "sent" | "not_configured" | "failed" = "not_configured";
-  let emailState: "sent" | "not_configured" | "failed" = "not_configured";
+  let resendState: ChannelDeliveryState = "not_configured";
+  let smtpState: ChannelDeliveryState = "not_configured";
 
   if (cfg.webhookUrl) {
     try {
@@ -204,19 +355,18 @@ async function executeChannelSend(payload: ExternalAlertPayload): Promise<{
       }
     } catch (err) {
       webhookState = "failed";
-      errors.push(
-        `Webhook: ${err instanceof Error ? err.message : "falha de conexão"}`
-      );
+      errors.push(`Webhook: ${err instanceof Error ? err.message : "falha de conexão"}`);
     }
   }
 
-  if (cfg.resendApiKey && cfg.emailRecipients.length > 0) {
-    try {
-      const subject = `[NEXLIC • ${payload.severity}] ${safeTitle}`;
-      const textBody = `${safeTitle}\n\nMódulo: ${payload.modulo}${
-        safePregao ? `\nProcesso: ${safePregao}` : ""
-      }\n\n${safeMessage}\n\n--\nNEXLIC Sistema de Licitações`;
+  const subject = `[NEXLIC • ${payload.severity}] ${safeTitle}`;
+  const textBody = `${safeTitle}\n\nMódulo: ${payload.modulo}${
+    safePregao ? `\nProcesso: ${safePregao}` : ""
+  }\n\n${safeMessage}\n\n--\nNEXLIC Sistema de Licitações`;
 
+  const hasResend = Boolean(cfg.resendApiKey && cfg.emailRecipients.length > 0);
+  if (hasResend) {
+    try {
       const res = await fetchWithTimeout("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -224,27 +374,67 @@ async function executeChannelSend(payload: ExternalAlertPayload): Promise<{
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: cfg.emailFrom,
+          from: cfg.resendFrom,
           to: cfg.emailRecipients,
           subject,
           text: textBody,
         }),
       });
       if (!res.ok) {
-        emailState = "failed";
+        resendState = "failed";
         errors.push(`Resend HTTP ${res.status}`);
       } else {
-        emailState = "sent";
+        resendState = "sent";
       }
     } catch (err) {
-      emailState = "failed";
-      errors.push(
-        `Resend: ${err instanceof Error ? err.message : "falha de conexão"}`
-      );
+      resendState = "failed";
+      errors.push(`Resend: ${err instanceof Error ? err.message : "falha de conexão"}`);
     }
   }
 
-  return { webhook: webhookState, email: emailState, errors };
+  if (cfg.smtpConfigured) {
+    const shouldSendSmtp =
+      options?.testAllEmailProviders === true || resendState !== "sent";
+    if (!shouldSendSmtp) {
+      smtpState = "standby";
+    } else {
+      try {
+        await activeSmtpSender(
+          {
+            host: cfg.smtpHost,
+            port: cfg.smtpPort,
+            secure: cfg.smtpSecure,
+            ...(cfg.smtpUser ? { user: cfg.smtpUser, pass: cfg.smtpPass } : {}),
+          },
+          {
+            from: cfg.smtpFrom,
+            to: cfg.emailRecipients,
+            subject,
+            text: textBody,
+          }
+        );
+        smtpState = "sent";
+      } catch (err) {
+        smtpState = "failed";
+        errors.push(`SMTP: ${err instanceof Error ? err.message : "falha na conexão SMTP"}`);
+      }
+    }
+  }
+
+  const emailState: "sent" | "not_configured" | "failed" =
+    resendState === "sent" || smtpState === "sent"
+      ? "sent"
+      : resendState === "failed" || smtpState === "failed"
+        ? "failed"
+        : "not_configured";
+
+  return {
+    webhook: webhookState,
+    email: emailState,
+    resend: resendState,
+    smtp: smtpState,
+    errors,
+  };
 }
 
 export async function dispatchExternalAlertIdempotent(
@@ -261,6 +451,7 @@ export async function dispatchExternalAlertIdempotent(
       skipped: true,
       status: "falha",
       channels: { webhook: "not_configured", email: "not_configured" },
+      channelsDetail: { webhook: "not_configured", resend: "not_configured", smtp: "not_configured" },
       message: "Chave de idempotência obrigatória para envio de alerta externo.",
     };
   }
@@ -275,7 +466,9 @@ export async function dispatchExternalAlertIdempotent(
       skipped: true,
       status: "não configurado",
       channels: { webhook: "not_configured", email: "not_configured" },
-      message: "Nenhum canal externo configurado (ALERT_WEBHOOK_URL ou RESEND_API_KEY + ALERT_EMAIL_TO).",
+      channelsDetail: { webhook: "not_configured", resend: "not_configured", smtp: "not_configured" },
+      message:
+        "Nenhum canal externo configurado (ALERT_WEBHOOK_URL, RESEND_API_KEY + ALERT_EMAIL_TO ou SMTP_HOST + ALERT_EMAIL_TO).",
     };
   }
 
@@ -291,6 +484,15 @@ export async function dispatchExternalAlertIdempotent(
       channels: {
         webhook: channelStatus.webhookConfigured ? "sent" : "not_configured",
         email: channelStatus.emailConfigured ? "sent" : "not_configured",
+      },
+      channelsDetail: {
+        webhook: channelStatus.webhookConfigured ? "sent" : "not_configured",
+        resend: channelStatus.resendConfigured ? "sent" : "not_configured",
+        smtp: channelStatus.smtpConfigured
+          ? channelStatus.resendConfigured
+            ? "standby"
+            : "sent"
+          : "not_configured",
       },
       message: "Alerta externo já enviado anteriormente para esta chave de idempotência.",
     };
@@ -312,6 +514,8 @@ export async function dispatchExternalAlertIdempotent(
     resultSummary: {
       webhook: delivery.webhook,
       email: delivery.email,
+      resend: delivery.resend,
+      smtp: delivery.smtp,
     },
     errorDetail: delivery.errors.length > 0 ? delivery.errors.join("; ") : undefined,
   });
@@ -327,10 +531,16 @@ export async function dispatchExternalAlertIdempotent(
       webhook: delivery.webhook,
       email: delivery.email,
     },
+    channelsDetail: {
+      webhook: delivery.webhook,
+      resend: delivery.resend,
+      smtp: delivery.smtp,
+    },
     message: anySent
       ? `Alerta externo enviado (${[
           delivery.webhook === "sent" ? "Webhook" : null,
-          delivery.email === "sent" ? "E-mail" : null,
+          delivery.resend === "sent" ? "Resend" : null,
+          delivery.smtp === "sent" ? "SMTP" : null,
         ]
           .filter(Boolean)
           .join(" + ")}).`
@@ -352,23 +562,38 @@ export async function sendTestExternalAlert(
       skipped: false,
       status: "não configurado",
       channels: { webhook: "not_configured", email: "not_configured" },
+      channelsDetail: { webhook: "not_configured", resend: "not_configured", smtp: "not_configured" },
       message:
-        "Canais externos não configurados. Defina ALERT_WEBHOOK_URL e/ou RESEND_API_KEY + ALERT_EMAIL_TO nos Secrets do servidor (e nas Secrets da Edge Function para o robô automático).",
+        "Canais externos não configurados. Defina ALERT_WEBHOOK_URL, RESEND_API_KEY + ALERT_EMAIL_TO ou SMTP_HOST + SMTP_PORT + SMTP_USER + SMTP_PASS + SMTP_FROM + ALERT_EMAIL_TO nos Secrets do servidor.",
     };
   }
 
   const safeActor = sanitizeAlertText(actorName || "Administrador").slice(0, 60);
   const nowIso = new Date().toISOString();
-  const delivery = await executeChannelSend({
-    empresaId: empresaId || DEFAULT_EMPRESA_ID,
-    dedupKey: `manual-test-${Date.now()}`,
-    severity: "INFORMATIVO",
-    modulo: "Diagnóstico",
-    title: "Teste de Alerta Externo NEXLIC",
-    message: `Disparo manual de verificação executado por ${safeActor} em ${nowIso}. Canais ativos: ${channelStatus.providerSummary}.`,
-  });
+  const delivery = await executeChannelSend(
+    {
+      empresaId: empresaId || DEFAULT_EMPRESA_ID,
+      dedupKey: `manual-test-${Date.now()}`,
+      severity: "INFORMATIVO",
+      modulo: "Diagnóstico",
+      title: "Teste de Alerta Externo NEXLIC",
+      message: `Disparo manual de verificação executado por ${safeActor} em ${nowIso}. Canais ativos: ${channelStatus.providerSummary}.`,
+    },
+    { testAllEmailProviders: true }
+  );
 
   const anySent = delivery.webhook === "sent" || delivery.email === "sent";
+  const allConfiguredSucceeded =
+    (!channelStatus.webhookConfigured || delivery.webhook === "sent") &&
+    (!channelStatus.resendConfigured || delivery.resend === "sent") &&
+    (!channelStatus.smtpConfigured || delivery.smtp === "sent");
+
+  const sentLabels = [
+    delivery.webhook === "sent" ? "Webhook" : null,
+    delivery.resend === "sent" ? "Resend" : null,
+    delivery.smtp === "sent" ? "SMTP" : null,
+  ].filter(Boolean);
+
   return {
     ok: anySent,
     configured: true,
@@ -380,8 +605,15 @@ export async function sendTestExternalAlert(
       webhook: delivery.webhook,
       email: delivery.email,
     },
-    message: anySent
-      ? `Teste enviado com sucesso (${channelStatus.providerSummary}).`
-      : `Falha ao enviar teste: ${delivery.errors.join("; ") || "erro desconhecido"}`,
+    channelsDetail: {
+      webhook: delivery.webhook,
+      resend: delivery.resend,
+      smtp: delivery.smtp,
+    },
+    message: allConfiguredSucceeded
+      ? `Teste enviado com sucesso (${sentLabels.join(" + ")}).`
+      : anySent
+        ? `Teste enviado parcialmente (${sentLabels.join(" + ")}), com falhas: ${delivery.errors.join("; ")}`
+        : `Falha ao enviar teste: ${delivery.errors.join("; ") || "erro desconhecido"}`,
   };
 }

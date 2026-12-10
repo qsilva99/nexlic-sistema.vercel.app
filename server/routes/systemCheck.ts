@@ -7,6 +7,8 @@ import {
   getConfiguredGeminiModels,
 } from "../services/gemini.ts";
 import { addLocalDays, toCompactYmd, todayLocalISO } from "../../src/lib/dates.ts";
+import { cleanSecretInput } from "../../src/lib/supabaseDiagnostics.ts";
+import { getExternalAlertChannelStatus } from "../services/externalAlerts.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
 export type DiagnosticStatus = "ok" | "warn" | "fail";
@@ -197,6 +199,10 @@ export function createSystemCheckRouter(): Router {
       const initialAdminEmailConfigured = Boolean(
         String(process.env.INITIAL_ADMIN_EMAIL || "").trim()
       );
+      const portalTransparenciaConfigured = Boolean(
+        cleanSecretInput(process.env.PORTAL_TRANSPARENCIA_API_KEY)
+      );
+      const externalAlerts = getExternalAlertChannelStatus();
 
       const missingEnvVars: string[] = [];
       if (!hasSupabaseUrl) missingEnvVars.push("VITE_SUPABASE_URL");
@@ -228,6 +234,8 @@ export function createSystemCheckRouter(): Router {
             supabaseAnonKeyConfigured: hasSupabaseAnonKey,
             bankWebhookSecretConfigured,
             initialAdminEmailConfigured,
+            portalTransparenciaConfigured,
+            externalAlerts,
             geminiPrimaryModel: primary,
             geminiFallbackModel: fallback,
             missingEnvVars,
@@ -318,6 +326,8 @@ export function createSystemCheckRouter(): Router {
           supabaseAnonKeyConfigured: hasSupabaseAnonKey,
           bankWebhookSecretConfigured,
           initialAdminEmailConfigured,
+          portalTransparenciaConfigured,
+          externalAlerts,
           geminiPrimaryModel: primary,
           geminiFallbackModel: fallback,
           missingEnvVars,

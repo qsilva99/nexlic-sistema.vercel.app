@@ -4,19 +4,49 @@ import {
   dispatchExternalAlertIdempotent,
   getExternalAlertChannelStatus,
   sendTestExternalAlert,
+  setSmtpSenderForTest,
+  type SmtpMailMessage,
 } from "./externalAlerts";
 
+const ALL_ALERT_ENV_KEYS = [
+  "ALERT_WEBHOOK_URL",
+  "RESEND_API_KEY",
+  "RESEND_FROM",
+  "ALERT_EMAIL_FROM",
+  "ALERT_EMAIL_TO",
+  "SMTP_HOST",
+  "SMTP_PORT",
+  "SMTP_SECURE",
+  "SMTP_USER",
+  "SMTP_PASS",
+  "SMTP_FROM",
+] as const;
+
+function snapshotAlertEnv(): Record<string, string | undefined> {
+  const snap: Record<string, string | undefined> = {};
+  for (const k of ALL_ALERT_ENV_KEYS) {
+    snap[k] = process.env[k];
+    delete process.env[k];
+  }
+  return snap;
+}
+
+function restoreAlertEnv(snap: Record<string, string | undefined>) {
+  for (const k of ALL_ALERT_ENV_KEYS) {
+    if (snap[k] !== undefined) process.env[k] = snap[k];
+    else delete process.env[k];
+  }
+}
+
 test("externalAlerts: retorna 'não configurado' sem erro quando nenhuma variável externa existe", async () => {
-  const prevWebhook = process.env.ALERT_WEBHOOK_URL;
-  const prevResend = process.env.RESEND_API_KEY;
-  const prevTo = process.env.ALERT_EMAIL_TO;
-  delete process.env.ALERT_WEBHOOK_URL;
-  delete process.env.RESEND_API_KEY;
-  delete process.env.ALERT_EMAIL_TO;
+  const envSnap = snapshotAlertEnv();
 
   try {
     const status = getExternalAlertChannelStatus();
     assert.equal(status.anyConfigured, false);
+    assert.equal(status.webhookConfigured, false);
+    assert.equal(status.resendConfigured, false);
+    assert.equal(status.smtpConfigured, false);
     assert.equal(status.providerSummary, "não configurado");
 
     const dispatchRes = await dispatchExternalAlertIdempotent({
@@ -36,22 +66,16 @@ test("externalAlerts: retorna 'não configurado' sem erro quando nenhuma variáv
     assert.equal(testRes.configured, false);
     assert.equal(testRes.status, "não configurado");
   } finally {
-    if (prevWebhook !== undefined) process.env.ALERT_WEBHOOK_URL = prevWebhook;
-    if (prevResend !== undefined) process.env.RESEND_API_KEY = prevResend;
-    if (prevTo !== undefined) process.env.ALERT_EMAIL_TO = prevTo;
+    restoreAlertEnv(envSnap);
   }
 });
 
 test("externalAlerts: envia webhook sanitizando CPF/Bearer e deduplica por chave de idempotência", async () => {
-  const prevWebhook = process.env.ALERT_WEBHOOK_URL;
-  const prevResend = process.env.RESEND_API_KEY;
-  const prevTo = process.env.ALERT_EMAIL_TO;
+  const envSnap = snapshotAlertEnv();
   const originalFetch = globalThis.fetch;
 
   const sentBodies: string[] = [];
   process.env.ALERT_WEBHOOK_URL = "https://hooks.example.test/nexlic";
-  delete process.env.RESEND_API_KEY;
-  delete process.env.ALERT_EMAIL_TO;
 
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     sentBodies.push(String(init?.body || ""));
@@ -92,9 +116,72 @@ test("externalAlerts: envia webhook sanitizando CPF/Bearer e deduplica por chave
     assert.equal(sentBodies.length, 1);
   } finally {
     globalThis.fetch = originalFetch;
-    if (prevWebhook !== undefined) process.env.ALERT_WEBHOOK_URL = prevWebhook;
-    else delete process.env.ALERT_WEBHOOK_URL;
-    if (prevResend !== undefined) process.env.RESEND_API_KEY = prevResend;
-    if (prevTo !== undefined) process.env.ALERT_EMAIL_TO = prevTo;
+    restoreAlertEnv(envSnap);
+  }
+});
+
+test("externalAlerts: detecta SMTP configurado, dispara e-mail de teste e faz fallback Resend -> SMTP", async () => {
+  const envSnap = snapshotAlertEnv();
+  const originalFetch = globalThis.fetch;
+  const sentEmails: Array<{ host: string; port: number; secure: boolean; mail: SmtpMailMessage }> = [];
+
+  process.env.SMTP_HOST = "smtp.exemplo.test";
+  process.env.SMTP_PORT = "465";
+  process.env.SMTP_USER = "alertas@empresa.com.br";
+  process.env.SMTP_PASS = "senha-app-teste";
+  process.env.ALERT_EMAIL_FROM = "NEXLIC Alertas <alertas@empresa.com.br>";
+  process.env.ALERT_EMAIL_TO = "diretoria@empresa.com.br, juridico@empresa.com.br";
+
+  setSmtpSenderForTest(async (cfg, mail) => {
+    sentEmails.push({
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      mail,
+    });
+  });
+
+  try {
+    const smtpOnlyStatus = getExternalAlertChannelStatus();
+    assert.equal(smtpOnlyStatus.anyConfigured, true);
+    assert.equal(smtpOnlyStatus.emailConfigured, true);
+    assert.equal(smtpOnlyStatus.smtpConfigured, true);
+    assert.equal(smtpOnlyStatus.resendConfigured, false);
+    assert.equal(smtpOnlyStatus.channels.smtp.host, "smtp.exemplo.test");
+    assert.equal(smtpOnlyStatus.channels.smtp.port, 465);
+    assert.equal(smtpOnlyStatus.channels.smtp.secure, true);
+    assert.equal(smtpOnlyStatus.channels.smtp.recipientsCount, 2);
+
+    const testRes = await sendTestExternalAlert("00000000-0000-0000-0000-000000000001", "Admin");
+    assert.equal(testRes.ok, true);
+    assert.equal(testRes.channels.email, "sent");
+    assert.equal(testRes.channelsDetail?.smtp, "sent");
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].mail.from, "NEXLIC Alertas <alertas@empresa.com.br>");
+    assert.deepEqual(sentEmails[0].mail.to, ["diretoria@empresa.com.br", "juridico@empresa.com.br"]);
+
+    // Agora ativa Resend falhando (HTTP 502) para validar fallback automático para SMTP
+    process.env.RESEND_API_KEY = "re_test_fallback";
+    globalThis.fetch = (async () => new Response("upstream error", { status: 502 })) as typeof fetch;
+
+    const dispatchRes = await dispatchExternalAlertIdempotent({
+      empresaId: "00000000-0000-0000-0000-000000000001",
+      dedupKey: `smtp-fallback-${Date.now()}`,
+      severity: "IMPORTANTE",
+      modulo: "Boletim Diário",
+      title: "Boletim com fallback SMTP",
+      message: "Disparo deve cair para SMTP quando Resend retornar erro.",
+    });
+
+    assert.equal(dispatchRes.ok, true);
+    assert.equal(dispatchRes.sent, true);
+    assert.equal(dispatchRes.channels.email, "sent");
+    assert.equal(dispatchRes.channelsDetail?.resend, "failed");
+    assert.equal(dispatchRes.channelsDetail?.smtp, "sent");
+    assert.equal(sentEmails.length, 2);
+  } finally {
+    setSmtpSenderForTest(null);
+    globalThis.fetch = originalFetch;
+    restoreAlertEnv(envSnap);
   }
 });
