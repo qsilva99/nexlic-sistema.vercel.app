@@ -1090,6 +1090,7 @@ function AppContent() {
               activeEmpresaId={activeEmpresaId}
               onSwitchEmpresa={switchEmpresa}
               onCreateEmpresa={createEmpresa}
+              onLookupCnpj={ws.handleLookupReceitaCnpj}
               onNotifyToast={showToast}
             />
           )}

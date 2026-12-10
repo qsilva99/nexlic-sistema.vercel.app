@@ -387,7 +387,7 @@ export const INITIAL_BANK_WEBHOOK_CONFIG: BankWebhookConfig = {
   banco: "Banco Inter PJ",
   ambiente: "sandbox",
   clientId: "",
-  webhookUrl: "https://seu-dominio.nexlic.app/api/webhooks/banco-pj",
+  webhookUrl: "",
   eventos: {
     pixRecebido: true,
     boletoLiquidado: true,

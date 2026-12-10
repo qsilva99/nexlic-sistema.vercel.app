@@ -2,6 +2,7 @@ import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { cleanSecretInput } from "../../src/lib/supabaseDiagnostics.ts";
 import { createAdminSupabaseClient } from "../middleware/auth.ts";
+import { normalizeBaseUrl, resolveConfiguredAppUrl } from "./appUrl.ts";
 
 export type ExternalAlertSeverity = "CRITICO" | "IMPORTANTE" | "INFORMATIVO";
 
@@ -13,6 +14,7 @@ export interface ExternalAlertPayload {
   title: string;
   message: string;
   numeroPregao?: string;
+  appUrl?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -331,6 +333,9 @@ async function executeChannelSend(
   let resendState: ChannelDeliveryState = "not_configured";
   let smtpState: ChannelDeliveryState = "not_configured";
 
+  const resolvedAppUrl = normalizeBaseUrl(payload.appUrl) || resolveConfiguredAppUrl();
+  const appLinkLine = resolvedAppUrl ? `\nAcesso ao sistema: ${resolvedAppUrl}` : "";
+
   if (cfg.webhookUrl) {
     try {
       const res = await fetchWithTimeout(cfg.webhookUrl, {
@@ -341,9 +346,10 @@ async function executeChannelSend(
           severity: payload.severity,
           modulo: payload.modulo,
           numeroPregao: safePregao || undefined,
+          appUrl: resolvedAppUrl || undefined,
           title: safeTitle,
           message: safeMessage,
-          text: `[NEXLIC • ${payload.severity}] ${safeTitle}\n${safeMessage}`,
+          text: `[NEXLIC • ${payload.severity}] ${safeTitle}\n${safeMessage}${appLinkLine}`,
           sentAt: new Date().toISOString(),
         }),
       });
@@ -362,7 +368,7 @@ async function executeChannelSend(
   const subject = `[NEXLIC • ${payload.severity}] ${safeTitle}`;
   const textBody = `${safeTitle}\n\nMódulo: ${payload.modulo}${
     safePregao ? `\nProcesso: ${safePregao}` : ""
-  }\n\n${safeMessage}\n\n--\nNEXLIC Sistema de Licitações`;
+  }\n\n${safeMessage}${appLinkLine}\n\n--\nNEXLIC Sistema de Licitações`;
 
   const hasResend = Boolean(cfg.resendApiKey && cfg.emailRecipients.length > 0);
   if (hasResend) {
@@ -550,7 +556,8 @@ export async function dispatchExternalAlertIdempotent(
 
 export async function sendTestExternalAlert(
   empresaId: string,
-  actorName: string
+  actorName: string,
+  appUrl?: string
 ): Promise<ExternalAlertDispatchResult> {
   const channelStatus = getExternalAlertChannelStatus();
   if (!channelStatus.anyConfigured) {
@@ -576,6 +583,7 @@ export async function sendTestExternalAlert(
       dedupKey: `manual-test-${Date.now()}`,
       severity: "INFORMATIVO",
       modulo: "Diagnóstico",
+      appUrl,
       title: "Teste de Alerta Externo NEXLIC",
       message: `Disparo manual de verificação executado por ${safeActor} em ${nowIso}. Canais ativos: ${channelStatus.providerSummary}.`,
     },

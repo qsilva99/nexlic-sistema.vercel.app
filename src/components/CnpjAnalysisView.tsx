@@ -100,13 +100,16 @@ interface PncpSupplierDossierResponse {
 }
 
 function cleanCnpjDigits(raw: string): string {
-  return String(raw || "").replace(/\D/g, "").slice(0, 14);
+  return String(raw || "")
+    .replace(/[^0-9A-Za-z]/g, "")
+    .toUpperCase()
+    .slice(0, 14);
 }
 
 function formatCnpjDisplay(raw: string): string {
   const digits = cleanCnpjDigits(raw);
   if (digits.length !== 14) return raw || "CNPJ não informado";
-  return digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
+  return digits.replace(/^([0-9A-Z]{2})([0-9A-Z]{3})([0-9A-Z]{3})([0-9A-Z]{4})([0-9A-Z]{2})$/, "$1.$2.$3/$4-$5");
 }
 
 function historyStorageKey(empresaId: string): string {
@@ -194,6 +197,7 @@ export function CnpjAnalysisView({
   const [sanctionsLoading, setSanctionsLoading] = useState<boolean>(false);
   const [pncpLoading, setPncpLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sectionWarnings, setSectionWarnings] = useState<string[]>([]);
   const [dossier, setDossier] = useState<CnpjAnalysisDossier | null>(null);
 
   useEffect(() => {
@@ -332,10 +336,12 @@ export function CnpjAnalysisView({
     setSanctionsLoading(true);
     setPncpLoading(true);
     setErrorMsg(null);
+    setSectionWarnings([]);
 
     try {
+      const isNumericCnpj = /^\d{14}$/.test(clean);
       const [receitaRes, sanctionsRes, pncpRes] = await Promise.allSettled([
-        apiFetch(`/api/receita/cnpj/${clean}`).then((r) =>
+        apiFetch(`/api/receita/cnpj/${clean}${forceRefresh ? "?refresh=1" : ""}`).then((r) =>
           safeParseApiResponse<ReceitaApiExtendedPayload>(r, {
             defaultError: "Falha ao consultar cadastro na Receita Federal.",
           })
@@ -349,13 +355,26 @@ export function CnpjAnalysisView({
             defaultError: "Falha ao consultar sanções no Portal da Transparência.",
           })
         ),
-        apiFetch(
-          `/api/pncp/supplier-dossier?cnpj=${clean}${forceRefresh ? "&refresh=1" : ""}`
-        ).then((r) =>
-          safeParseApiResponse<PncpSupplierDossierResponse>(r, {
-            defaultError: "Falha ao consultar histórico no PNCP.",
-          })
-        ),
+        isNumericCnpj
+          ? apiFetch(
+              `/api/pncp/supplier-dossier?cnpj=${clean}${forceRefresh ? "&refresh=1" : ""}`
+            ).then((r) =>
+              safeParseApiResponse<PncpSupplierDossierResponse>(r, {
+                defaultError: "Falha ao consultar histórico no PNCP.",
+              })
+            )
+          : Promise.resolve({
+              cnpj: clean,
+              contratosCount: 0,
+              valorTotalContratos: 0,
+              itensGanhos5AnosCount: 0,
+              sessoesPublicasCount: 0,
+              partialData: true,
+              aviso: "Consulta PNCP de contratos aplica-se a CNPJ numérico padrão.",
+              contratos: [],
+              itensGanhos: [],
+              sessoesPublicas: [],
+            } as PncpSupplierDossierResponse),
       ]);
 
       setSanctionsLoading(false);
@@ -365,12 +384,44 @@ export function CnpjAnalysisView({
       const sanctionsOk = sanctionsRes.status === "fulfilled" ? sanctionsRes.value : null;
       const pncpOk = pncpRes.status === "fulfilled" ? pncpRes.value : null;
 
+      const warnings: string[] = [];
+      if (receitaRes.status === "rejected") {
+        const reason =
+          receitaRes.reason instanceof Error
+            ? receitaRes.reason.message
+            : "Falha ao consultar Receita Federal.";
+        warnings.push(`Receita Federal: ${reason}`);
+      }
+      if (sanctionsRes.status === "rejected") {
+        const reason =
+          sanctionsRes.reason instanceof Error
+            ? sanctionsRes.reason.message
+            : "Falha ao consultar CEIS/CNEP.";
+        warnings.push(`Cadastros Federais: ${reason}`);
+      }
+      if (pncpRes.status === "rejected") {
+        const reason =
+          pncpRes.reason instanceof Error
+            ? pncpRes.reason.message
+            : "Falha ao consultar histórico no PNCP.";
+        warnings.push(`PNCP: ${reason}`);
+      }
+      setSectionWarnings(warnings);
+
       if (!receitaOk && !sanctionsOk && !pncpOk) {
         const firstErr =
           receitaRes.status === "rejected"
             ? receitaRes.reason
             : new Error("Não foi possível consultar este CNPJ nas fontes oficiais.");
         throw firstErr;
+      }
+
+      if (!receitaOk && receitaRes.status === "rejected") {
+        const receitaErrMsg =
+          receitaRes.reason instanceof Error
+            ? receitaRes.reason.message
+            : "Não foi possível obter os dados cadastrais da Receita Federal.";
+        onNotifyToast(`Receita Federal: ${receitaErrMsg}`, "error");
       }
 
       const cnaeFull = String(receitaOk?.cnaePrincipal || "");
@@ -739,6 +790,31 @@ export function CnpjAnalysisView({
         <div className="p-4 rounded-xl border border-rose-200 bg-rose-50 text-rose-900 text-xs flex items-center gap-2.5">
           <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {!errorMsg && sectionWarnings.length > 0 && (
+        <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              {sectionWarnings.map((w, idx) => (
+                <p key={idx} className="font-medium">
+                  {w}
+                </p>
+              ))}
+            </div>
+          </div>
+          {dossier && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void runFullDossierLookup(dossier.cnpj, true)}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-bold text-[11px] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              Reconsultar agora
+            </button>
+          )}
         </div>
       )}
 

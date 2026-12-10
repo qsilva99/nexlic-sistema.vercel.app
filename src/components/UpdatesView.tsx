@@ -4,6 +4,8 @@ import {
   Bell,
   CheckCircle2,
   Clock,
+  FileCode2,
+  GitCommitHorizontal,
   RefreshCw,
   Search,
   Sparkles,
@@ -37,6 +39,7 @@ export function UpdatesView({ activeRole, onSelectTab, onNotifyToast }: UpdatesV
   const [snapshot, setSnapshot] = useState(() => getSystemUpdatesSnapshot());
   const [kindFilter, setKindFilter] = useState<"TODAS" | SystemUpdateKind>("TODAS");
   const [searchQuery, setSearchQuery] = useState("");
+  const [showAllChangedFiles, setShowAllChangedFiles] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastCheckedLabel, setLastCheckedLabel] = useState<string>(() =>
     formatLocalDateTimeBR(new Date())
@@ -80,7 +83,11 @@ export function UpdatesView({ activeRole, onSelectTab, onNotifyToast }: UpdatesV
     return snapshot.updates.filter((item) => {
       if (kindFilter !== "TODAS" && item.tipo !== kindFilter) return false;
       if (!q) return true;
+      const fileMatch = (item.changedFiles || []).some(
+        (f) => f.path.toLowerCase().includes(q) || f.module.toLowerCase().includes(q)
+      );
       return (
+        fileMatch ||
         item.titulo.toLowerCase().includes(q) ||
         item.resumo.toLowerCase().includes(q) ||
         item.moduloLabel.toLowerCase().includes(q) ||
@@ -157,6 +164,12 @@ export function UpdatesView({ activeRole, onSelectTab, onNotifyToast }: UpdatesV
             <span className="font-mono text-[11px] text-slate-500 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200 tabular-nums">
               ID: {snapshot.buildInfo.buildId}
             </span>
+            {snapshot.buildInfo.commitShort && (
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-700 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200">
+                <GitCommitHorizontal className="w-3.5 h-3.5 text-slate-500" />
+                {snapshot.buildInfo.commitShort}
+              </span>
+            )}
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
               <CheckCircle2 className="w-3.5 h-3.5" />
               Visualizado · Última verificação: {lastCheckedLabel}
@@ -296,6 +309,58 @@ export function UpdatesView({ activeRole, onSelectTab, onNotifyToast }: UpdatesV
                     {item.titulo}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{item.resumo}</p>
+
+                  {item.changedFiles && item.changedFiles.length > 0 && (
+                    <div className="pt-2 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#041128]">
+                          <FileCode2 className="w-3.5 h-3.5 text-[#005FCC]" />
+                          Arquivos detectados automaticamente nesta compilação (
+                          {item.totalChangedCount ?? item.changedFiles.length}):
+                        </span>
+                        {item.changedFiles.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllChangedFiles((prev) => !prev)}
+                            className="text-[11px] font-bold text-[#005FCC] hover:underline cursor-pointer"
+                          >
+                            {showAllChangedFiles
+                              ? "Mostrar menos"
+                              : `Ver todos (${item.changedFiles.length})`}
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                        {(showAllChangedFiles
+                          ? item.changedFiles
+                          : item.changedFiles.slice(0, 6)
+                        ).map((file) => (
+                          <div
+                            key={file.path}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-blue-100 text-[11px]"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                                  file.status === "NOVO"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-blue-100 text-[#005FCC]"
+                                }`}
+                              >
+                                {file.status}
+                              </span>
+                              <span className="font-mono text-slate-800 truncate" title={file.path}>
+                                {file.path}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                              {file.module}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {item.targetTab && (

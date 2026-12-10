@@ -5,6 +5,7 @@ import {
   requireAdmin,
   requireAuth,
 } from "../middleware/auth.ts";
+import { parseUpstreamJsonSafe } from "./pncp.ts";
 import { parsePncpControlParts } from "../services/pncp.ts";
 import { cleanSecretInput } from "../../src/lib/supabaseDiagnostics.ts";
 import type { AuthenticatedRequest } from "../types.ts";
@@ -151,10 +152,19 @@ export function createRobotRouter(): Router {
         return;
       }
 
-      const compra = (await compraRes.json()) as Record<string, unknown>;
-      const rawFiles = filesRes && filesRes.ok ? await filesRes.json() : [];
+      const parsedCompra = await parseUpstreamJsonSafe<Record<string, unknown>>(compraRes);
+      if (!parsedCompra.ok || !parsedCompra.data || typeof parsedCompra.data !== "object") {
+        res.status(502).json({
+          error: "PNCP retornou resposta inválida (não-JSON) ao verificar monitoramento.",
+        });
+        return;
+      }
+      const compra = parsedCompra.data;
+      const parsedFiles = filesRes && filesRes.ok ? await parseUpstreamJsonSafe<unknown>(filesRes) : null;
+      const rawFiles = parsedFiles && parsedFiles.ok ? parsedFiles.data : [];
       const filesList = Array.isArray(rawFiles) ? rawFiles : [];
-      const rawAtas = atasRes && atasRes.ok ? await atasRes.json() : [];
+      const parsedAtas = atasRes && atasRes.ok ? await parseUpstreamJsonSafe<unknown>(atasRes) : null;
+      const rawAtas = parsedAtas && parsedAtas.ok ? parsedAtas.data : [];
       const atasList = Array.isArray(rawAtas)
         ? rawAtas
         : Array.isArray((rawAtas as { data?: unknown[] })?.data)

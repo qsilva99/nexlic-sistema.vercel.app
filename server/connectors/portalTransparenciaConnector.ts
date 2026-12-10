@@ -238,7 +238,14 @@ export class PortalTransparenciaConnector implements ExternalConnector {
         const txt = await resp.text().catch(() => "");
         throw new Error(`HTTP ${resp.status} em /${endpoint}: ${txt.slice(0, 120)}`);
       }
-      const data = await resp.json();
+      const rawText = await resp.text();
+      if (!rawText || !rawText.trim()) return [];
+      let data: unknown;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Portal da Transparência retornou resposta não-JSON em /${endpoint}.`);
+      }
       return Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
     };
 

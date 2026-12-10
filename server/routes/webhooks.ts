@@ -8,6 +8,7 @@ import {
   parsePixWebhookPayload,
   resolvePixToleranceBrl,
 } from "../services/pixReconciliation.ts";
+import { buildAppEndpointUrl, resolveRequestBaseUrl } from "../services/appUrl.ts";
 import {
   appendPixWebhookEvent,
   findPixWebhookEventByEndToEndId,
@@ -322,12 +323,15 @@ export function createWebhooksRouter(): Router {
     "/webhooks/bank-pix/status",
     requireAuth,
     requireFinanceiroOrAdmin,
-    (_req: AuthenticatedRequest, res) => {
+    (req: AuthenticatedRequest, res) => {
       const events = readPixWebhookEvents();
+      const appUrl = resolveRequestBaseUrl(req);
       res.json({
         secretConfigured: Boolean(String(process.env.BANK_WEBHOOK_SECRET || "").trim()),
         serviceRoleConfigured: Boolean(String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()),
         defaultToleranceBrl: resolvePixToleranceBrl(undefined),
+        appUrl: appUrl || undefined,
+        webhookUrl: buildAppEndpointUrl(req, "/api/webhooks/bank-pix"),
         recentEvents: events.slice(0, 20),
       });
     },

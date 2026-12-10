@@ -1160,6 +1160,18 @@ export function FinanceView({
     typeof window !== "undefined"
       ? `${window.location.origin}/api/webhooks/bank-pix`
       : "/api/webhooks/bank-pix";
+  const resolveWebhookDisplayUrl = (saved?: string) => {
+    const clean = String(saved || "").trim();
+    if (
+      !clean ||
+      clean.includes("seu-dominio.nexlic.app") ||
+      clean.endsWith("/api/webhooks/banco-pj") ||
+      clean.includes(".vercel.app")
+    ) {
+      return webhookEndpointUrl;
+    }
+    return clean;
+  };
 
   // RBAC guard: Técnico cannot view or operate Financeiro
   if (activeRole === "tecnico") {
@@ -2767,13 +2779,15 @@ export function FinanceView({
                   <input
                     type="text"
                     readOnly
-                    value={webhookDraft.webhookUrl || webhookEndpointUrl}
+                    value={resolveWebhookDisplayUrl(webhookDraft.webhookUrl)}
                     className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-mono text-slate-700"
                   />
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard?.writeText(webhookDraft.webhookUrl || webhookEndpointUrl);
+                      navigator.clipboard?.writeText(
+                        resolveWebhookDisplayUrl(webhookDraft.webhookUrl)
+                      );
                       onNotifyToast("URL de Webhook copiada!");
                     }}
                     className="px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 font-bold inline-flex items-center gap-1.5 cursor-pointer"
@@ -2858,7 +2872,7 @@ export function FinanceView({
                 onClick={() =>
                   onSaveBankWebhookConfig({
                     ...webhookDraft,
-                    webhookUrl: webhookDraft.webhookUrl || webhookEndpointUrl,
+                    webhookUrl: resolveWebhookDisplayUrl(webhookDraft.webhookUrl),
                   })
                 }
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white font-bold cursor-pointer"

@@ -4,7 +4,7 @@ export class ReceitaConnector implements ExternalConnector {
   describe(): ExternalConnectorDescriptor {
     return {
       id: "receita-brasilapi",
-      nome: "Receita Federal / CNPJ Público (BrasilAPI + MinhaReceita + ReceitaWS)",
+      nome: "Receita Federal / CNPJ Público (BrasilAPI + MinhaReceita + CNPJ.ws + ReceitaWS)",
       categoria: "Receita & Cadastro",
       tipoIntegracao: "api_oficial_publica",
       status: "connected",

@@ -34,8 +34,15 @@ export function clearSupabaseKeySecurityError(): void {
 
 export function getEnvSupabaseConfig(): { url: string; anonKey: string } {
   const envObj = (import.meta as { env?: Record<string, unknown> }).env || {};
-  const url = cleanSecretInput(envObj.VITE_SUPABASE_URL).replace(/\/+$/, "");
-  const anonKey = cleanSecretInput(envObj.VITE_SUPABASE_ANON_KEY);
+  const runtimeObj =
+    (globalThis as { __NEXLIC_PUBLIC_ENV__?: Record<string, unknown> }).__NEXLIC_PUBLIC_ENV__ ||
+    {};
+  const url = cleanSecretInput(
+    envObj.VITE_SUPABASE_URL || runtimeObj.VITE_SUPABASE_URL
+  ).replace(/\/+$/, "");
+  const anonKey = cleanSecretInput(
+    envObj.VITE_SUPABASE_ANON_KEY || runtimeObj.VITE_SUPABASE_ANON_KEY
+  );
   return { url, anonKey };
 }
 

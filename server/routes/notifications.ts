@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { requireAdmin, requireAuth } from "../middleware/auth.ts";
+import { resolveRequestBaseUrl } from "../services/appUrl.ts";
 import {
   dispatchExternalAlertIdempotent,
   getExternalAlertChannelStatus,
@@ -33,7 +34,11 @@ export function createNotificationsRouter(): Router {
         const empresaId =
           req.authUser?.empresaId || "00000000-0000-0000-0000-000000000001";
         const actorName = req.authUser?.nome || "Administrador";
-        const result = await sendTestExternalAlert(empresaId, actorName);
+        const result = await sendTestExternalAlert(
+          empresaId,
+          actorName,
+          resolveRequestBaseUrl(req)
+        );
         res.status(result.configured ? (result.ok ? 200 : 502) : 200).json(result);
       } catch (error) {
         res.status(500).json({
@@ -76,6 +81,7 @@ export function createNotificationsRouter(): Router {
           title,
           message,
           numeroPregao: numeroPregao || undefined,
+          appUrl: resolveRequestBaseUrl(req) || undefined,
         });
         res.json(result);
       } catch (error) {
@@ -123,6 +129,7 @@ export function createNotificationsRouter(): Router {
           modulo: "Resumo Diário",
           title,
           message,
+          appUrl: resolveRequestBaseUrl(req) || undefined,
         });
         res.json(result);
       } catch (error) {

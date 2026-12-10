@@ -7,6 +7,11 @@ import {
   computeLearnedScoreAdjustment,
   extractLearningTokens,
 } from "../../src/lib/aiTriageLearningCore.ts";
+import {
+  buildAppEndpointUrl,
+  resolveConfiguredAppUrl,
+  resolveRequestBaseUrl,
+} from "../services/appUrl.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
 describe("bidding floor lock & tenant isolation & AI click-learning core", () => {
@@ -133,5 +138,44 @@ describe("bidding floor lock & tenant isolation & AI click-learning core", () =>
     });
     assert.ok(adjGood.delta > 0);
     assert.ok(adjBad.delta < 0);
+  });
+
+  it("appUrl resolve APP_URL, RENDER_EXTERNAL_URL e origem dinâmica por proxy sem URLs antigas", () => {
+    const prevAppUrl = process.env.APP_URL;
+    const prevRenderUrl = process.env.RENDER_EXTERNAL_URL;
+    try {
+      delete process.env.APP_URL;
+      delete process.env.RENDER_EXTERNAL_URL;
+
+      // Sem APP_URL, usa RENDER_EXTERNAL_URL quando disponível
+      process.env.RENDER_EXTERNAL_URL = "https://nexlic-prod.onrender.com/";
+      assert.equal(resolveConfiguredAppUrl(), "https://nexlic-prod.onrender.com");
+      assert.equal(
+        buildAppEndpointUrl(undefined, "/api/webhooks/bank-pix"),
+        "https://nexlic-prod.onrender.com/api/webhooks/bank-pix"
+      );
+
+      // APP_URL explícita tem prioridade sobre RENDER_EXTERNAL_URL
+      process.env.APP_URL = "https://licitacoes.minhaempresa.com.br/";
+      assert.equal(resolveConfiguredAppUrl(), "https://licitacoes.minhaempresa.com.br");
+
+      // Sem variáveis configuradas, resolve dinamicamente pelos headers de proxy do Render
+      delete process.env.APP_URL;
+      delete process.env.RENDER_EXTERNAL_URL;
+      const dynamicOrigin = resolveRequestBaseUrl({
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "nexlic-render.onrender.com",
+        },
+        protocol: "http",
+        get: () => undefined,
+      });
+      assert.equal(dynamicOrigin, "https://nexlic-render.onrender.com");
+    } finally {
+      if (prevAppUrl !== undefined) process.env.APP_URL = prevAppUrl;
+      else delete process.env.APP_URL;
+      if (prevRenderUrl !== undefined) process.env.RENDER_EXTERNAL_URL = prevRenderUrl;
+      else delete process.env.RENDER_EXTERNAL_URL;
+    }
   });
 });

@@ -62,6 +62,36 @@ export function parseRetryAfterHeader(rawHeader: string | null | undefined, fall
   return fallbackSec;
 }
 
+export async function parseUpstreamJsonSafe<T = unknown>(
+  resp: Pick<globalThis.Response, "text" | "headers">
+): Promise<{ ok: true; data: T } | { ok: false; rawPreview: string; isHtml: boolean }> {
+  let rawText = "";
+  try {
+    rawText = await resp.text();
+  } catch {
+    return { ok: false, rawPreview: "", isHtml: false };
+  }
+  const trimmed = String(rawText || "").trim();
+  const contentType = String(resp.headers?.get?.("content-type") || "").toLowerCase();
+  const looksHtml =
+    contentType.includes("text/html") ||
+    /^<!doctype\s+html/i.test(trimmed) ||
+    /^<html[\s>]/i.test(trimmed) ||
+    trimmed.startsWith("<");
+  if (!trimmed) {
+    return { ok: false, rawPreview: "", isHtml: looksHtml };
+  }
+  if (looksHtml && !contentType.includes("application/json")) {
+    return { ok: false, rawPreview: trimmed.slice(0, 200), isHtml: true };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as T;
+    return { ok: true, data: parsed };
+  } catch {
+    return { ok: false, rawPreview: trimmed.slice(0, 200), isHtml: looksHtml };
+  }
+}
+
 export function mapUpstreamErrorToProxyResponse(
   errOrStatus: unknown,
   serviceLabel = "PNCP"
@@ -234,10 +264,12 @@ export function createPncpRouter(): Router {
             signal: controller.signal,
           });
           if (!upstream.ok || upstream.status === 204) continue;
-          const json = (await upstream.json()) as {
+          const parsedJson = await parseUpstreamJsonSafe<{
             resultado?: Array<Record<string, unknown>>;
             data?: Array<Record<string, unknown>>;
-          };
+          }>(upstream);
+          if (!parsedJson.ok || !parsedJson.data || typeof parsedJson.data !== "object") continue;
+          const json = parsedJson.data;
           const rows = Array.isArray(json.resultado)
             ? json.resultado
             : Array.isArray(json.data)
@@ -338,10 +370,14 @@ export function createPncpRouter(): Router {
             { retryAfterSeconds: parseRetryAfterHeader(upstream.headers.get("retry-after"), 5) }
           );
         }
-        const json = (await upstream.json()) as {
+        const parsedJson = await parseUpstreamJsonSafe<{
           resultado?: Array<Record<string, unknown>>;
           data?: Array<Record<string, unknown>>;
-        };
+        }>(upstream);
+        if (!parsedJson.ok || !parsedJson.data || typeof parsedJson.data !== "object") {
+          throw new UpstreamHttpError("Compras.gov.br retornou resposta inválida (não-JSON).", 502);
+        }
+        const json = parsedJson.data;
         const rows = Array.isArray(json.resultado)
           ? json.resultado
           : Array.isArray(json.data)
@@ -503,11 +539,15 @@ export function createPncpRouter(): Router {
               { retryAfterSeconds: parseRetryAfterHeader(upstream.headers.get("retry-after"), 5) }
             );
           }
-          const payload = (await upstream.json()) as {
+          const parsedPayload = await parseUpstreamJsonSafe<{
             data?: Array<Record<string, unknown>>;
             totalPaginas?: number;
             totalRegistros?: number;
-          };
+          }>(upstream);
+          if (!parsedPayload.ok) {
+            throw new UpstreamHttpError("PNCP retornou resposta inválida (não-JSON).", 502);
+          }
+          const payload = parsedPayload.data || {};
           return {
             rows: Array.isArray(payload.data) ? payload.data : [],
             totalPaginas: Number(payload.totalPaginas) || 1,
@@ -741,7 +781,8 @@ export function createPncpRouter(): Router {
         );
         return;
       }
-      const rawItems = await upstream.json();
+      const parsedItems = await parseUpstreamJsonSafe<unknown>(upstream);
+      const rawItems = parsedItems.ok ? parsedItems.data : [];
       const list = Array.isArray(rawItems)
         ? rawItems
         : Array.isArray((rawItems as { data?: unknown[] })?.data)
@@ -809,7 +850,8 @@ export function createPncpRouter(): Router {
         );
         return;
       }
-      const rawFiles = await upstream.json();
+      const parsedFiles = await parseUpstreamJsonSafe<unknown>(upstream);
+      const rawFiles = parsedFiles.ok ? parsedFiles.data : [];
       const list = Array.isArray(rawFiles) ? rawFiles : [];
       const files = list.map((f, idx) => {
         const rec = (f as Record<string, unknown>) || {};
@@ -880,16 +922,27 @@ export function createPncpRouter(): Router {
         return;
       }
 
-      const compra = (await compraRes.json()) as Record<string, unknown>;
+      const parsedCompra = await parseUpstreamJsonSafe<Record<string, unknown>>(compraRes);
+      if (!parsedCompra.ok || !parsedCompra.data || typeof parsedCompra.data !== "object") {
+        sendMappedUpstreamError(
+          res,
+          new UpstreamHttpError("PNCP retornou resposta inválida ao consultar a contratação.", 502),
+          "PNCP"
+        );
+        return;
+      }
+      const compra = parsedCompra.data;
       const orgaoEntidade = (compra.orgaoEntidade as Record<string, unknown>) || {};
       const unidadeOrgao = (compra.unidadeOrgao as Record<string, unknown>) || {};
-      const rawItems = itensRes && itensRes.ok ? await itensRes.json() : [];
+      const parsedItens = itensRes && itensRes.ok ? await parseUpstreamJsonSafe<unknown>(itensRes) : null;
+      const rawItems = parsedItens && parsedItens.ok ? parsedItens.data : [];
       const itemsList = Array.isArray(rawItems)
         ? rawItems
         : Array.isArray((rawItems as { data?: unknown[] })?.data)
           ? (rawItems as { data: unknown[] }).data
           : [];
-      const rawFiles = filesRes && filesRes.ok ? await filesRes.json() : [];
+      const parsedArquivos = filesRes && filesRes.ok ? await parseUpstreamJsonSafe<unknown>(filesRes) : null;
+      const rawFiles = parsedArquivos && parsedArquivos.ok ? parsedArquivos.data : [];
       const filesList = Array.isArray(rawFiles) ? rawFiles : [];
 
       res.json({
@@ -1027,11 +1080,15 @@ export function createPncpRouter(): Router {
             { retryAfterSeconds: parseRetryAfterHeader(upstream.headers.get("retry-after"), 5) }
           );
         }
-        const json = (await upstream.json()) as {
+        const parsedJson = await parseUpstreamJsonSafe<{
           data?: Array<Record<string, unknown>>;
           totalPaginas?: number;
           totalRegistros?: number;
-        };
+        }>(upstream);
+        if (!parsedJson.ok) {
+          throw new UpstreamHttpError(`PNCP ${kind} retornou resposta não-JSON.`, 502);
+        }
+        const json = parsedJson.data || {};
         const rows = Array.isArray(json.data) ? json.data : [];
         return {
           rows,
@@ -1393,11 +1450,21 @@ export function createPncpRouter(): Router {
         return;
       }
 
-      const json = (await upstream.json()) as {
+      const parsedAtasJson = await parseUpstreamJsonSafe<{
         data?: Array<Record<string, unknown>>;
         totalPaginas?: number;
         totalRegistros?: number;
-      };
+      }>(upstream);
+      if (!parsedAtasJson.ok) {
+        sendMappedUpstreamError(
+          res,
+          new UpstreamHttpError("PNCP Atas retornou resposta inválida (não-JSON).", 502),
+          "PNCP (Atas Vigentes)",
+          { atas: [], records: [] }
+        );
+        return;
+      }
+      const json = parsedAtasJson.data || {};
       const rawRows = Array.isArray(json.data) ? json.data : [];
 
       const kwTokens = norm(keyword)
@@ -1624,7 +1691,11 @@ export function createPncpRouter(): Router {
             retryAfterSeconds: parseRetryAfterHeader(resp.headers.get("retry-after"), 5),
           });
         }
-        return (await resp.json()) as Record<string, unknown> | unknown[];
+        const parsedIntel = await parseUpstreamJsonSafe<Record<string, unknown> | unknown[]>(resp);
+        if (!parsedIntel.ok) {
+          throw new UpstreamHttpError("PNCP retornou resposta inválida (não-JSON).", 502);
+        }
+        return parsedIntel.data;
       } finally {
         clearTimeout(timer);
       }
@@ -1865,7 +1936,13 @@ export async function fetchPncpSupplierDossier(params: {
           retryAfterSeconds: parseRetryAfterHeader(resp.headers.get("retry-after"), 5),
         });
       }
-      const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+      const parsedSupplierJson = await parseUpstreamJsonSafe<{
+        data?: Array<Record<string, unknown>>;
+      }>(resp);
+      if (!parsedSupplierJson.ok) {
+        throw new UpstreamHttpError("PNCP retornou resposta inválida (não-JSON) no dossiê.", 502);
+      }
+      const json = parsedSupplierJson.data || {};
       const rawList = Array.isArray(json?.data) ? json.data : [];
       const matched = rawList.filter((row) => {
         const ni = String(

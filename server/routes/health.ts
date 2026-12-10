@@ -11,6 +11,7 @@ import {
   probeGeminiHealthWithCache,
   type GeminiHealthProbeResult,
 } from "../services/gemini.ts";
+import { resolveRequestBaseUrl } from "../services/appUrl.ts";
 import { getExternalAlertChannelStatus } from "../services/externalAlerts.ts";
 
 const DEEP_HEALTH_CACHE_TTL_MS = 60 * 1000;
@@ -198,14 +199,16 @@ export function createHealthRouter(): Router {
   const router = Router();
 
   // Liveness imediato: responde instantaneamente apenas com estado do servidor (nunca aguarda probes externos)
-  router.get("/health", (_req, res) => {
+  router.get("/health", (req, res) => {
     const snap = buildStaticEnvSnapshot();
+    const appUrl = resolveRequestBaseUrl(req);
     res.setHeader("Cache-Control", "no-store, max-age=0");
     res.type("application/json").json({
       ok: true,
       liveness: true,
       runtime: "express",
       nodeEnv: process.env.NODE_ENV || "development",
+      appUrl: appUrl || undefined,
       hasGeminiKey: snap.hasGeminiKey,
       hasSupabaseUrl: snap.hasSupabaseUrl,
       hasSupabaseAnonKey: snap.hasSupabaseAnonKey,
@@ -248,9 +251,11 @@ export function createHealthRouter(): Router {
     }
 
     const payload = await triggerDeepHealthBackgroundRefresh();
+    const appUrl = resolveRequestBaseUrl(req);
     res.setHeader("Cache-Control", "no-store, max-age=0");
     res.type("application/json").json({
       ...payload,
+      ...(appUrl ? { appUrl } : {}),
       cached: false,
       refreshingInBackground: false,
     });

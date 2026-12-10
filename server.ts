@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import express from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -7,6 +8,7 @@ import {
   MISSING_SUPABASE_SECRETS_MSG,
   requireAuth,
 } from "./server/middleware/auth.ts";
+import { inspectSupabaseKey } from "./src/lib/supabaseDiagnostics.ts";
 import {
   apiGeneralRateLimitWithHealthSkip,
   createCorsMiddleware,
@@ -174,8 +176,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
+    const indexHtmlPath = path.join(distPath, "index.html");
+    if (!fs.existsSync(indexHtmlPath)) {
+      console.warn(
+        `[NEXLIC] Atenção: ${indexHtmlPath} não encontrado em produção. Execute "npm run build" antes de iniciar.`
+      );
+    }
+
     app.use(
       express.static(distPath, {
+        index: false,
         setHeaders: (res, filePath) => {
           if (filePath.endsWith(".html")) {
             res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -185,11 +195,38 @@ async function startServer() {
         },
       })
     );
+
     app.get("*", (_req, res) => {
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
       res.setHeader("Pragma", "no-cache");
       res.setHeader("Expires", "0");
-      res.sendFile(path.join(distPath, "index.html"));
+
+      if (!fs.existsSync(indexHtmlPath)) {
+        res
+          .status(503)
+          .type("text/plain; charset=utf-8")
+          .send("NEXLIC em manutenção: execute 'npm run build' para gerar os arquivos de produção em dist/.");
+        return;
+      }
+
+      try {
+        let html = fs.readFileSync(indexHtmlPath, "utf8");
+        const sb = getSupabaseServerConfig();
+        const keyInfo = sb.anonKey ? inspectSupabaseKey(sb.anonKey) : null;
+        if (sb.url && sb.anonKey && keyInfo && !keyInfo.isSecret) {
+          const publicEnvJson = JSON.stringify({
+            VITE_SUPABASE_URL: sb.url,
+            VITE_SUPABASE_ANON_KEY: sb.anonKey,
+          }).replace(/</g, "\\u003c");
+          const envScript = `    <script>window.__NEXLIC_PUBLIC_ENV__=${publicEnvJson};</script>\n`;
+          if (html.includes("</head>")) {
+            html = html.replace("</head>", `${envScript}  </head>`);
+          }
+        }
+        res.type("text/html; charset=utf-8").send(html);
+      } catch {
+        res.sendFile(indexHtmlPath);
+      }
     });
   }
 

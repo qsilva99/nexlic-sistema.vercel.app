@@ -10,12 +10,8 @@ import {
   fetchPncpSupplierDossier,
   mapUpstreamErrorToProxyResponse,
 } from "./pncp.ts";
-import { fetchReceitaCnpjData } from "./receita.ts";
+import { fetchReceitaCnpjData, formatCnpjDisplay, normalizeCnpjInput } from "./receita.ts";
 import type { AuthenticatedRequest } from "../types.ts";
-
-function formatCnpjDisplay(digits: string): string {
-  return digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
-}
 
 export function createConnectorsRouter(): Router {
   const router = Router();
@@ -39,10 +35,10 @@ export function createConnectorsRouter(): Router {
     requireAuth,
     async (req: AuthenticatedRequest, res) => {
       try {
-        const cnpj = String(req.body?.cnpj || "").replace(/\D/g, "");
-        if (cnpj.length !== 14) {
+        const cnpj = normalizeCnpjInput(String(req.body?.cnpj || ""));
+        if (!/^[0-9A-Z]{14}$/.test(cnpj)) {
           res.status(400).json({
-            error: "Informe um CNPJ válido com 14 dígitos para verificação no CEIS/CNEP.",
+            error: "Informe um CNPJ válido com 14 caracteres para verificação no CEIS/CNEP.",
           });
           return;
         }
@@ -66,10 +62,10 @@ export function createConnectorsRouter(): Router {
     requireAuth,
     async (req: AuthenticatedRequest, res) => {
       try {
-        const cnpj = String(req.params.cnpj || "").replace(/\D/g, "");
-        if (cnpj.length !== 14) {
+        const cnpj = normalizeCnpjInput(String(req.params.cnpj || ""));
+        if (!/^[0-9A-Z]{14}$/.test(cnpj)) {
           res.status(400).json({
-            error: "Informe um CNPJ válido com 14 dígitos para consultar o Dossiê Raio-X.",
+            error: "Informe um CNPJ válido com 14 caracteres para consultar o Dossiê Raio-X.",
           });
           return;
         }
@@ -85,10 +81,26 @@ export function createConnectorsRouter(): Router {
           return;
         }
 
+        const isNumericCnpj = /^\d{14}$/.test(cnpj);
         const [receitaRes, sanctionsRes, pncpRes] = await Promise.allSettled([
-          fetchReceitaCnpjData(cnpj),
+          fetchReceitaCnpjData(cnpj, { forceRefresh }),
           portalTransparenciaConnector.checkCompanySanctions(cnpj),
-          fetchPncpSupplierDossier({ cnpj, uf, forceRefresh }),
+          isNumericCnpj
+            ? fetchPncpSupplierDossier({ cnpj, uf, forceRefresh })
+            : Promise.resolve({
+                cnpj,
+                contratosCount: 0,
+                valorTotalContratos: 0,
+                itensGanhos5AnosCount: 0,
+                sessoesPublicasCount: 0,
+                partialData: true,
+                aviso: "Consulta PNCP de contratos aplica-se a CNPJ numérico padrão.",
+                contratos: [],
+                itensGanhos: [],
+                sessoesPublicas: [],
+                consultadoEm: new Date().toISOString(),
+                cached: false,
+              }),
         ]);
 
         const receita = receitaRes.status === "fulfilled" ? receitaRes.value : null;

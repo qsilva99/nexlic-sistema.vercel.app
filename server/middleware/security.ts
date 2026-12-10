@@ -3,6 +3,7 @@ import cors from "cors";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import type { NextFunction, Request, Response } from "express";
+import { normalizeBaseUrl } from "../services/appUrl.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
 export function verifyWebhookSecretConstantTime(provided: string, expected: string): boolean {
@@ -114,6 +115,11 @@ function collectConfiguredCorsOrigins(): Set<string> {
   const allowed = new Set<string>();
   const rawList = [
     process.env.APP_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    process.env.PUBLIC_APP_URL,
+    process.env.RENDER_EXTERNAL_HOSTNAME
+      ? `https://${String(process.env.RENDER_EXTERNAL_HOSTNAME).trim()}`
+      : "",
     process.env.CORS_ORIGIN,
     process.env.CORS_ALLOWED_ORIGINS,
   ]
@@ -121,12 +127,9 @@ function collectConfiguredCorsOrigins(): Set<string> {
     .join(",");
 
   for (const part of rawList.split(",")) {
-    const clean = part.trim();
-    if (!clean || /^MY_[A-Z0-9_]+$/i.test(clean)) continue;
-    try {
-      allowed.add(new URL(clean).origin);
-    } catch {
-      // ignora URL inválida
+    const normalized = normalizeBaseUrl(part);
+    if (normalized) {
+      allowed.add(normalized);
     }
   }
   return allowed;
@@ -163,7 +166,7 @@ export function createCorsMiddleware() {
       callback(null, {
         origin: originHeader,
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allowedHeaders: ["Content-Type", "Authorization", "x-webhook-secret"],
+        allowedHeaders: ["Content-Type", "Authorization", "x-webhook-secret", "x-empresa-id"],
         maxAge: 600,
       });
       return;

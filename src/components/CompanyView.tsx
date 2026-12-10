@@ -58,6 +58,7 @@ import type {
   LegalRepresentative,
   PortalAuthType,
   RbacUser,
+  ReceitaCnpjData,
   SimplesAnexo,
   SimplesFaixa,
   TaxRegimeType,
@@ -116,6 +117,7 @@ interface CompanyViewProps {
     razaoSocial?: string;
     cnpj?: string;
   }) => Promise<EmpresaOption>;
+  onLookupCnpj?: (cnpj: string) => Promise<ReceitaCnpjData | null>;
   onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
@@ -216,9 +218,11 @@ export function CompanyView({
   activeEmpresaId,
   onSwitchEmpresa,
   onCreateEmpresa,
+  onLookupCnpj,
   onNotifyToast,
 }: CompanyViewProps) {
   const [subTab, setSubTab] = useState<CompanySubTab>("dados-representantes");
+  const [lookingUpCompanyCnpj, setLookingUpCompanyCnpj] = useState(false);
   const [switchingEmpresa, setSwitchingEmpresa] = useState(false);
   const [newEmpresaOpen, setNewEmpresaOpen] = useState(false);
   const [newEmpresaNome, setNewEmpresaNome] = useState("");
@@ -756,13 +760,58 @@ export function CompanyView({
               </div>
               <div>
                 <label className="block font-bold text-slate-600 mb-1">CNPJ</label>
-                <input
-                  type="text"
-                  value={company.cnpj}
-                  onChange={(e) => onUpdateCompany({ cnpj: e.target.value })}
-                  placeholder="00.000.000/0001-00"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={company.cnpj}
+                    onChange={(e) => onUpdateCompany({ cnpj: e.target.value })}
+                    placeholder="00.000.000/0001-00"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0077FF]"
+                  />
+                  {onLookupCnpj && (
+                    <button
+                      type="button"
+                      disabled={lookingUpCompanyCnpj}
+                      onClick={async () => {
+                        setLookingUpCompanyCnpj(true);
+                        try {
+                          const data = await onLookupCnpj(company.cnpj);
+                          if (!data) return;
+                          const addrParts = [
+                            data.logradouro,
+                            data.numero,
+                            data.bairro,
+                            data.municipio ? `${data.municipio}/${data.uf || ""}` : data.uf,
+                            data.cep ? `CEP ${data.cep}` : "",
+                          ].filter(Boolean);
+                          onUpdateCompany({
+                            cnpj: data.cnpj || company.cnpj,
+                            razaoSocial: data.razaoSocial || company.razaoSocial,
+                            nomeFantasia: data.nomeFantasia || company.nomeFantasia,
+                            endereco: addrParts.length > 0 ? addrParts.join(", ") : company.endereco,
+                            email: data.email || company.email,
+                            telefone: data.telefone || company.telefone,
+                            enquadramento:
+                              data.mei === true
+                                ? "MEI"
+                                : data.porte || company.enquadramento,
+                          });
+                        } finally {
+                          setLookingUpCompanyCnpj(false);
+                        }
+                      }}
+                      title="Consultar e preencher dados pela Receita Federal"
+                      className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#005FCC] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                    >
+                      {lookingUpCompanyCnpj ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Globe className="w-3.5 h-3.5" />
+                      )}
+                      {lookingUpCompanyCnpj ? "Buscando..." : "Consultar"}
+                    </button>
+                  )}
+                </div>
               </div>
               <div>
                 <label className="block font-bold text-slate-600 mb-1">Inscrição Estadual (IE)</label>

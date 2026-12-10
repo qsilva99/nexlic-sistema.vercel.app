@@ -381,8 +381,7 @@ export function SuppliersView({
   }, [aggregatedMaterials, categoryFilter, searchTerm]);
 
   const handleLookup = async () => {
-    const clean = newSupplier.cnpj.replace(/\D/g, "");
-    if (clean.length !== 14) return;
+    const clean = newSupplier.cnpj.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
     setLookingUpCnpj(true);
     try {
       const data = await onLookupCnpj(clean);

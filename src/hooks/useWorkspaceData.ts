@@ -59,7 +59,7 @@ import {
   DEFAULT_NOTIFICATION_PREFS,
   buildMonitorListFromWorkspace,
 } from "../lib/robotMonitor";
-import { safeParseApiResponse } from "../lib/safeApiFetch";
+import { AI_SERVER_UNREACHABLE_MSG, safeParseApiResponse } from "../lib/safeApiFetch";
 import { evaluateTenderComplianceGate } from "../lib/habilitacaoDossier";
 import { getSupabaseClient } from "../lib/supabaseClient";
 import {
@@ -3587,9 +3587,9 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
   const handleLookupReceitaCnpj = useCallback(
     async (cnpj: string): Promise<ReceitaCnpjData | null> => {
       const clean = cnpj.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
-      if (clean.length !== 14) {
+      if (!/^[0-9A-Z]{14}$/.test(clean)) {
         showToast(
-          "Informe um CNPJ com 14 caracteres para consultar a Receita Federal.",
+          "Informe um CNPJ válido com 14 caracteres para consultar a Receita Federal.",
           "error"
         );
         return null;
@@ -3602,6 +3602,32 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         minute: "2-digit",
       });
 
+      // 1) Consulta prioritária via backend Express (/api/receita/cnpj/:cnpj):
+      // possui cache (20 min), timeouts independentes e fallback entre 4 provedores sem problemas de CORS.
+      let serverUnreachable = false;
+      let serverErrorMessage: string | null = null;
+      try {
+        const res = await apiFetch(`/api/receita/cnpj/${clean}`);
+        const body = await safeParseApiResponse<ReceitaCnpjData>(res, {
+          requiredFields: ["razaoSocial"],
+          defaultError: "Falha ao consultar CNPJ na Receita Federal via servidor.",
+        });
+        showToast(`Receita Federal: ${body.razaoSocial} (${body.situacaoCadastral})`);
+        return body;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        serverErrorMessage = msg || null;
+        serverUnreachable =
+          msg === AI_SERVER_UNREACHABLE_MSG ||
+          /failed to fetch|networkerror|load failed|fora do ar|sem backend/i.test(msg);
+      }
+
+      if (!serverUnreachable && serverErrorMessage) {
+        showToast(serverErrorMessage, "error");
+        return null;
+      }
+
+      // 2) Fallback direto no navegador apenas se o servidor Express estiver inacessível (ex.: preview estático)
       const mapOpenData = (d: Record<string, unknown>, fonte: string): ReceitaCnpjData => ({
         cnpj: cnpjFmt,
         razaoSocial: String(d.razao_social || ""),
@@ -3640,13 +3666,19 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
 
       const fetchJson = async (url: string, headers?: Record<string, string>) => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
+        const timer = setTimeout(() => controller.abort(), 7000);
         try {
           const res = await fetch(url, {
             headers: { Accept: "application/json", ...(headers || {}) },
             signal: controller.signal,
           });
-          const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+          const raw = await res.text().catch(() => "");
+          let body: Record<string, unknown> | null = null;
+          try {
+            body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+          } catch {
+            body = null;
+          }
           return { ok: res.ok, status: res.status, body };
         } finally {
           clearTimeout(timer);
@@ -3657,7 +3689,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
 
       try {
         const r = await fetchJson(`https://brasilapi.com.br/api/cnpj/v1/${clean}`);
-        if (r.ok && r.body) {
+        if (r.ok && r.body && r.body.razao_social) {
           const data = mapOpenData(r.body, "Receita Federal (via BrasilAPI)");
           showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
           return data;
@@ -3676,25 +3708,56 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         }
         if (r.status === 400 || r.status === 404) notFound = true;
       } catch {
-        // fallback server
+        // fallback next
       }
 
-      try {
-        const res = await apiFetch(`/api/receita/cnpj/${clean}`);
-        const body = await safeParseApiResponse<ReceitaCnpjData>(res, {
-          requiredFields: ["razaoSocial"],
-          defaultError: "Falha ao consultar CNPJ na Receita Federal via servidor.",
-        });
-        showToast(`Receita Federal: ${body.razaoSocial} (${body.situacaoCadastral})`);
-        return body;
-      } catch {
-        // ignore
+      if (/^\d{14}$/.test(clean)) {
+        try {
+          const r = await fetchJson(`https://publica.cnpj.ws/cnpj/${clean}`);
+          if (r.ok && r.body && r.body.razao_social) {
+            const est = (r.body.estabelecimento as Record<string, unknown>) || {};
+            const atv = (est.atividade_principal as Record<string, unknown>) || {};
+            const nat = (r.body.natureza_juridica as Record<string, unknown>) || {};
+            const porteObj = (r.body.porte as Record<string, unknown>) || {};
+            const cidadeObj = (est.cidade as Record<string, unknown>) || {};
+            const estadoObj = (est.estado as Record<string, unknown>) || {};
+            const data: ReceitaCnpjData = {
+              cnpj: cnpjFmt,
+              razaoSocial: String(r.body.razao_social || ""),
+              nomeFantasia: String(est.nome_fantasia || r.body.razao_social || ""),
+              situacaoCadastral: String(est.situacao_cadastral || "DESCONHECIDA"),
+              dataAbertura: String(est.data_inicio_atividade || ""),
+              cnaePrincipal: `${String(atv.subclasse || atv.id || "")} - ${String(atv.descricao || "")}`.trim(),
+              naturezaJuridica: String(nat.descricao || ""),
+              porte: String(porteObj.descricao || ""),
+              simplesNacional: null,
+              mei: null,
+              logradouro: `${String(est.tipo_logradouro || "")} ${String(est.logradouro || "")}`.trim(),
+              numero: String(est.numero || ""),
+              bairro: String(est.bairro || ""),
+              municipio: String(cidadeObj.nome || ""),
+              uf: String(estadoObj.sigla || ""),
+              cep: String(est.cep || ""),
+              telefone: String(est.telefone1 || ""),
+              email: String(est.email || ""),
+              socios: [],
+              consultadoEm: new Date().toISOString(),
+              fonte: `Receita Federal (via CNPJ.ws) • consultado em ${stamp}`,
+            };
+            showToast(`Receita Federal: ${data.razaoSocial} (${data.situacaoCadastral})`);
+            return data;
+          }
+          if (r.status === 400 || r.status === 404) notFound = true;
+        } catch {
+          // ignore
+        }
       }
 
       showToast(
         notFound
-          ? "CNPJ não encontrado na base aberta da Receita Federal. Confira os números."
-          : "Não foi possível consultar a Receita agora (serviço instável ou sem internet). Tente novamente em instantes.",
+          ? "CNPJ não encontrado na base aberta da Receita Federal. Confira os caracteres."
+          : serverErrorMessage ||
+              "Não foi possível consultar a Receita agora (serviço instável ou sem internet). Tente novamente em instantes.",
         "error"
       );
       return null;

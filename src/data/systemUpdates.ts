@@ -3,6 +3,14 @@ import type { TabId } from "../types";
 
 export type SystemUpdateKind = "NOVIDADE" | "CORREÇÃO";
 
+export interface SystemUpdateChangedFile {
+  path: string;
+  module: string;
+  targetTab?: TabId;
+  status: "NOVO" | "ATUALIZADO";
+  modifiedAt: string;
+}
+
 export interface SystemUpdateEntry {
   id: string;
   data: string; // DD/MM/AAAA
@@ -14,6 +22,12 @@ export interface SystemUpdateEntry {
   targetTab?: TabId;
   isAutoBuild?: boolean;
   buildTimeIso?: string;
+  commitShort?: string;
+  commitMessage?: string;
+  detectionSource?: "git" | "filesystem";
+  totalChangedCount?: number;
+  modulesTouched?: string[];
+  changedFiles?: SystemUpdateChangedFile[];
 }
 
 export interface NexlicBuildInfo {
@@ -23,6 +37,13 @@ export interface NexlicBuildInfo {
   buildDateBR: string;
   buildDateTimeBR: string;
   source: "vite-define" | "env" | "meta-tag" | "runtime";
+  commitShort?: string;
+  commitMessage?: string;
+  detectionSource?: "git" | "filesystem";
+  totalChangedCount?: number;
+  modulesTouched?: string[];
+  primaryTab?: TabId;
+  changedFiles?: SystemUpdateChangedFile[];
 }
 
 const SEEN_BUILD_STORAGE_KEY = "nexlic_updates_seen_build_id";
@@ -52,6 +73,52 @@ function readEnvVersion(): string | undefined {
   }
 }
 
+function readViteBuildManifest(): Partial<NexlicBuildInfo> {
+  try {
+    if (typeof __NEXLIC_BUILD_MANIFEST__ === "undefined" || !__NEXLIC_BUILD_MANIFEST__) {
+      return {};
+    }
+    const raw =
+      typeof __NEXLIC_BUILD_MANIFEST__ === "string"
+        ? (JSON.parse(__NEXLIC_BUILD_MANIFEST__) as Record<string, unknown>)
+        : (__NEXLIC_BUILD_MANIFEST__ as unknown as Record<string, unknown>);
+    if (!raw || typeof raw !== "object") return {};
+
+    const changedFiles: SystemUpdateChangedFile[] = Array.isArray(raw.changedFiles)
+      ? raw.changedFiles
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map((item) => ({
+            path: String(item.path || ""),
+            module: String(item.module || "Núcleo NEXLIC"),
+            targetTab: typeof item.targetTab === "string" ? (item.targetTab as TabId) : undefined,
+            status: (item.status === "NOVO" ? "NOVO" : "ATUALIZADO") as "NOVO" | "ATUALIZADO",
+            modifiedAt: String(item.modifiedAt || ""),
+          }))
+          .filter((item) => Boolean(item.path))
+      : [];
+
+    const modulesTouched = Array.isArray(raw.modulesTouched)
+      ? raw.modulesTouched.filter((m): m is string => typeof m === "string" && Boolean(m.trim()))
+      : [];
+
+    return {
+      commitShort: typeof raw.commitShort === "string" ? raw.commitShort : undefined,
+      commitMessage: typeof raw.commitMessage === "string" ? raw.commitMessage : undefined,
+      detectionSource:
+        raw.detectionSource === "git" || raw.detectionSource === "filesystem"
+          ? raw.detectionSource
+          : undefined,
+      totalChangedCount:
+        typeof raw.totalChangedCount === "number" ? raw.totalChangedCount : changedFiles.length,
+      modulesTouched,
+      primaryTab: typeof raw.primaryTab === "string" ? (raw.primaryTab as TabId) : undefined,
+      changedFiles,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function getNexlicBuildInfo(): NexlicBuildInfo {
   const defineTime =
     typeof __NEXLIC_BUILD_TIME__ !== "undefined" && __NEXLIC_BUILD_TIME__
@@ -68,6 +135,7 @@ export function getNexlicBuildInfo(): NexlicBuildInfo {
 
   const metaTag = readMetaBuildTag();
   const envVersion = readEnvVersion();
+  const manifest = readViteBuildManifest();
 
   const buildTimeIso =
     defineTime || metaTag.buildTimeIso || new Date().toISOString();
@@ -94,6 +162,19 @@ export function getNexlicBuildInfo(): NexlicBuildInfo {
     buildDateBR,
     buildDateTimeBR,
     source,
+    ...(manifest.commitShort ? { commitShort: manifest.commitShort } : {}),
+    ...(manifest.commitMessage ? { commitMessage: manifest.commitMessage } : {}),
+    ...(manifest.detectionSource ? { detectionSource: manifest.detectionSource } : {}),
+    ...(typeof manifest.totalChangedCount === "number"
+      ? { totalChangedCount: manifest.totalChangedCount }
+      : {}),
+    ...(manifest.modulesTouched && manifest.modulesTouched.length > 0
+      ? { modulesTouched: manifest.modulesTouched }
+      : {}),
+    ...(manifest.primaryTab ? { primaryTab: manifest.primaryTab } : {}),
+    ...(manifest.changedFiles && manifest.changedFiles.length > 0
+      ? { changedFiles: manifest.changedFiles }
+      : {}),
   };
 }
 
@@ -301,17 +382,49 @@ export const STATIC_SYSTEM_UPDATES: SystemUpdateEntry[] = [
 export function buildAutoBuildUpdateEntry(
   buildInfo: NexlicBuildInfo = getNexlicBuildInfo()
 ): SystemUpdateEntry {
+  const files = buildInfo.changedFiles || [];
+  const totalCount = buildInfo.totalChangedCount ?? files.length;
+  const modules = (buildInfo.modulesTouched || []).filter(Boolean);
+  const displayModules = modules.slice(0, 4);
+  const extraModulesCount = Math.max(0, modules.length - displayModules.length);
+  const moduleSummary =
+    displayModules.length > 0
+      ? `${displayModules.join(", ")}${extraModulesCount > 0 ? ` (+${extraModulesCount})` : ""}`
+      : "Dashboard & Núcleo do Sistema";
+
+  const commitHint = buildInfo.commitShort
+    ? ` · Commit ${buildInfo.commitShort}${
+        buildInfo.commitMessage ? `: ${buildInfo.commitMessage}` : ""
+      }`
+    : "";
+
+  const resumo =
+    files.length > 0
+      ? `Compilação ${buildInfo.buildId} gerada automaticamente a partir de ${totalCount} arquivo(s) atualizado(s) (${moduleSummary})${commitHint}. Controle anti-cache ativo para HTML/preview.`
+      : `Compilação automática ${buildInfo.buildId} em vigor com controle anti-cache ativo para HTML/preview${commitHint}.`;
+
+  const titulo =
+    files.length > 0
+      ? `Build Ativo (${totalCount} arquivo${totalCount === 1 ? "" : "s"} · ${buildInfo.buildDateTimeBR})`
+      : `Build Ativo Sincronizado (${buildInfo.buildDateTimeBR})`;
+
   return {
     id: `upd-build-${buildInfo.buildId}`,
     data: buildInfo.buildDateBR,
     versao: buildInfo.version,
     tipo: "NOVIDADE",
-    titulo: `Build Ativo Sincronizado (${buildInfo.buildDateTimeBR})`,
-    resumo: `Compilação automática ${buildInfo.buildId} em vigor com controle anti-cache ativo para HTML/preview, integrando Análise de CNPJ, Robô de Lances com trava de piso, Central do Pregoeiro, IA calibrável do Radar e Comparador Edital × Portal.`,
-    moduloLabel: "Dashboard & Núcleo do Sistema",
-    targetTab: "dashboard",
+    titulo,
+    resumo,
+    moduloLabel: modules[0] || "Dashboard & Núcleo do Sistema",
+    targetTab: buildInfo.primaryTab || "dashboard",
     isAutoBuild: true,
     buildTimeIso: buildInfo.buildTimeIso,
+    commitShort: buildInfo.commitShort,
+    commitMessage: buildInfo.commitMessage,
+    detectionSource: buildInfo.detectionSource,
+    totalChangedCount: totalCount,
+    modulesTouched: modules,
+    changedFiles: files,
   };
 }
 

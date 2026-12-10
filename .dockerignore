@@ -1,0 +1,14 @@
+node_modules
+dist
+build
+coverage
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.data
+*.log
+.DS_Store
+.aistudio
+walkthrough.md
