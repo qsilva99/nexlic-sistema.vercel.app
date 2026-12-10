@@ -167,33 +167,158 @@ set search_path = public
 as $$
 declare
   v_role text;
-  v_result jsonb;
+  v_emp record;
+  v_items jsonb := '[]'::jsonb;
+  v_has_lds boolean := to_regclass('public.licitacoes_data_show') is not null;
+  v_has_lic boolean := to_regclass('public.licitacoes') is not null;
+  v_has_nf_reg boolean := to_regclass('public.notas_fiscais') is not null;
+  v_has_nfes boolean := to_regclass('public.nfes_emitidas') is not null;
+  v_has_fin boolean := to_regclass('public.financeiro_lancamentos') is not null;
+  v_has_est boolean := to_regclass('public.estoque_itens') is not null;
+  v_has_atas boolean := to_regclass('public.atas_contratos') is not null;
+  v_total_lic bigint;
+  v_venc_lic bigint;
+  v_val_lic numeric;
+  v_fat_nfe numeric;
+  v_rec_aberto numeric;
+  v_pag_aberto numeric;
+  v_itens_est bigint;
+  v_atas_ativas bigint;
 begin
   v_role := public.nexlic_current_role();
   if v_role <> 'admin' then
     raise exception 'Acesso negado: somente administradores podem consultar o consolidado multiempresa.';
   end if;
 
-  select coalesce(jsonb_agg(row_to_json(t)), '[]'::jsonb)
-  into v_result
-  from (
-    select
-      e.id as empresa_id,
-      e.nome,
-      e.razao_social,
-      e.cnpj,
-      e.ativo,
-      (select count(*) from public.licitacoes l where l.empresa_id = e.id) as total_licitacoes,
-      (select count(*) from public.licitacoes l where l.empresa_id = e.id and l.resultado in ('Vencida', 'Ganho / Homologado')) as total_vencidas,
-      (select coalesce(sum(l.valor_final_vencedor), 0) from public.licitacoes l where l.empresa_id = e.id and l.resultado in ('Vencida', 'Ganho / Homologado')) as valor_contratado,
-      (select coalesce(sum(f.valor), 0) from public.financeiro_lancamentos f where f.empresa_id = e.id and f.tipo = 'receber' and f.status = 'Liquidado') as total_recebido,
-      (select coalesce(sum(f.valor), 0) from public.financeiro_lancamentos f where f.empresa_id = e.id and f.tipo = 'pagar' and f.status = 'Liquidado') as total_pago,
-      (select count(*) from public.notas_fiscais nf where nf.empresa_id = e.id and nf.status <> 'Cancelada') as total_nfes
+  for v_emp in
+    select e.id, e.nome, e.razao_social, e.cnpj, e.ativo
     from public.empresas e
     order by e.criado_em asc
-  ) t;
+  loop
+    v_total_lic := 0;
+    v_venc_lic := 0;
+    v_val_lic := 0;
+    v_fat_nfe := 0;
+    v_rec_aberto := 0;
+    v_pag_aberto := 0;
+    v_itens_est := 0;
+    v_atas_ativas := 0;
 
-  return v_result;
+    if v_has_lds then
+      execute $q$
+        select
+          count(*),
+          count(*) filter (where coalesce(dados->>'resultado', '') in ('Vencida', 'Ganho / Homologado')),
+          coalesce(sum(
+            case
+              when coalesce(dados->>'valorFinalVencedor', '') ~ '^[0-9]+(\.[0-9]+)?$'
+                   and (dados->>'valorFinalVencedor')::numeric > 0
+                then (dados->>'valorFinalVencedor')::numeric
+              when coalesce(dados->>'valorEstimado', '') ~ '^[0-9]+(\.[0-9]+)?$'
+                then (dados->>'valorEstimado')::numeric
+              else 0
+            end
+          ), 0)
+        from public.licitacoes_data_show
+        where empresa_id = $1
+      $q$ into v_total_lic, v_venc_lic, v_val_lic using v_emp.id;
+    end if;
+
+    if v_total_lic = 0 and v_has_lic then
+      execute $q$
+        select
+          count(*),
+          count(*) filter (where coalesce(resultado, '') in ('Vencida', 'Ganho / Homologado')),
+          coalesce(sum(coalesce(nullif(valor_final_vencedor, 0), valor_estimado, 0)), 0)
+        from public.licitacoes
+        where empresa_id = $1
+      $q$ into v_total_lic, v_venc_lic, v_val_lic using v_emp.id;
+    end if;
+
+    if v_has_nfes then
+      execute $q$
+        select coalesce(sum(valor_total), 0)
+        from public.nfes_emitidas
+        where empresa_id = $1
+          and coalesce(status, '') <> 'Cancelada'
+      $q$ into v_fat_nfe using v_emp.id;
+    end if;
+
+    if v_fat_nfe = 0 and v_has_nf_reg then
+      execute $q$
+        select coalesce(sum(valor_venda), 0)
+        from public.notas_fiscais
+        where empresa_id = $1
+          and coalesce(status_recebimento, '') <> 'Cancelada'
+      $q$ into v_fat_nfe using v_emp.id;
+    end if;
+
+    if v_has_fin then
+      execute $q$
+        select
+          coalesce(sum(
+            case
+              when coalesce(dados->>'tipo', 'receber') = 'receber'
+                   and coalesce(dados->>'status', 'Pendente') not in ('Liquidado', 'Cancelado')
+                   and coalesce(dados->>'valor', '') ~ '^[0-9]+(\.[0-9]+)?$'
+                then (dados->>'valor')::numeric
+              else 0
+            end
+          ), 0),
+          coalesce(sum(
+            case
+              when coalesce(dados->>'tipo', '') = 'pagar'
+                   and coalesce(dados->>'status', 'Pendente') not in ('Liquidado', 'Cancelado')
+                   and coalesce(dados->>'valor', '') ~ '^[0-9]+(\.[0-9]+)?$'
+                then (dados->>'valor')::numeric
+              else 0
+            end
+          ), 0)
+        from public.financeiro_lancamentos
+        where empresa_id = $1
+          and id not like 'cfg-%'
+          and id not like 'offer-analysis-%'
+          and coalesce(dados->>'recordKind', '') = ''
+      $q$ into v_rec_aberto, v_pag_aberto using v_emp.id;
+    end if;
+
+    if v_has_est then
+      execute $q$
+        select count(*)
+        from public.estoque_itens
+        where empresa_id = $1
+      $q$ into v_itens_est using v_emp.id;
+    end if;
+
+    if v_has_atas then
+      execute $q$
+        select count(*)
+        from public.atas_contratos
+        where empresa_id = $1
+          and coalesce(status, 'Vigente') = 'Vigente'
+      $q$ into v_atas_ativas using v_emp.id;
+    end if;
+
+    v_items := v_items || jsonb_build_array(
+      jsonb_build_object(
+        'empresa_id', v_emp.id,
+        'nome_empresa', coalesce(nullif(trim(v_emp.nome), ''), nullif(trim(v_emp.razao_social), ''), 'Empresa'),
+        'razao_social', coalesce(v_emp.razao_social, ''),
+        'cnpj', coalesce(v_emp.cnpj, ''),
+        'ativo', coalesce(v_emp.ativo, true),
+        'total_licitacoes', v_total_lic,
+        'licitacoes_vencidas', v_venc_lic,
+        'valor_estimado_licitacoes', v_val_lic,
+        'faturamento_nfe', v_fat_nfe,
+        'contas_receber_aberto', v_rec_aberto,
+        'contas_pagar_aberto', v_pag_aberto,
+        'itens_estoque', v_itens_est,
+        'atas_vigentes', v_atas_ativas
+      )
+    );
+  end loop;
+
+  return v_items;
 end;
 $$;
 
@@ -201,3 +326,7 @@ revoke all on function public.admin_consolidated_empresa_summary() from public;
 grant execute on function public.admin_consolidated_empresa_summary() to authenticated;
 
 commit;
+
+-- Atualiza imediatamente o schema cache do PostgREST para reconhecer a RPC sem parâmetros
+notify pgrst, 'reload schema';
+

@@ -3,11 +3,13 @@ import { createClient } from "@supabase/supabase-js";
 import {
   createAdminSupabaseClient,
   createRequestSupabaseClient,
+  getSupabaseConfigDiagnosticMessage,
   getSupabaseServerConfig,
   invalidateSupabaseTokenCache,
   MISSING_SUPABASE_SECRETS_MSG,
   requireAdmin,
   requireAuth,
+  validateSupabaseHttpUrl,
 } from "../middleware/auth.ts";
 import type { AuthenticatedRequest, UserRole } from "../types.ts";
 
@@ -16,9 +18,10 @@ export function createAuthRouter(): Router {
 
   // Público antes do login: informa se já existe ao menos 1 administrador ativo
   router.get("/auth/bootstrap-status", async (_req, res) => {
-    const { url, anonKey } = getSupabaseServerConfig();
-    if (!url || !anonKey) {
-      res.status(503).json({ hasAdmin: true, error: MISSING_SUPABASE_SECRETS_MSG });
+    const sbCfg = getSupabaseServerConfig();
+    const { url, anonKey } = sbCfg;
+    if (!sbCfg.urlValid || !url || !anonKey) {
+      res.status(503).json({ hasAdmin: true, error: getSupabaseConfigDiagnosticMessage(sbCfg) });
       return;
     }
     try {
@@ -36,6 +39,14 @@ export function createAuthRouter(): Router {
           });
           return;
         }
+      }
+
+      if (!validateSupabaseHttpUrl(url).valid) {
+        res.json({
+          hasAdmin: true,
+          initialAdminEnvConfigured: Boolean(String(process.env.INITIAL_ADMIN_EMAIL || "").trim()),
+        });
+        return;
       }
 
       const anonClient = createClient(url, anonKey, {
@@ -65,9 +76,10 @@ export function createAuthRouter(): Router {
 
   // Auto-cadastro / reivindicação do Administrador Inicial (via INITIAL_ADMIN_EMAIL ou 0 admins existentes)
   router.post("/auth/bootstrap-admin", async (req, res) => {
-    const { url, anonKey } = getSupabaseServerConfig();
-    if (!url || !anonKey) {
-      res.status(503).json({ error: MISSING_SUPABASE_SECRETS_MSG });
+    const sbCfg = getSupabaseServerConfig();
+    const { url, anonKey } = sbCfg;
+    if (!sbCfg.urlValid || !url || !anonKey) {
+      res.status(503).json({ error: getSupabaseConfigDiagnosticMessage(sbCfg) });
       return;
     }
 

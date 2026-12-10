@@ -110,6 +110,10 @@ interface ServerCheckPayload {
   checkedAt: string;
   runtime?: string;
   hasSupabaseUrl?: boolean;
+  supabaseUrlValid?: boolean;
+  supabaseUrlProblem?: string | null;
+  invalidUrlEnvVar?: string | null;
+  diagnosticMessage?: string;
   hasSupabaseAnonKey?: boolean;
   hasGeminiKey?: boolean;
   serverConfig: {
@@ -117,6 +121,10 @@ interface ServerCheckPayload {
     aiConfigured: boolean;
     hasGeminiKey?: boolean;
     hasSupabaseUrl?: boolean;
+    supabaseUrlValid?: boolean;
+    supabaseUrlProblem?: string | null;
+    invalidUrlEnvVar?: string | null;
+    diagnosticMessage?: string;
     hasSupabaseAnonKey?: boolean;
     supabaseAuthConfigured: boolean;
     supabaseUrlConfigured?: boolean;
@@ -448,9 +456,17 @@ export async function runFullSystemCheck(params: {
       const errMsg = record.error.trim();
       let fixHint =
         "Verifique se o servidor Node/Express está ativo e se sua conta possui perfil 'admin' ativo no Supabase.";
-      if (resp.status === 503 || /VITE_SUPABASE_URL|VITE_SUPABASE_ANON_KEY|SUPABASE_URL/i.test(errMsg)) {
-        fixHint =
-          "Adicione VITE_SUPABASE_URL (ou SUPABASE_URL) e VITE_SUPABASE_ANON_KEY (ou SUPABASE_ANON_KEY) em Settings > Secrets no AI Studio e reinicie o servidor Express.";
+      if (
+        resp.status === 503 ||
+        /VITE_SUPABASE_URL|VITE_SUPABASE_ANON_KEY|SUPABASE_URL|Invalid supabaseUrl/i.test(errMsg)
+      ) {
+        const invalidVar =
+          typeof record.invalidUrlEnvVar === "string" && record.invalidUrlEnvVar.trim()
+            ? record.invalidUrlEnvVar.trim()
+            : null;
+        fixHint = invalidVar
+          ? `Revise a variável ${invalidVar} no ambiente do servidor (Render > Environment ou AI Studio > Secrets): informe a URL completa começando com https:// (ex.: https://seu-projeto.supabase.co) e reinicie o servidor.`
+          : "Adicione ou revise SUPABASE_URL / VITE_SUPABASE_URL (começando com https://) e SUPABASE_ANON_KEY / VITE_SUPABASE_ANON_KEY no Render (ou Settings > Secrets no AI Studio) e reinicie o servidor Express.";
       } else if (resp.status === 403) {
         fixHint =
           "Confirme na tabela public.perfis_usuarios do Supabase que seu usuário tem role = 'admin' e ativo = true.";
@@ -503,15 +519,38 @@ export async function runFullSystemCheck(params: {
     const hasSupaKey =
       cfg.hasSupabaseAnonKey ?? serverPayload.hasSupabaseAnonKey ?? cfg.supabaseAnonKeyConfigured ?? cfg.supabaseAuthConfigured;
     const hasGemini = cfg.hasGeminiKey ?? serverPayload.hasGeminiKey ?? cfg.aiConfigured;
+    const invalidUrlVar = cfg.invalidUrlEnvVar ?? serverPayload.invalidUrlEnvVar ?? null;
+    const urlProblem = cfg.supabaseUrlProblem ?? serverPayload.supabaseUrlProblem ?? null;
+    const serverDiagMsg = cfg.diagnosticMessage ?? serverPayload.diagnosticMessage ?? "";
 
     const missingRequiredSecrets = [
-      ...(!hasSupaUrl ? ["VITE_SUPABASE_URL"] : []),
-      ...(!hasSupaKey ? ["VITE_SUPABASE_ANON_KEY"] : []),
+      ...(!hasSupaUrl && !invalidUrlVar ? ["SUPABASE_URL / VITE_SUPABASE_URL"] : []),
+      ...(!hasSupaKey ? ["SUPABASE_ANON_KEY / VITE_SUPABASE_ANON_KEY"] : []),
       ...(!hasGemini ? ["GEMINI_API_KEY"] : []),
     ];
     const optionalWebhookNote = !cfg.bankWebhookSecretConfigured
       ? "Webhook PIX Secret (BANK_WEBHOOK_SECRET) é opcional caso o webhook PIX não esteja em uso."
       : "";
+
+    const supaUrlLabel = hasSupaUrl
+      ? "OK"
+      : invalidUrlVar
+        ? `Inválida em ${invalidUrlVar} (${urlProblem || "deve começar com https:// ou http://"})`
+        : "Ausente (defina SUPABASE_URL ou VITE_SUPABASE_URL)";
+
+    const fixParts: string[] = [];
+    if (serverDiagMsg) {
+      fixParts.push(serverDiagMsg);
+    } else if (missingRequiredSecrets.length > 0) {
+      fixParts.push(
+        `Salve ${missingRequiredSecrets.join(
+          ", "
+        )} nas variáveis de ambiente do servidor (Render > Environment ou AI Studio Settings > Secrets) e reinicie o servidor Express.`
+      );
+    }
+    if (optionalWebhookNote) {
+      fixParts.push(optionalWebhookNote);
+    }
 
     probes.push({
       id: "server-secrets",
@@ -522,10 +561,8 @@ export async function runFullSystemCheck(params: {
             ? "ok"
             : "warn"
           : "fail",
-      detail: `hasSupabaseUrl: ${
-        hasSupaUrl ? "OK" : "Ausente (defina VITE_SUPABASE_URL)"
-      } · hasSupabaseAnonKey: ${
-        hasSupaKey ? "OK" : "Ausente (defina VITE_SUPABASE_ANON_KEY)"
+      detail: `hasSupabaseUrl: ${supaUrlLabel} · hasSupabaseAnonKey: ${
+        hasSupaKey ? "OK" : "Ausente (defina SUPABASE_ANON_KEY ou VITE_SUPABASE_ANON_KEY)"
       } · hasGeminiKey: ${
         hasGemini ? "OK" : "Ausente (defina GEMINI_API_KEY)"
       } · Webhook PIX Secret: ${
@@ -533,14 +570,7 @@ export async function runFullSystemCheck(params: {
           ? "OK"
           : "Não configurado (opcional se o webhook PIX não estiver em uso)"
       }`,
-      howToFix:
-        missingRequiredSecrets.length > 0
-          ? `Salve os nomes exatos ${missingRequiredSecrets.join(
-              ", "
-            )} no painel Settings > Secrets (ou SUPABASE_URL / SUPABASE_ANON_KEY como fallback no servidor) e reinicie o servidor Express para liberar IA Gemini, PNCP e BrasilAPI.${
-              optionalWebhookNote ? ` ${optionalWebhookNote}` : ""
-            }`
-          : optionalWebhookNote || undefined,
+      howToFix: fixParts.length > 0 ? fixParts.join(" ") : undefined,
     });
 
     probes.push({

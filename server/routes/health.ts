@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { projectRefFromUrl } from "../../src/lib/supabaseDiagnostics.ts";
 import {
+  getSupabaseConfigDiagnosticMessage,
   getSupabaseKeyDiagnosticsWithCache,
   getSupabaseServerConfig,
   MISSING_SUPABASE_SECRETS_MSG,
@@ -130,6 +131,9 @@ async function computeDeepHealth(): Promise<DeepHealthPayload> {
   ]);
 
   const diagnosticParts: string[] = [];
+  if (snap.sb.invalidUrlEnvVar && !snap.sb.urlValid) {
+    diagnosticParts.push(getSupabaseConfigDiagnosticMessage(snap.sb));
+  }
   if (snap.missingEnvVars.length > 0) {
     diagnosticParts.push(
       `Variáveis ausentes nos Secrets do servidor: ${snap.missingEnvVars.join(", ")}.`
@@ -211,6 +215,9 @@ export function createHealthRouter(): Router {
       appUrl: appUrl || undefined,
       hasGeminiKey: snap.hasGeminiKey,
       hasSupabaseUrl: snap.hasSupabaseUrl,
+      supabaseUrlValid: snap.sb.urlValid,
+      invalidUrlEnvVar: snap.sb.invalidUrlEnvVar,
+      supabaseUrlProblem: snap.sb.urlProblem,
       hasSupabaseAnonKey: snap.hasSupabaseAnonKey,
       supabaseProjectRef: snap.supabaseProjectRef,
       aiConfigured: snap.hasGeminiKey,

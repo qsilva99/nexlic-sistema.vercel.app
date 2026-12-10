@@ -389,6 +389,45 @@ describe("verifySupabaseAccessToken & PNCP proxy error mapping", () => {
     assert.equal(mappedTimeout.status, 504);
     assert.equal(mappedTimeout.code, "UPSTREAM_TIMEOUT");
   });
+
+  it("valida URL HTTP/HTTPS do Supabase antes de createClient e retorna 503 estruturado se invalida", async () => {
+    const {
+      getSupabaseServerConfig,
+      validateSupabaseHttpUrl,
+    } = await import("./auth.ts");
+
+    assert.equal(validateSupabaseHttpUrl("  https://abc.supabase.co/  ").valid, true);
+    assert.equal(validateSupabaseHttpUrl("http://localhost:54321").valid, true);
+    assert.equal(validateSupabaseHttpUrl("abc.supabase.co").valid, false);
+    assert.equal(validateSupabaseHttpUrl("sb_publishable_123456").valid, false);
+
+    const prevSupaUrl = process.env.SUPABASE_URL;
+    try {
+      delete process.env.VITE_SUPABASE_URL;
+      process.env.SUPABASE_URL = "sem-protocolo.supabase.co";
+      const badCfg = getSupabaseServerConfig();
+      assert.equal(badCfg.urlValid, false);
+      assert.equal(badCfg.url, "");
+      assert.equal(badCfg.invalidUrlEnvVar, "SUPABASE_URL");
+
+      const token = makeJwtToken(3600, "invalid-url-test");
+      const res = await verifySupabaseAccessToken(token, false);
+      assert.equal(res.statusCode, 503);
+      assert.equal(res.code, "SERVER_SUPABASE_CONFIG");
+      assert.match(res.error || "", /SUPABASE_URL/);
+      assert.doesNotMatch(res.error || "", /Invalid supabaseUrl/);
+
+      process.env.VITE_SUPABASE_URL = "valor-invalido";
+      process.env.SUPABASE_URL = " https://valido.supabase.co/ ";
+      const fallbackCfg = getSupabaseServerConfig();
+      assert.equal(fallbackCfg.urlValid, true);
+      assert.equal(fallbackCfg.url, "https://valido.supabase.co");
+      assert.equal(fallbackCfg.urlEnvVar, "SUPABASE_URL");
+    } finally {
+      if (prevSupaUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevSupaUrl;
+    }
+  });
 });
 
 describe("Gemini PDF validation & JSON parsing", () => {

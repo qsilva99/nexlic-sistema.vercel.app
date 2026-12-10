@@ -1,10 +1,15 @@
 import { Router } from "express";
-import { requireAdmin, requireAuth } from "../middleware/auth.ts";
-import { getSupabaseServerConfig } from "../middleware/auth.ts";
+import {
+  getSupabaseConfigDiagnosticMessage,
+  getSupabaseServerConfig,
+  requireAdmin,
+  requireAuth,
+} from "../middleware/auth.ts";
 import {
   generateModelWithTimeoutAndFallback,
   getAiClient,
   getConfiguredGeminiModels,
+  probeGeminiHealthWithCache,
 } from "../services/gemini.ts";
 import { addLocalDays, toCompactYmd, todayLocalISO } from "../../src/lib/dates.ts";
 import { cleanSecretInput } from "../../src/lib/supabaseDiagnostics.ts";
@@ -30,7 +35,7 @@ async function probeGeminiMinimal(): Promise<DiagnosticCheckResult & { modelUsed
       ok: false,
       detail: "GEMINI_API_KEY não está configurada no servidor.",
       howToFix:
-        "No AI Studio, abra Settings > Secrets (ou configure a variável de ambiente GEMINI_API_KEY no servidor) e reinicie a aplicação.",
+        "Configure a variável de ambiente GEMINI_API_KEY nas configurações do servidor (AI Studio Settings > Secrets ou Environment no Render) e reinicie a aplicação.",
     };
   }
 
@@ -190,7 +195,7 @@ export function createSystemCheckRouter(): Router {
       const { primary, fallback } = getConfiguredGeminiModels();
       const rawGeminiKey = String(process.env.GEMINI_API_KEY || "").trim();
       const hasGeminiKey = Boolean(rawGeminiKey && !/^MY_GEMINI_API_KEY$/i.test(rawGeminiKey));
-      const hasSupabaseUrl = Boolean(sb.url);
+      const hasSupabaseUrl = Boolean(sb.url && sb.urlValid);
       const hasSupabaseAnonKey = Boolean(sb.anonKey);
       const supabaseAuthConfigured = hasSupabaseUrl && hasSupabaseAnonKey;
       const bankWebhookSecretConfigured = Boolean(
@@ -204,30 +209,78 @@ export function createSystemCheckRouter(): Router {
       );
       const externalAlerts = getExternalAlertChannelStatus();
 
-      const missingEnvVars: string[] = [];
-      if (!hasSupabaseUrl) missingEnvVars.push("VITE_SUPABASE_URL");
-      if (!hasSupabaseAnonKey) missingEnvVars.push("VITE_SUPABASE_ANON_KEY");
-      if (!hasGeminiKey) missingEnvVars.push("GEMINI_API_KEY");
-      const missingSupaList = [
-        ...(!hasSupabaseUrl ? ["VITE_SUPABASE_URL"] : []),
-        ...(!hasSupabaseAnonKey ? ["VITE_SUPABASE_ANON_KEY"] : []),
-      ];
+      const invalidEnvVars: Array<{ name: string; reason: string }> = [];
+      if (sb.invalidUrlEnvVar && !sb.urlValid) {
+        invalidEnvVars.push({
+          name: sb.invalidUrlEnvVar,
+          reason: sb.urlProblem || "Deve começar com https:// ou http://.",
+        });
+      }
 
-      // Se as variáveis do Supabase ainda não estão configuradas no servidor,
-      // retorna JSON explícito com o status real de cada variável (sem executar IA sem auth e sem HTML).
+      const missingEnvVars: string[] = [];
+      if (!hasSupabaseUrl && !sb.invalidUrlEnvVar) missingEnvVars.push("SUPABASE_URL / VITE_SUPABASE_URL");
+      if (!hasSupabaseAnonKey) missingEnvVars.push("SUPABASE_ANON_KEY / VITE_SUPABASE_ANON_KEY");
+      if (!hasGeminiKey) missingEnvVars.push("GEMINI_API_KEY");
+
+      const supabaseIssueMessage = !supabaseAuthConfigured
+        ? getSupabaseConfigDiagnosticMessage(sb)
+        : undefined;
+
+      // Se a URL ou chave do Supabase estiver ausente ou inválida no servidor,
+      // retorna diagnóstico estruturado em JSON (sem estourar exceção `Invalid supabaseUrl`)
+      // e executa as sondagens seguras de PNCP, BrasilAPI e metadados Gemini.
       if (!supabaseAuthConfigured) {
+        const [pncp, brasilApi, geminiMeta] = await Promise.all([
+          probePncp(),
+          probeBrasilApi(),
+          probeGeminiHealthWithCache(),
+        ]);
+
+        const geminiCheck: DiagnosticCheckResult & { modelUsed?: string } = !hasGeminiKey
+          ? {
+              status: "fail",
+              ok: false,
+              detail: "GEMINI_API_KEY não configurada no servidor.",
+              howToFix:
+                "Adicione GEMINI_API_KEY nas variáveis de ambiente do Render (ou AI Studio Settings > Secrets) e revise também as variáveis do Supabase.",
+            }
+          : !geminiMeta.geminiReachable
+            ? {
+                status: "fail",
+                ok: false,
+                modelUsed: geminiMeta.geminiModel,
+                detail: geminiMeta.geminiError || "Não foi possível validar GEMINI_API_KEY nos metadados da API.",
+                howToFix:
+                  "Confirme se GEMINI_API_KEY é válida e revise também SUPABASE_URL / VITE_SUPABASE_URL no Render.",
+              }
+            : {
+                status: "warn",
+                ok: true,
+                modelUsed: geminiMeta.geminiModel,
+                detail: `GEMINI_API_KEY válida (${geminiMeta.geminiModel} acessível via metadados); teste completo de geração aguarda correção da autenticação Supabase no servidor.`,
+                howToFix: supabaseIssueMessage,
+              };
+
         res.status(200).type("application/json").json({
           checkedAt: new Date().toISOString(),
           runtime: "express",
           hasSupabaseUrl,
+          supabaseUrlValid: sb.urlValid,
+          supabaseUrlProblem: sb.urlProblem,
+          invalidUrlEnvVar: sb.invalidUrlEnvVar,
           hasSupabaseAnonKey,
           hasGeminiKey,
           missingEnvVars,
+          invalidEnvVars,
+          diagnosticMessage: supabaseIssueMessage,
           serverConfig: {
             ok: false,
             aiConfigured: hasGeminiKey,
             hasGeminiKey,
             hasSupabaseUrl,
+            supabaseUrlValid: sb.urlValid,
+            supabaseUrlProblem: sb.urlProblem,
+            invalidUrlEnvVar: sb.invalidUrlEnvVar,
             hasSupabaseAnonKey,
             supabaseAuthConfigured: false,
             supabaseUrlConfigured: hasSupabaseUrl,
@@ -239,6 +292,8 @@ export function createSystemCheckRouter(): Router {
             geminiPrimaryModel: primary,
             geminiFallbackModel: fallback,
             missingEnvVars,
+            invalidEnvVars,
+            diagnosticMessage: supabaseIssueMessage,
             detectedEnvVars: {
               supabaseUrl: sb.urlEnvVar,
               supabaseAnonKey: sb.anonKeyEnvVar,
@@ -246,35 +301,15 @@ export function createSystemCheckRouter(): Router {
             },
           },
           checks: {
-            gemini: {
-              status: "warn",
-              ok: false,
-              detail: hasGeminiKey
-                ? `GEMINI_API_KEY detectada no servidor; faltam ${missingSupaList.join(" e ")} no process.env para liberar o teste autenticado.`
-                : `GEMINI_API_KEY e ${missingSupaList.join(" / ")} não configuradas no servidor.`,
-              howToFix:
-                `Salve exatamente ${[...missingSupaList, ...(!hasGeminiKey ? ["GEMINI_API_KEY"] : [])].join(", ")} (ou fallback SUPABASE_URL / SUPABASE_ANON_KEY) em Settings > Secrets e reinicie o servidor Express.`,
-            },
-            pncp: {
-              status: "warn",
-              ok: false,
-              detail: `Teste ao vivo do PNCP aguardando ${missingSupaList.join(" e ")} nos Secrets do servidor.`,
-              howToFix:
-                `Salve exatamente ${missingSupaList.join(" e ")} em Settings > Secrets e reinicie o servidor Express para liberar o teste autenticado.`,
-            },
-            brasilApi: {
-              status: "warn",
-              ok: false,
-              detail: `Teste ao vivo da BrasilAPI aguardando ${missingSupaList.join(" e ")} nos Secrets do servidor.`,
-              howToFix:
-                `Salve exatamente ${missingSupaList.join(" e ")} em Settings > Secrets e reinicie o servidor Express para liberar o teste autenticado.`,
-            },
+            gemini: geminiCheck,
+            pncp,
+            brasilApi,
           },
         });
         return;
       }
 
-      // Com Supabase configurado no servidor, exige JWT válido e perfil Admin (RBAC estrito)
+      // Com Supabase configurado e validado no servidor, exige JWT válido e perfil Admin (RBAC estrito)
       let passedAuth = false;
       await new Promise<void>((resolve, reject) => {
         const onFinish = () => resolve();
@@ -312,14 +347,21 @@ export function createSystemCheckRouter(): Router {
         checkedAt: new Date().toISOString(),
         runtime: "express",
         hasSupabaseUrl,
+        supabaseUrlValid: true,
+        supabaseUrlProblem: null,
+        invalidUrlEnvVar: null,
         hasSupabaseAnonKey,
         hasGeminiKey,
         missingEnvVars,
+        invalidEnvVars: [],
         serverConfig: {
           ok: hasGeminiKey && supabaseAuthConfigured,
           aiConfigured: hasGeminiKey,
           hasGeminiKey,
           hasSupabaseUrl,
+          supabaseUrlValid: true,
+          supabaseUrlProblem: null,
+          invalidUrlEnvVar: null,
           hasSupabaseAnonKey,
           supabaseAuthConfigured,
           supabaseUrlConfigured: hasSupabaseUrl,
@@ -331,6 +373,7 @@ export function createSystemCheckRouter(): Router {
           geminiPrimaryModel: primary,
           geminiFallbackModel: fallback,
           missingEnvVars,
+          invalidEnvVars: [],
           detectedEnvVars: {
             supabaseUrl: sb.urlEnvVar,
             supabaseAnonKey: sb.anonKeyEnvVar,

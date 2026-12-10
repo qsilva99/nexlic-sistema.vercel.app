@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Building2, Loader2, Lock, RefreshCw, ShieldCheck } from "lucide-react";
+import { Building2, Info, Loader2, Lock, RefreshCw, ShieldCheck } from "lucide-react";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatCurrency } from "../data/seed";
 import { getSupabaseClient } from "../lib/supabaseClient";
 import type { ActiveRole, EmpresaOption, TabId } from "../types";
 
-interface ConsolidatedEmpresaRow {
+export interface ConsolidatedEmpresaRow {
   empresa_id: string;
   nome_empresa: string;
   cnpj: string;
@@ -15,6 +16,7 @@ interface ConsolidatedEmpresaRow {
   contas_receber_aberto: number;
   contas_pagar_aberto: number;
   itens_estoque: number;
+  atas_vigentes?: number;
 }
 
 interface ConsolidatedGroupViewProps {
@@ -23,6 +25,201 @@ interface ConsolidatedGroupViewProps {
   activeEmpresaId: string;
   onSwitchEmpresa: (empresaId: string) => void;
   onNavigateTab: (tab: TabId) => void;
+}
+
+const DEFAULT_EMPRESA_ID = "00000000-0000-0000-0000-000000000001";
+const CONFIG_ID_PREFIXES = ["cfg-", "offer-analysis-"];
+
+export function isMissingRpcFunctionError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown };
+  const code = String(rec.code || "").trim().toUpperCase();
+  const combined = `${String(rec.message || "")} ${String(rec.details || "")} ${String(
+    rec.hint || ""
+  )}`;
+  return (
+    code === "PGRST202" ||
+    code === "42883" ||
+    /could not find the function|schema cache|function .* does not exist/i.test(combined)
+  );
+}
+
+export function normalizeRpcConsolidatedRows(rawRows: unknown[]): ConsolidatedEmpresaRow[] {
+  return rawRows
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+    .map((r) => ({
+      empresa_id: String(r.empresa_id || ""),
+      nome_empresa: String(r.nome_empresa || r.nome || r.razao_social || "Empresa"),
+      cnpj: String(r.cnpj || "-"),
+      total_licitacoes: Number(r.total_licitacoes) || 0,
+      licitacoes_vencidas: Number(r.licitacoes_vencidas ?? r.total_vencidas) || 0,
+      valor_estimado_licitacoes:
+        Number(r.valor_estimado_licitacoes ?? r.valor_contratado) || 0,
+      faturamento_nfe: Number(r.faturamento_nfe) || 0,
+      contas_receber_aberto: Number(r.contas_receber_aberto) || 0,
+      contas_pagar_aberto: Number(r.contas_pagar_aberto) || 0,
+      itens_estoque: Number(r.itens_estoque) || 0,
+      atas_vigentes: r.atas_vigentes !== undefined ? Number(r.atas_vigentes) || 0 : undefined,
+    }))
+    .filter((r) => Boolean(r.empresa_id));
+}
+
+export async function buildRlsConsolidatedFallback(
+  client: SupabaseClient,
+  knownEmpresas: EmpresaOption[],
+  activeEmpresaId: string
+): Promise<ConsolidatedEmpresaRow[]> {
+  const safeSelect = async (
+    table: string,
+    columns = "*"
+  ): Promise<Array<Record<string, unknown>>> => {
+    try {
+      const { data, error } = await client.from(table).select(columns);
+      if (error || !Array.isArray(data)) return [];
+      return data as unknown as Array<Record<string, unknown>>;
+    } catch {
+      return [];
+    }
+  };
+
+  const [
+    empresasRows,
+    licitacoesDsRows,
+    licitacoesLegacyRows,
+    atasRows,
+    nfesEmitidasRows,
+    notasFiscaisRows,
+    financeiroRows,
+    estoqueRows,
+  ] = await Promise.all([
+    safeSelect("empresas", "id, nome, razao_social, cnpj, ativo"),
+    safeSelect("licitacoes_data_show", "id, empresa_id, dados"),
+    safeSelect(
+      "licitacoes",
+      "id, empresa_id, resultado, valor_estimado, valor_final_vencedor"
+    ),
+    safeSelect("atas_contratos", "id, empresa_id, status, valor_global"),
+    safeSelect("nfes_emitidas", "id, empresa_id, status, valor_total"),
+    safeSelect("notas_fiscais", "id, empresa_id, status_recebimento, valor_venda"),
+    safeSelect("financeiro_lancamentos", "id, empresa_id, dados"),
+    safeSelect("estoque_itens", "id, empresa_id"),
+  ]);
+
+  const bucketMap = new Map<string, ConsolidatedEmpresaRow>();
+  const ensureBucket = (
+    empresaId: string,
+    meta?: { nome?: string; cnpj?: string }
+  ): ConsolidatedEmpresaRow => {
+    const id = empresaId || activeEmpresaId || DEFAULT_EMPRESA_ID;
+    const existing = bucketMap.get(id);
+    if (existing) {
+      if (meta?.nome && (!existing.nome_empresa || existing.nome_empresa === "Empresa")) {
+        existing.nome_empresa = meta.nome;
+      }
+      if (meta?.cnpj && (!existing.cnpj || existing.cnpj === "-")) {
+        existing.cnpj = meta.cnpj;
+      }
+      return existing;
+    }
+    const created: ConsolidatedEmpresaRow = {
+      empresa_id: id,
+      nome_empresa: meta?.nome || "Empresa",
+      cnpj: meta?.cnpj || "-",
+      total_licitacoes: 0,
+      licitacoes_vencidas: 0,
+      valor_estimado_licitacoes: 0,
+      faturamento_nfe: 0,
+      contas_receber_aberto: 0,
+      contas_pagar_aberto: 0,
+      itens_estoque: 0,
+      atas_vigentes: 0,
+    };
+    bucketMap.set(id, created);
+    return created;
+  };
+
+  for (const emp of knownEmpresas) {
+    ensureBucket(emp.id, { nome: emp.nome || emp.razaoSocial, cnpj: emp.cnpj });
+  }
+  for (const row of empresasRows) {
+    const id = String(row.id || "");
+    if (!id) continue;
+    ensureBucket(id, {
+      nome: String(row.nome || row.razao_social || "Empresa"),
+      cnpj: String(row.cnpj || "-"),
+    });
+  }
+
+  const tenderSource = licitacoesDsRows.length > 0 ? licitacoesDsRows : licitacoesLegacyRows;
+  for (const row of tenderSource) {
+    const empId = String(row.empresa_id || activeEmpresaId || DEFAULT_EMPRESA_ID);
+    const bucket = ensureBucket(empId);
+    const dados = (row.dados && typeof row.dados === "object"
+      ? (row.dados as Record<string, unknown>)
+      : row) as Record<string, unknown>;
+    const resultado = String(dados.resultado ?? row.resultado ?? "");
+    const valorFinal = Number(dados.valorFinalVencedor ?? row.valor_final_vencedor ?? 0) || 0;
+    const valorEst = Number(dados.valorEstimado ?? row.valor_estimado ?? 0) || 0;
+    bucket.total_licitacoes += 1;
+    if (resultado === "Vencida" || resultado === "Ganho / Homologado") {
+      bucket.licitacoes_vencidas += 1;
+    }
+    bucket.valor_estimado_licitacoes += valorFinal > 0 ? valorFinal : valorEst;
+  }
+
+  for (const row of atasRows) {
+    const empId = String(row.empresa_id || activeEmpresaId || DEFAULT_EMPRESA_ID);
+    const bucket = ensureBucket(empId);
+    const status = String(row.status || "Vigente");
+    if (/vigente|ativa/i.test(status)) {
+      bucket.atas_vigentes = (bucket.atas_vigentes || 0) + 1;
+    }
+  }
+
+  const useNfesEmitidas = nfesEmitidasRows.length > 0;
+  if (useNfesEmitidas) {
+    for (const row of nfesEmitidasRows) {
+      if (String(row.status || "") === "Cancelada") continue;
+      const empId = String(row.empresa_id || activeEmpresaId || DEFAULT_EMPRESA_ID);
+      const bucket = ensureBucket(empId);
+      bucket.faturamento_nfe += Number(row.valor_total) || 0;
+    }
+  } else {
+    for (const row of notasFiscaisRows) {
+      if (String(row.status_recebimento || "") === "Cancelada") continue;
+      const empId = String(row.empresa_id || activeEmpresaId || DEFAULT_EMPRESA_ID);
+      const bucket = ensureBucket(empId);
+      bucket.faturamento_nfe += Number(row.valor_venda) || 0;
+    }
+  }
+
+  for (const row of financeiroRows) {
+    const idStr = String(row.id || "");
+    if (CONFIG_ID_PREFIXES.some((prefix) => idStr.startsWith(prefix))) continue;
+    const dados = (row.dados && typeof row.dados === "object"
+      ? (row.dados as Record<string, unknown>)
+      : {}) as Record<string, unknown>;
+    if (dados.recordKind) continue;
+    const status = String(dados.status || "Pendente");
+    if (status === "Liquidado" || status === "Cancelado") continue;
+    const tipo = dados.tipo === "pagar" ? "pagar" : "receber";
+    const valor = Number(dados.valor) || 0;
+    const empId = String(row.empresa_id || activeEmpresaId || DEFAULT_EMPRESA_ID);
+    const bucket = ensureBucket(empId);
+    if (tipo === "pagar") {
+      bucket.contas_pagar_aberto += valor;
+    } else {
+      bucket.contas_receber_aberto += valor;
+    }
+  }
+
+  for (const row of estoqueRows) {
+    const empId = String(row.empresa_id || activeEmpresaId || DEFAULT_EMPRESA_ID);
+    const bucket = ensureBucket(empId);
+    bucket.itens_estoque += 1;
+  }
+
+  return Array.from(bucketMap.values());
 }
 
 export function ConsolidatedGroupView({
@@ -35,6 +232,7 @@ export function ConsolidatedGroupView({
   const [rows, setRows] = useState<ConsolidatedEmpresaRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [rpcError, setRpcError] = useState<string | null>(null);
+  const [usingRlsFallback, setUsingRlsFallback] = useState(false);
 
   const loadConsolidated = useCallback(async () => {
     if (activeRole !== "admin") return;
@@ -45,21 +243,40 @@ export function ConsolidatedGroupView({
     }
     setLoading(true);
     setRpcError(null);
+    setUsingRlsFallback(false);
     try {
       const { data, error } = await client.rpc("admin_consolidated_empresa_summary");
       if (error) {
-        setRpcError(
-          `RPC consolidada indisponível (${error.message}). Aplique a migration 007_master_ecosystem_evolution.sql no Supabase.`
-        );
+        if (isMissingRpcFunctionError(error)) {
+          const fallbackRows = await buildRlsConsolidatedFallback(
+            client,
+            empresas,
+            activeEmpresaId
+          );
+          setRows(fallbackRows);
+          setUsingRlsFallback(true);
+          return;
+        }
+        setRpcError(`Não foi possível carregar o consolidado (${error.message}).`);
         return;
       }
-      setRows(Array.isArray(data) ? (data as ConsolidatedEmpresaRow[]) : []);
+      setRows(Array.isArray(data) ? normalizeRpcConsolidatedRows(data) : []);
     } catch (err) {
+      if (isMissingRpcFunctionError(err)) {
+        const fallbackRows = await buildRlsConsolidatedFallback(
+          client,
+          empresas,
+          activeEmpresaId
+        );
+        setRows(fallbackRows);
+        setUsingRlsFallback(true);
+        return;
+      }
       setRpcError(err instanceof Error ? err.message : "Erro ao carregar consolidado.");
     } finally {
       setLoading(false);
     }
-  }, [activeRole]);
+  }, [activeRole, activeEmpresaId, empresas]);
 
   useEffect(() => {
     void loadConsolidated();
@@ -159,6 +376,18 @@ export function ConsolidatedGroupView({
           </p>
         </div>
       </div>
+
+      {usingRlsFallback && !rpcError && (
+        <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200 text-xs text-slate-700 flex items-center gap-2.5">
+          <Info className="w-4 h-4 text-[#005FCC] shrink-0" />
+          <span>
+            Consolidado montado automaticamente via leitura direta das tabelas autorizadas pelo RLS.
+            Para somar todas as filiais simultaneamente em uma única chamada, aplique a migration{" "}
+            <code className="font-mono font-semibold">007_master_ecosystem_evolution.sql</code> no
+            SQL Editor do Supabase.
+          </span>
+        </div>
+      )}
 
       {rpcError && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950">

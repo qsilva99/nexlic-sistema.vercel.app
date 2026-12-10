@@ -76,6 +76,82 @@ let supabaseHealthCache: {
 } | null = null;
 const inFlightConfigProbes = new Map<string, Promise<SupabaseHealthDiag>>();
 
+export interface SupabaseServerConfig {
+  url: string;
+  anonKey: string;
+  serviceRoleKey: string;
+  urlEnvVar: string | null;
+  anonKeyEnvVar: string | null;
+  rawUrlPresent: boolean;
+  urlValid: boolean;
+  urlProblem: string | null;
+  invalidUrlEnvVar: string | null;
+}
+
+export function validateSupabaseHttpUrl(rawUrl: unknown): {
+  valid: boolean;
+  cleaned: string;
+  reason?: string;
+} {
+  const cleaned = cleanSecretInput(rawUrl).trim().replace(/\/+$/, "");
+  if (!cleaned) {
+    return { valid: false, cleaned: "", reason: "URL do Supabase ausente." };
+  }
+  if (/^MY_[A-Z0-9_]+$/i.test(cleaned)) {
+    return {
+      valid: false,
+      cleaned: "",
+      reason: "Valor de placeholder (MY_...) encontrado em vez da URL real do projeto Supabase.",
+    };
+  }
+  if (!/^https?:\/\//i.test(cleaned)) {
+    return {
+      valid: false,
+      cleaned,
+      reason:
+        "A URL deve começar com https:// ou http:// (ex.: https://seu-projeto.supabase.co).",
+    };
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      !parsed.hostname ||
+      /\s/.test(cleaned)
+    ) {
+      return {
+        valid: false,
+        cleaned,
+        reason:
+          "Formato de URL inválido. Informe uma URL HTTP/HTTPS válida (ex.: https://seu-projeto.supabase.co).",
+      };
+    }
+    return { valid: true, cleaned };
+  } catch {
+    return {
+      valid: false,
+      cleaned,
+      reason:
+        "Formato de URL inválido. Informe uma URL HTTP/HTTPS válida (ex.: https://seu-projeto.supabase.co).",
+    };
+  }
+}
+
+export function getSupabaseConfigDiagnosticMessage(cfg: SupabaseServerConfig): string {
+  if (cfg.invalidUrlEnvVar && !cfg.urlValid) {
+    return `A variável ${cfg.invalidUrlEnvVar} configurada no servidor é inválida (${
+      cfg.urlProblem || "deve começar com https:// ou http://"
+    }). Revise SUPABASE_URL / VITE_SUPABASE_URL nas variáveis de ambiente do Render e reinicie o servidor.`;
+  }
+  if (!cfg.url || !cfg.urlValid) {
+    return "URL do Supabase ausente ou inválida no servidor. Defina SUPABASE_URL ou VITE_SUPABASE_URL (começando com https://) nas variáveis de ambiente do Render.";
+  }
+  if (!cfg.anonKey) {
+    return MISSING_SUPABASE_SECRETS_MSG;
+  }
+  return "";
+}
+
 function readCleanEnvSecret(keys: string[]): { value: string; matchedKey: string | null } {
   for (const key of keys) {
     const raw = cleanSecretInput(process.env[key]);
@@ -84,6 +160,46 @@ function readCleanEnvSecret(keys: string[]): { value: string; matchedKey: string
     return { value: raw, matchedKey: key };
   }
   return { value: "", matchedKey: null };
+}
+
+function resolveSupabaseUrlFromEnv(keys: string[]): {
+  url: string;
+  matchedKey: string | null;
+  rawUrlPresent: boolean;
+  urlValid: boolean;
+  urlProblem: string | null;
+  invalidUrlEnvVar: string | null;
+} {
+  let firstInvalid: { key: string; reason: string } | null = null;
+  for (const key of keys) {
+    const rawEnv = String(process.env[key] ?? "").trim();
+    if (!rawEnv) continue;
+    const check = validateSupabaseHttpUrl(rawEnv);
+    if (check.valid) {
+      return {
+        url: check.cleaned,
+        matchedKey: key,
+        rawUrlPresent: true,
+        urlValid: true,
+        urlProblem: null,
+        invalidUrlEnvVar: null,
+      };
+    }
+    if (!firstInvalid && !/^MY_[A-Z0-9_]+$/i.test(cleanSecretInput(rawEnv))) {
+      firstInvalid = {
+        key,
+        reason: check.reason || "Deve começar com https:// ou http://.",
+      };
+    }
+  }
+  return {
+    url: "",
+    matchedKey: null,
+    rawUrlPresent: Boolean(firstInvalid),
+    urlValid: false,
+    urlProblem: firstInvalid?.reason || null,
+    invalidUrlEnvVar: firstInvalid?.key || null,
+  };
 }
 
 function readBestAnonEnvSecret(keys: string[]): { value: string; matchedKey: string | null } {
@@ -102,14 +218,8 @@ function readBestAnonEnvSecret(keys: string[]): { value: string; matchedKey: str
   return firstNonEmpty || { value: "", matchedKey: null };
 }
 
-export function getSupabaseServerConfig(): {
-  url: string;
-  anonKey: string;
-  serviceRoleKey: string;
-  urlEnvVar: string | null;
-  anonKeyEnvVar: string | null;
-} {
-  const urlRes = readCleanEnvSecret(["VITE_SUPABASE_URL", "SUPABASE_URL"]);
+export function getSupabaseServerConfig(): SupabaseServerConfig {
+  const urlRes = resolveSupabaseUrlFromEnv(["VITE_SUPABASE_URL", "SUPABASE_URL"]);
   const anonRes = readBestAnonEnvSecret([
     "VITE_SUPABASE_ANON_KEY",
     "SUPABASE_ANON_KEY",
@@ -118,11 +228,15 @@ export function getSupabaseServerConfig(): {
   ]);
   const serviceRes = readCleanEnvSecret(["SUPABASE_SERVICE_ROLE_KEY"]);
   return {
-    url: urlRes.value.trim().replace(/\/+$/, ""),
+    url: urlRes.url,
     anonKey: anonRes.value.trim(),
     serviceRoleKey: serviceRes.value.trim(),
     urlEnvVar: urlRes.matchedKey,
     anonKeyEnvVar: anonRes.matchedKey,
+    rawUrlPresent: urlRes.rawUrlPresent,
+    urlValid: urlRes.urlValid,
+    urlProblem: urlRes.urlProblem,
+    invalidUrlEnvVar: urlRes.invalidUrlEnvVar,
   };
 }
 
@@ -131,7 +245,13 @@ export function createRequestSupabaseClient(
   anonKey: string,
   accessToken: string
 ): SupabaseClient {
-  return createClient(url, anonKey, {
+  const urlCheck = validateSupabaseHttpUrl(url);
+  if (!urlCheck.valid) {
+    throw new Error(
+      `URL do Supabase inválida no servidor (${urlCheck.reason || "deve começar com https:// ou http://"}).`
+    );
+  }
+  return createClient(urlCheck.cleaned, anonKey.trim(), {
     global: {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -146,15 +266,19 @@ export function createRequestSupabaseClient(
 }
 
 export function createAdminSupabaseClient(): SupabaseClient | null {
-  const { url, serviceRoleKey } = getSupabaseServerConfig();
-  if (!url || !serviceRoleKey) return null;
-  return createClient(url, serviceRoleKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
+  const { url, urlValid, serviceRoleKey } = getSupabaseServerConfig();
+  if (!urlValid || !url || !serviceRoleKey) return null;
+  try {
+    return createClient(url, serviceRoleKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+  } catch {
+    return null;
+  }
 }
 
 export function invalidateSupabaseTokenCache(token?: string): void {
@@ -298,7 +422,9 @@ export function isSupabaseServerConfigError(err: unknown): boolean {
   if (
     code === "invalid_api_key" ||
     code === "no_api_key" ||
-    /invalid api key|no api key found|apikey|api key/i.test(msg)
+    /invalid api key|no api key found|apikey|api key|invalid supabaseurl|url do supabase inválida/i.test(
+      msg
+    )
   ) {
     return true;
   }
@@ -544,19 +670,22 @@ export async function verifySupabaseAccessToken(
   customClientFactory?: (url: string, anonKey: string, accessToken: string) => SupabaseAuthLikeClient,
   customConfigProbe?: SupabaseSettingsProbeFn
 ): Promise<VerifyTokenResult> {
-  const { url, anonKey } = getSupabaseServerConfig();
+  const sbConfig = getSupabaseServerConfig();
+  const { url, anonKey } = sbConfig;
   const serverProjectRef = projectRefFromUrl(url);
 
-  if (!url || !anonKey) {
-    console.warn("[NEXLIC Auth] Rejeição 503 SERVER_SUPABASE_CONFIG (Secrets ausentes):", {
+  if (!sbConfig.urlValid || !url || !anonKey) {
+    console.warn("[NEXLIC Auth] Rejeição 503 SERVER_SUPABASE_CONFIG (Secrets ausentes/inválidos):", {
       hasUrl: Boolean(url),
+      urlValid: sbConfig.urlValid,
+      invalidUrlEnvVar: sbConfig.invalidUrlEnvVar,
       hasAnonKey: Boolean(anonKey),
     });
     return {
       statusCode: 503,
       code: "SERVER_SUPABASE_CONFIG",
       retryable: false,
-      error: MISSING_SUPABASE_SECRETS_MSG,
+      error: getSupabaseConfigDiagnosticMessage(sbConfig),
       serverProjectRef,
     };
   }
@@ -615,6 +744,15 @@ export async function verifySupabaseAccessToken(
       ? customClientFactory(url, anonKey, token)
       : createRequestSupabaseClient(url, anonKey, token);
 
+  const tryBuildRequestClient = (): SupabaseClient | undefined => {
+    if (customClientFactory) return undefined;
+    try {
+      return createRequestSupabaseClient(url, anonKey, token);
+    } catch {
+      return undefined;
+    }
+  };
+
   if (!skipCache) {
     const cached = supabaseTokenCache.get(token);
     if (
@@ -624,7 +762,7 @@ export async function verifySupabaseAccessToken(
     ) {
       return {
         user: cached.user,
-        supabaseClient: customClientFactory ? undefined : createRequestSupabaseClient(url, anonKey, token),
+        supabaseClient: tryBuildRequestClient(),
         jwtProjectRef,
         serverProjectRef,
       };
@@ -638,18 +776,18 @@ export async function verifySupabaseAccessToken(
     if (sharedResult.user && !customClientFactory) {
       return {
         ...sharedResult,
-        supabaseClient: createRequestSupabaseClient(url, anonKey, token),
+        supabaseClient: tryBuildRequestClient(),
       };
     }
     return sharedResult;
   }
 
   const verificationPromise: Promise<VerifyTokenResult> = (async () => {
-    const supabase = buildClient();
-    const requestClient = customClientFactory
-      ? undefined
-      : (supabase as unknown as SupabaseClient);
     try {
+      const supabase = buildClient();
+      const requestClient = customClientFactory
+        ? undefined
+        : (supabase as unknown as SupabaseClient);
       const { data: userData, error: userErr } = await supabase.auth.getUser(token);
       const authUser = userData?.user;
       if (userErr) {
@@ -910,21 +1048,27 @@ export async function requireAuth(
     .slice(0, 64);
 
   try {
-    const { url, anonKey } = getSupabaseServerConfig();
+    const sbConfig = getSupabaseServerConfig();
+    const { url, anonKey } = sbConfig;
     const serverProjectRef = projectRefFromUrl(url);
 
-    if (!url || !anonKey) {
-      console.warn("[NEXLIC Auth] Bloqueio de rota (Secrets ausentes):", {
+    if (!sbConfig.urlValid || !url || !anonKey) {
+      console.warn("[NEXLIC Auth] Bloqueio de rota (Secrets ausentes/inválidos):", {
         path: reqPath,
         status: 503,
         code: "SERVER_SUPABASE_CONFIG",
+        urlValid: sbConfig.urlValid,
+        invalidUrlEnvVar: sbConfig.invalidUrlEnvVar,
         clientProjectHeader: clientProjectHeader || null,
         serverProjectRef,
       });
       res.status(503).type("application/json").json({
-        error: MISSING_SUPABASE_SECRETS_MSG,
+        error: getSupabaseConfigDiagnosticMessage(sbConfig),
         code: "SERVER_SUPABASE_CONFIG",
         retryable: false,
+        ...(sbConfig.invalidUrlEnvVar
+          ? { invalidUrlEnvVar: sbConfig.invalidUrlEnvVar, urlProblem: sbConfig.urlProblem }
+          : {}),
       });
       return;
     }

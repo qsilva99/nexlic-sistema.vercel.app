@@ -1,7 +1,10 @@
 import crypto from "crypto";
 import { Router, type Request, type Response } from "express";
-import { createClient } from "@supabase/supabase-js";
-import { getSupabaseServerConfig, requireAuth, requireFinanceiroOrAdmin } from "../middleware/auth.ts";
+import {
+  createAdminSupabaseClient,
+  requireAuth,
+  requireFinanceiroOrAdmin,
+} from "../middleware/auth.ts";
 import { verifyWebhookSecretConstantTime } from "../middleware/security.ts";
 import {
   buildUpdatedLancamentoDados,
@@ -95,14 +98,10 @@ export function createWebhooksRouter(): Router {
       let expectedAmount: number | undefined;
       let toleranceBrl = resolvePixToleranceBrl(undefined);
 
-      const sbUrl = getSupabaseServerConfig().url;
-      const serviceRoleKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+      const adminClient = createAdminSupabaseClient();
 
-      if (sbUrl && serviceRoleKey && (lancamentoId || documentoRef || txid || endToEndId)) {
+      if (adminClient && (lancamentoId || documentoRef || txid || endToEndId)) {
         try {
-          const adminClient = createClient(sbUrl, serviceRoleKey, {
-            auth: { persistSession: false, autoRefreshToken: false },
-          });
 
           // 1) Localizar lançamento correspondente (sem mutar ainda)
           let matchedRow: LancamentoDbRow | null = null;
