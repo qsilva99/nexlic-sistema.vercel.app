@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Loader2,
   Lock,
+  MessageSquare,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -21,7 +22,13 @@ import {
   ensureMandatoryComplianceDocs,
   getComplianceDocSemaphore,
 } from "../data/seed";
-import type { ComplianceDoc, ComplianceDocCategory } from "../types";
+import { CommentThread } from "./CommentThread";
+import type {
+  ActiveRole,
+  ComplianceDoc,
+  ComplianceDocCategory,
+  RbacUser,
+} from "../types";
 
 export const COMPLIANCE_DOC_CATEGORIES: ComplianceDocCategory[] = [
   "Certidões Negativas",
@@ -43,6 +50,13 @@ interface ComplianceDocsViewProps {
   onDownloadStorageFile?: (path: string, fileName: string) => Promise<void>;
   onPreviewStorageFile?: (path: string) => Promise<{ url: string; mimeType: string }>;
   compactEmbedded?: boolean;
+  activeRole?: ActiveRole;
+  activeEmpresaId?: string;
+  currentUserId?: string;
+  currentActorName?: string;
+  teamUsers?: RbacUser[];
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
   initialFilter?: {
     key: number;
     category?: "Todas" | ComplianceDocCategory;
@@ -71,6 +85,13 @@ export function ComplianceDocsView({
   onDownloadStorageFile,
   onPreviewStorageFile,
   compactEmbedded = false,
+  activeRole = "admin",
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
+  currentUserId,
+  currentActorName = "Equipe NEXLIC",
+  teamUsers = [],
+  apiFetch,
+  onNotifyToast,
   initialFilter,
 }: ComplianceDocsViewProps) {
   const [readingTarget, setReadingTarget] = useState<string | null>(null);
@@ -82,6 +103,7 @@ export function ComplianceDocsView({
     mimeType: string;
     isObjectUrl: boolean;
   } | null>(null);
+  const [commentDocTarget, setCommentDocTarget] = useState<ComplianceDoc | null>(null);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<
     "Todas" | ComplianceDocCategory
   >(initialFilter?.category || "Todas");
@@ -562,6 +584,14 @@ export function ComplianceDocsView({
                         )}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setCommentDocTarget(doc)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                      title="Comentários e @menções"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 text-[#0077FF]" />
+                    </button>
                   </div>
                 </div>
 
@@ -982,6 +1012,14 @@ export function ComplianceDocsView({
                               Obrigatório
                             </span>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setCommentDocTarget(doc)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                            title="Comentários e @menções sobre este documento"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-[#0077FF]" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1070,6 +1108,40 @@ export function ComplianceDocsView({
                 Confirmar Exclusão
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL COMENTÁRIOS & @MENÇÕES DO DOCUMENTO */}
+      {commentDocTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                Comentários — {commentDocTarget.nome}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCommentDocTarget(null)}
+                className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                aria-label="Fechar comentários"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <CommentThread
+              empresaId={activeEmpresaId}
+              entidadeTipo="documento"
+              entidadeId={commentDocTarget.id}
+              entidadeLabel={commentDocTarget.nome}
+              targetTab="documentos"
+              activeRole={activeRole}
+              currentUserId={currentUserId}
+              currentActorName={currentActorName}
+              teamUsers={teamUsers}
+              apiFetch={apiFetch}
+              title="Comentários & @Menções da Certidão/Documento"
+              onNotifyToast={onNotifyToast}
+            />
           </div>
         </div>
       )}

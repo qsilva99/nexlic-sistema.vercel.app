@@ -639,6 +639,20 @@ export function mapRowToTender(row: Record<string, unknown>): Tender {
         : extra.responsavel_cargo
           ? String(extra.responsavel_cargo)
           : undefined,
+    kanbanStage:
+      (row.kanban_stage as Tender["kanbanStage"]) || extra.kanbanStage || undefined,
+    motivoPerda:
+      row.motivo_perda != null
+        ? String(row.motivo_perda)
+        : extra.motivoPerda
+          ? String(extra.motivoPerda)
+          : undefined,
+    kanbanAtualizadoEm:
+      row.kanban_atualizado_em != null
+        ? String(row.kanban_atualizado_em)
+        : extra.kanbanAtualizadoEm
+          ? String(extra.kanbanAtualizadoEm)
+          : undefined,
   };
 }
 
@@ -691,6 +705,9 @@ export function mapTenderToRow(tender: Tender, userId?: string) {
       responsavel_id: tender.responsavel_id,
       responsavel_nome: tender.responsavel_nome,
       responsavel_cargo: tender.responsavel_cargo,
+      kanbanStage: tender.kanbanStage,
+      motivoPerda: tender.motivoPerda,
+      kanbanAtualizadoEm: tender.kanbanAtualizadoEm,
     },
     updated_by: userId || null,
     updated_at: new Date().toISOString(),

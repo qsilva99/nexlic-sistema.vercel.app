@@ -3,6 +3,7 @@ export type ActiveRole = "admin" | "tecnico" | "financeiro";
 export type TabId =
   | "dashboard"
   | "esteira-integrada"
+  | "agenda"
   | "radar"
   | "analise-cnpj"
   | "analisador"
@@ -35,7 +36,8 @@ export type TabId =
   | "robo-automacoes"
   | "inteligencia"
   | "verificacao-sistema"
-  | "atualizacoes";
+  | "atualizacoes"
+  | "ajuda";
 
 export type AnalysisSubTab =
   | "cotacao"
@@ -529,6 +531,9 @@ export interface Tender {
   decisionAssessment?: DecisionAssessment;
   executedPortalBids?: ExecutedPortalBidLog[];
   pregoeiroChat?: PregoeiroChatMessage[];
+  kanbanStage?: KanbanStageId;
+  motivoPerda?: string;
+  kanbanAtualizadoEm?: string;
 }
 
 export interface InvoiceLineItem {
@@ -716,6 +721,10 @@ export type AuditModule =
   | "BI Executivo"
   | "Compliance & LGPD"
   | "Multiempresa"
+  | "Agenda"
+  | "Alçadas"
+  | "Playbooks"
+  | "API & Webhooks"
   | "Sistema";
 
 export type AuditOperation =
@@ -2964,4 +2973,668 @@ export interface CnpjAnalysisDossier {
     }>;
   };
 }
+
+// ============================================================================
+// ETAPA 1 — AGENDA UNIFICADA, COMENTÁRIOS, KANBAN, ALÇADAS E PLAYBOOKS
+// ============================================================================
+
+export type KanbanStageId =
+  | "prospeccao"
+  | "analise_cotacao"
+  | "aguardando_aprovacao"
+  | "aprovado_disputa"
+  | "em_disputa"
+  | "vencida"
+  | "perdida";
+
+export type AgendaEventType =
+  | "licitacao"
+  | "certidao"
+  | "ata_contrato"
+  | "entrega_empenho"
+  | "financeiro"
+  | "tarefa"
+  | "defesa_penalidade"
+  | "garantia";
+
+export interface AgendaEvent {
+  id: string;
+  tipo: AgendaEventType;
+  tipoLabel: string;
+  titulo: string;
+  subtitulo: string;
+  dataIso: string; // YYYY-MM-DD
+  hora?: string;
+  responsavel?: string;
+  status?: string;
+  urgente?: boolean;
+  targetTab: TabId;
+  entidadeId: string;
+  valor?: number;
+  origemDetalhe?: string;
+}
+
+export interface AgendaIcsTokenSummary {
+  id: string;
+  userId: string;
+  userNome: string;
+  userRole: ActiveRole;
+  createdAt: string;
+  lastUsedAt?: string | null;
+  revokedAt?: string | null;
+}
+
+export type CommentEntityType =
+  | "licitacao"
+  | "tarefa"
+  | "documento"
+  | "ata"
+  | "proposta";
+
+export interface EntityComment {
+  id: string;
+  empresaId: string;
+  entidadeTipo: CommentEntityType;
+  entidadeId: string;
+  entidadeLabel?: string;
+  autorId: string;
+  autorNome: string;
+  autorPerfil: ActiveRole;
+  texto: string;
+  mencionados: string[]; // user IDs or names
+  lidoPor: string[]; // user IDs
+  criadoEm: string;
+  atualizadoEm?: string;
+}
+
+export interface ProposalApprovalRule {
+  id: string;
+  empresaId: string;
+  nome: string;
+  margemLiquidaMinimaPerc: number;
+  valorTotalMaximo: number;
+  descontoMaximoPerc: number;
+  perfilAprovador: "admin" | "financeiro";
+  ativa: boolean;
+  atualizadoPor: string;
+  atualizadoEm: string;
+}
+
+export type ProposalApprovalStatus = "pendente" | "aprovado" | "rejeitado";
+
+export interface ProposalApprovalRecord {
+  id: string;
+  empresaId: string;
+  propostaId: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgao: string;
+  regraId: string;
+  regraNome: string;
+  motivosViolacao: string[];
+  valorTotal: number;
+  margemLiquidaPerc: number;
+  descontoSobreEditalPerc: number;
+  perfilAprovador: "admin" | "financeiro";
+  status: ProposalApprovalStatus;
+  solicitadoPorId: string;
+  solicitadoPorNome: string;
+  decididoPorId?: string;
+  decididoPorNome?: string;
+  justificativa: string;
+  criadoEm: string;
+  decididoEm?: string;
+}
+
+export type PlaybookTriggerKey =
+  | "licitacao_ganha"
+  | "ata_assinada"
+  | "empenho_recebido"
+  | "entrega_atrasada"
+  | "penalidade_recebida";
+
+export interface PlaybookChecklistItem {
+  id: string;
+  titulo: string;
+  categoria: string;
+  prioridade: "baixa" | "media" | "alta" | "critica";
+  responsavelPadrao: string;
+  prazoDiasUteis: number;
+  descricao?: string;
+}
+
+export interface PlaybookTemplate {
+  id: string;
+  empresaId: string;
+  gatilho: PlaybookTriggerKey;
+  nome: string;
+  descricao: string;
+  ativo: boolean;
+  itens: PlaybookChecklistItem[];
+  atualizadoPor: string;
+  atualizadoEm: string;
+}
+
+export interface PlaybookExecutionRecord {
+  id: string;
+  empresaId: string;
+  gatilho: PlaybookTriggerKey;
+  chaveIdempotencia: string;
+  entidadeId: string;
+  playbookId: string;
+  tarefasGeradas: number;
+  executadoPor: string;
+  criadoEm: string;
+}
+
+// ============================================================================
+// ETAPA 2 — DIÁRIOS OFICIAIS, ESTIMADOR DE LANCE, CONTRATOS, PCA E CARONA
+// ============================================================================
+
+export type GazetteSourceId = "querido_diario" | "dou_plugavel";
+
+export interface GazetteSearchMatch {
+  id: string;
+  empresaId?: string;
+  fonte: GazetteSourceId;
+  fonteNome: string;
+  dedupKey: string;
+  termoBusca: string;
+  titulo: string;
+  trecho: string;
+  municipio: string;
+  uf: string;
+  codigoIbge?: string;
+  dataPublicacao: string; // YYYY-MM-DD
+  edicao?: string;
+  isExtraEdition?: boolean;
+  urlOficial: string;
+  lido: boolean;
+  lidoEm?: string;
+  lidoPor?: string;
+  criadoEm: string;
+}
+
+export interface DouConnectorStatus {
+  configured: boolean;
+  mode: "open_data_xml" | "pluggable_notice";
+  portalManualUrl: string;
+  documentationUrl: string;
+  message: string;
+}
+
+export type BidEstimatorTrend = "queda" | "estavel" | "alta" | "insuficiente";
+export type BidEstimatorQualitativeChance = "Baixa" | "Média" | "Alta";
+
+export interface BidEstimatorSamplePoint {
+  id: string;
+  precoUnitario: number;
+  quantidade?: number;
+  dataReferencia: string;
+  orgao: string;
+  uf: string;
+  fonte: "precos_observados" | "pncp_contrato" | "pncp_ata";
+  descricao: string;
+}
+
+export interface BidEstimatorResult {
+  cacheKey: string;
+  itemDescricao: string;
+  orgao?: string;
+  uf?: string;
+  sampleSize: number;
+  smallSampleWarning: boolean;
+  smallSampleMessage?: string;
+  median: number;
+  p25: number;
+  p75: number;
+  min: number;
+  max: number;
+  trend: BidEstimatorTrend;
+  trendLabel: string;
+  suggestedBid: number;
+  suggestedRangeMin: number;
+  suggestedRangeMax: number;
+  qualitativeChance: BidEstimatorQualitativeChance;
+  qualitativeExplanation: string;
+  disclaimer: string;
+  consultedAt: string;
+  cached: boolean;
+  sourceBreakdown: {
+    bancoPrecos: number;
+    pncpHomologado: number;
+  };
+  samples: BidEstimatorSamplePoint[];
+}
+
+export type ExpiringContractAlertWindow =
+  | "VENCIDO"
+  | "D-90"
+  | "D-120"
+  | "D-180"
+  | "VIGENTE";
+
+export interface ExpiringThirdPartyContract {
+  id: string;
+  numeroControlePNCP: string;
+  numeroContrato: string;
+  orgao: string;
+  cnpjOrgao: string;
+  uasg?: string;
+  uf: string;
+  municipio?: string;
+  fornecedorNome: string;
+  fornecedorCnpj: string;
+  objeto: string;
+  valorGlobal: number;
+  dataAssinatura: string;
+  dataVigenciaInicio: string;
+  dataVigenciaFim: string;
+  diasRestantes: number | null;
+  alertWindow: ExpiringContractAlertWindow;
+  linkPncp: string;
+  oportunidadeCriadaId?: string;
+}
+
+export interface PcaPlannedItem {
+  id: string;
+  anoPca: number;
+  numeroControlePca: string;
+  orgao: string;
+  cnpjOrgao: string;
+  uasg: string;
+  nomeUnidade: string;
+  uf: string;
+  municipio: string;
+  descricao: string;
+  categoria: string;
+  valorEstimado: number;
+  quantidade: number;
+  dataDesejada: string;
+  periodoPrevisto: string;
+  linkPncp: string;
+  seguindoNoCrm?: boolean;
+}
+
+export interface CaronaLimitRule {
+  id: string;
+  empresaId?: string;
+  esfera: "Federal" | "Estadual" | "Municipal" | "Geral";
+  nomeRegra: string;
+  limiteIndividualPerc: number;
+  limiteGlobalPerc: number;
+  prazoMinimoVigenciaDias: number;
+  exigeJustificativaVantajosidade: boolean;
+  observacao: string;
+  atualizadoPor?: string;
+  atualizadoEm?: string;
+}
+
+export interface AtaCaronaItemBalance {
+  numero: number;
+  descricao: string;
+  unidade: string;
+  quantidadeRegistrada: number;
+  quantidadeEmpenhada?: number;
+  saldoEstimado: number;
+  valorUnitarioHomologado: number;
+}
+
+export interface AtaCaronaDetail {
+  numeroControlePNCP: string;
+  numeroAta: string;
+  saldoDisponivelEstimado: number | null;
+  saldoTexto: string;
+  unidadeMedida?: string;
+  vigenciaFim?: string;
+  diasRestantes?: number | null;
+  contatoGerenciador: {
+    orgao: string;
+    cnpjOrgao: string;
+    uasg?: string;
+    unidadeNome?: string;
+    email?: string;
+    telefone?: string;
+    municipioUf?: string;
+  };
+  itensResumo: AtaCaronaItemBalance[];
+  sourceNote: string;
+}
+
+// ============================================================================
+// ETAPA 3 — MAPA GEOGRÁFICO, PORTAL PÚBLICO RFQ, SCORECARD, REAJUSTE, RELATÓRIOS
+// ============================================================================
+
+export interface GeoBrazilUfMetric {
+  uf: string;
+  nomeUf: string;
+  regiao: "Norte" | "Nordeste" | "Centro-Oeste" | "Sudeste" | "Sul";
+  oportunidades: number;
+  vitorias: number;
+  perdidas: number;
+  taxaVitoriaPerc: number;
+  faturado: number;
+  margemMediaPerc: number | null;
+  municipios: Array<{
+    municipio: string;
+    oportunidades: number;
+    vitorias: number;
+    faturado: number;
+    margemMediaPerc: number | null;
+  }>;
+}
+
+export interface PublicRfqItemPrompt {
+  itemId: string;
+  numero: number;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  marcaReferencia?: string;
+}
+
+export interface PublicRfqLinkRecord {
+  id: string;
+  empresaId: string;
+  tokenPrefix: string;
+  publicUrl?: string;
+  licitacaoId: string;
+  numeroPregao: string;
+  orgaoNome: string;
+  supplierId: string;
+  supplierNome: string;
+  prazoEntregaLocal: string;
+  itens: PublicRfqItemPrompt[];
+  expiresAt: string;
+  revogado: boolean;
+  maxRespostas: number;
+  usadoCount: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface PublicRfqSubmissionItem {
+  itemId: string;
+  numero: number;
+  descricao: string;
+  unidade: string;
+  qtd: number;
+  precoUnitario: number;
+  freteUnitario: number;
+  prazoEntregaItem?: string;
+  marcaOfertada?: string;
+  observacao?: string;
+}
+
+export interface PublicRfqSubmissionRecord {
+  id: string;
+  linkId: string;
+  empresaId: string;
+  licitacaoId: string;
+  supplierId: string;
+  fornecedorNome: string;
+  fornecedorCnpj: string;
+  fornecedorContato: string;
+  prazoEntrega: string;
+  validadeDias: number;
+  observacoes: string;
+  itens: PublicRfqSubmissionItem[];
+  anexoNome?: string;
+  anexoMime?: string;
+  anexoTamanhoBytes?: number;
+  anexoBase64?: string;
+  lgpdConsentimento: boolean;
+  importadoEm?: string;
+  createdAt: string;
+}
+
+export interface SupplierScorecardWeights {
+  pesoPreco: number;
+  pesoPrazo: number;
+  pesoQualidade: number;
+  pesoResposta: number;
+  notaMinimaAlerta: number;
+  alertaQuedaPts: number;
+}
+
+export interface SupplierScorecardEntry {
+  supplierId: string;
+  supplierName: string;
+  cnpj: string;
+  categoria: string;
+  scoreTotal: number;
+  scorePreco: number;
+  scorePrazo: number;
+  scoreQualidade: number;
+  scoreResposta: number;
+  classificacao: "A (Preferencial)" | "B (Regular)" | "C (Atenção)" | "D (Crítico)";
+  deltaAnterior: number | null;
+  alertaQueda: boolean;
+  motivoAlerta?: string;
+  metricas: {
+    itensCotados: number;
+    economiaMediaVsMercadoPerc: number | null;
+    pedidosAnalisados: number;
+    taxaPrazoCumpridoPerc: number | null;
+    chamadosQualidadeDevolucoes: number;
+    ocorrenciasCount: number;
+    rfqsEnviadas: number;
+    rfqsRespondidas: number;
+    taxaRespostaPerc: number | null;
+  };
+  historicoPedidos: Array<{
+    id: string;
+    data: string;
+    referencia: string;
+    tipo: "Compra/NF" | "Entrega" | "Garantia/Devolução" | "Cotação RFQ" | "Ocorrência";
+    resumo: string;
+    status: string;
+  }>;
+}
+
+export type ReajusteIndexCode = "IPCA" | "IGP-M" | "INPC";
+
+export interface ReajusteSeriesPoint {
+  indice: ReajusteIndexCode;
+  mesAno: string; // YYYY-MM
+  valorMensalPerc: number;
+  fonte: string;
+}
+
+export interface ReajusteCalculationResult {
+  indice: ReajusteIndexCode;
+  dataBase: string;
+  dataReferencia: string;
+  mesesConsiderados: number;
+  fatorAcumulado: number;
+  percentualAcumulado: number;
+  valorAnterior: number;
+  valorReajustado: number;
+  diferencaValor: number;
+  fonteDados: "BCB SGS" | "CSV Importado" | "Misto (BCB + CSV)" | "Sem série no período";
+  seriesFaltantes: string[];
+  avisoJuridico: string;
+}
+
+export interface ContractAditivoRecord {
+  id: string;
+  ataContractId: string;
+  numeroAta: string;
+  tipo: "Reajuste Contratual" | "Reequilíbrio Econômico-Financeiro" | "Aditivo de Valor" | "Aditivo de Prazo" | "Supressão";
+  indice: ReajusteIndexCode;
+  dataBase: string;
+  percentualAplicado: number;
+  valorAnterior: number;
+  valorNovo: number;
+  limiteConfiguradoPerc: number;
+  avisoJuridicoConfirmado: boolean;
+  observacao: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type ScheduledReportType =
+  | "dre_contrato"
+  | "carteira_atas"
+  | "inadimplencia_orgao"
+  | "fluxo_caixa_90d"
+  | "desempenho_radar"
+  | "pos_mortem_disputas";
+
+export type ScheduledReportFormat = "pdf" | "xlsx";
+export type ScheduledReportFrequency = "diario" | "semanal" | "mensal";
+
+export interface ScheduledReportConfig {
+  id: string;
+  empresaId: string;
+  userId: string;
+  userNome: string;
+  nome: string;
+  tipoRelatorio: ScheduledReportType;
+  formato: ScheduledReportFormat;
+  frequencia: ScheduledReportFrequency;
+  diaSemana?: number;
+  diaMes?: number;
+  horaUtc: string;
+  destinatariosEmail: string[];
+  ativo: boolean;
+  ultimoDisparoEm?: string;
+  criadoEm: string;
+}
+
+export interface ScheduledReportExecution {
+  id: string;
+  agendamentoId?: string;
+  empresaId: string;
+  tipoRelatorio: ScheduledReportType;
+  formato: ScheduledReportFormat;
+  execucaoChave: string;
+  status: "gerado" | "enviado" | "falhou";
+  destinatariosCount: number;
+  tamanhoBytes: number;
+  erroDetalhe?: string;
+  executadoEm: string;
+}
+
+// ============================================================================
+// ETAPA 4 — CAPITAL DE GIRO, MFA, PWA/PUSH, ONBOARDING/AJUDA, API & WEBHOOKS
+// ============================================================================
+
+export interface WorkingCapitalSimulationInput {
+  contratoId: string;
+  numeroContrato: string;
+  orgao: string;
+  valorContratoOuPedido: number;
+  custoAquisicaoTotal: number;
+  impostosDespesasPerc: number;
+  prazoCompraFornecedorDias: number;
+  prazoEntregaAtestoDias: number;
+  prazoPagamentoOrgaoDias: number;
+  custoCapitalMensalPerc: number;
+  taxaAntecipacaoMensalPerc: number;
+  anteciparRecebivel: boolean;
+  diasAntecipados?: number;
+  saldoCaixaDisponivel: number;
+}
+
+export interface WorkingCapitalSimulationResult {
+  valorBruto: number;
+  custoDireto: number;
+  impostosDespesasValor: number;
+  margemBaseValor: number;
+  margemBasePerc: number;
+  prazoMedioRecebimentoDias: number;
+  prazoHistoricoOrgaoDias: number | null;
+  janelaDesencaixeDias: number;
+  necessidadeCapitalGiro: number;
+  custoFinanceiroCapital: number;
+  custoAntecipacao: number;
+  margemPosCapitalValor: number;
+  margemPosCapitalPerc: number;
+  alertaEstouroCaixa: boolean;
+  excessoSobreCaixa: number;
+  avisoSimulacao: string;
+}
+
+export interface CompanySecurityPolicy {
+  empresaId: string;
+  mfaObrigatorioAdmin: boolean;
+  mfaObrigatorioFinanceiro: boolean;
+  mfaObrigatorioTecnico: boolean;
+  simulacaoTaxaJurosMes: number;
+  simulacaoTaxaAntecipacaoMes: number;
+  saldoCaixaReferencia: number;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface OnboardingChecklistStep {
+  id: string;
+  titulo: string;
+  descricao: string;
+  categoria: "Empresa" | "Integrações" | "Operação" | "Equipe";
+  targetTab: TabId;
+  completed: boolean;
+  autoDetected: boolean;
+  optional?: boolean;
+}
+
+export interface HelpCenterArticle {
+  id: string;
+  slug: string;
+  titulo: string;
+  categoria: string;
+  resumo: string;
+  tempoLeituraMin: number;
+  tags: string[];
+  targetTab?: TabId;
+  conteudoMarkdown: string;
+}
+
+export interface PublicApiKeySummary {
+  id: string;
+  empresaId: string;
+  nome: string;
+  keyPrefix: string;
+  escopos: string[];
+  rateLimitRpm: number;
+  expiresAt?: string | null;
+  revokedAt?: string | null;
+  lastUsedAt?: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type OutboundWebhookEventType =
+  | "licitacao.ganha"
+  | "ata.assinada"
+  | "alerta.critico"
+  | "pagamento.liquidado";
+
+export interface OutboundWebhookConfig {
+  id: string;
+  empresaId: string;
+  nome: string;
+  urlHttps: string;
+  eventos: OutboundWebhookEventType[];
+  hmacSecretPrefix: string;
+  ativo: boolean;
+  maxTentativas: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface OutboundWebhookDelivery {
+  id: string;
+  webhookId: string;
+  evento: string;
+  tentativa: number;
+  statusHttp?: number | null;
+  sucesso: boolean;
+  erroDetalhe?: string | null;
+  deliveredAt: string;
+}
+
+
+
 

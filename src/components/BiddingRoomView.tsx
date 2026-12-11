@@ -82,6 +82,7 @@ import type {
   Tender,
   TenderItem,
 } from "../types";
+import { BidEstimatorPanel } from "./BidEstimatorPanel";
 import { FeasibilityBreakdownPanel } from "./FeasibilityBreakdownPanel";
 import { PregoeiroChatPanel } from "./PregoeiroChatPanel";
 import { SupplierQuotesBlock } from "./SupplierQuotesBlock";
@@ -1598,6 +1599,25 @@ export function BiddingRoomView({
                                 ))}
                               </div>
                             )}
+
+                            {/* ESTIMADOR DE LANCE VENCEDOR */}
+                            <BidEstimatorPanel
+                              empresaId={activeEmpresaId}
+                              activeRole={activeRole}
+                              itemDescricao={item.descricao}
+                              orgao={activeTender.orgao}
+                              uf={inferUfFromText(activeTender.orgao, "")}
+                              quantidade={item.qtd || 1}
+                              floorUnitPrice={activeRole !== "tecnico" ? breakEvenUnit : undefined}
+                              referenceUnitPrice={item.valorRef > 0 ? item.valorRef : undefined}
+                              targetBid={item.meuLanceAtual > 0 ? item.meuLanceAtual : undefined}
+                              apiFetch={apiFetch}
+                              onApplySuggestedBid={(val) =>
+                                onUpdateItem(activeTender.id, item.id, "meuLanceAtual", val)
+                              }
+                              onNotifyToast={onNotifyToast}
+                              compact
+                            />
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                               {/* MENOR LANCE DO CONCORRENTE + REDUÇÃO RÁPIDA */}

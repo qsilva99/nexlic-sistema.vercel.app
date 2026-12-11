@@ -42,6 +42,7 @@ export const DEFAULT_BRAND_LOGO =
 export const TAB_TITLES: Record<TabId, { title: string; group: string }> = {
   dashboard: { title: "Dashboard Executivo", group: "1. Visão Geral" },
   "esteira-integrada": { title: "Esteira 360° da Licitação", group: "1. Visão Geral" },
+  agenda: { title: "Agenda Unificada", group: "1. Visão Geral" },
   radar: { title: "Radar de Oportunidades", group: "2. Licitações" },
   "analise-cnpj": { title: "Análise de CNPJ", group: "2. Licitações" },
   analisador: { title: "Analisador de Editais", group: "2. Licitações" },
@@ -75,6 +76,7 @@ export const TAB_TITLES: Record<TabId, { title: string; group: string }> = {
   inteligencia: { title: "NEXLIC Inteligência", group: "Inteligência" },
   "verificacao-sistema": { title: "Verificação do Sistema", group: "5. Administração" },
   atualizacoes: { title: "Atualizações do Sistema", group: "1. Visão Geral" },
+  ajuda: { title: "Central de Ajuda & Onboarding", group: "1. Visão Geral" },
 };
 
 export interface PortalTheme {

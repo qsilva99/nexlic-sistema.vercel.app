@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { createEmptyEnterpriseSuiteState } from "../lib/enterpriseSuite";
@@ -56,6 +56,7 @@ import type {
   LogisticsDelivery,
   MarginSimulationRecord,
   PenaltyRecord,
+  PlaybookTriggerKey,
   PortalFee,
   PublicOrgProfile,
   RadarSearchHistoryEntry,
@@ -65,9 +66,23 @@ import type {
   WarrantyServiceTicket,
 } from "../types";
 
-export function useEnterpriseSuite() {
+export interface UseEnterpriseSuiteOptions {
+  onTriggerPlaybook?: (
+    trigger: PlaybookTriggerKey,
+    ctx: {
+      entityId: string;
+      entityLabel: string;
+      tenderId?: string;
+      numeroPregao?: string;
+    }
+  ) => void;
+}
+
+export function useEnterpriseSuite(options?: UseEnterpriseSuiteOptions) {
   const { activeEmpresaId, activeRole, supabaseUser, apiFetch, emitAuthAudit } = useAuth();
   const { showToast } = useToast();
+  const onTriggerPlaybookRef = useRef(options?.onTriggerPlaybook);
+  onTriggerPlaybookRef.current = options?.onTriggerPlaybook;
 
   const [state, setState] = useState<EnterpriseSuiteState>(() =>
     loadEnterpriseSuiteLocal(activeEmpresaId)
@@ -78,6 +93,8 @@ export function useEnterpriseSuite() {
   const [penalties, setPenalties] = useState<PenaltyRecord[]>(() =>
     loadPenaltiesLocal(activeEmpresaId)
   );
+  const penaltiesRef = useRef<PenaltyRecord[]>(penalties);
+  penaltiesRef.current = penalties;
   const [disputePostMortems, setDisputePostMortems] = useState<DisputePostMortemRecord[]>(() =>
     loadDisputePostMortemsLocal(activeEmpresaId)
   );
@@ -278,6 +295,14 @@ export function useEnterpriseSuite() {
             : [delivery, ...prev.logisticsDeliveries],
         };
       });
+      if (delivery.status === "Atrasada") {
+        onTriggerPlaybookRef.current?.("entrega_atrasada", {
+          entityId: delivery.id,
+          entityLabel: `${delivery.numeroPregao || "Entrega"} — ${delivery.orgao}`,
+          tenderId: delivery.licitacaoId || undefined,
+          numeroPregao: delivery.numeroPregao,
+        });
+      }
       emitAuthAudit(
         delivery.numeroPregao || "Logística",
         `Atualizou entrega para ${delivery.orgao} (${delivery.status})`,
@@ -668,6 +693,7 @@ export function useEnterpriseSuite() {
         empresaId: activeEmpresaId,
         atualizadoEm: new Date().toISOString(),
       };
+      const isNewPenalty = !penaltiesRef.current.some((p) => p.id === enriched.id);
       setPenalties((prev) => {
         const exists = prev.some((p) => p.id === enriched.id);
         const next = exists
@@ -678,6 +704,14 @@ export function useEnterpriseSuite() {
       });
       if (supabaseUser) {
         void upsertPenaltyInSupabase(enriched, activeEmpresaId);
+      }
+      if (isNewPenalty) {
+        onTriggerPlaybookRef.current?.("penalidade_recebida", {
+          entityId: enriched.id,
+          entityLabel: `${enriched.tipo} — ${enriched.orgao}`,
+          tenderId: enriched.licitacaoId || undefined,
+          numeroPregao: enriched.contratoRef,
+        });
       }
       emitAuthAudit(
         enriched.contratoRef || enriched.orgao || "Penalidades",

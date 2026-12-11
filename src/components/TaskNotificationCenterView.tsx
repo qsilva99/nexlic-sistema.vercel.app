@@ -10,7 +10,6 @@ import {
   Kanban,
   List,
   Lock,
-  MessageSquare,
   Paperclip,
   Plus,
   Settings,
@@ -19,6 +18,7 @@ import {
   UserCheck,
   XCircle,
 } from "lucide-react";
+import { CommentThread } from "./CommentThread";
 import { canRoleViewApproval, sanitizeApprovalForRole } from "../lib/erpCoreSync";
 import { HUMAN_AUTHORIZATION_REQUIRED_ACTIONS } from "../lib/automationEngine";
 import { addLocalDays, todayLocalISO } from "../lib/dates";
@@ -137,7 +137,6 @@ export function TaskNotificationCenterView({
   const [taskFilterStatus, setTaskFilterStatus] = useState<string>("todos");
   const [taskSearch, setTaskSearch] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [commentInput, setCommentInput] = useState("");
   const [attachmentInput, setAttachmentInput] = useState("");
 
   // New Task Form
@@ -803,40 +802,24 @@ export function TaskNotificationCenterView({
               )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <MessageSquare className="w-3.5 h-3.5 text-[#0077FF]" /> Comentários (
-                    {selectedTask.comentarios.length})
-                  </h4>
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                    {selectedTask.comentarios.map((c) => (
-                      <div key={c.id} className="p-2 rounded-lg bg-slate-50 text-xs border border-slate-100">
-                        <span className="font-bold text-slate-800">{c.autorNome}: </span>
-                        <span className="text-slate-700">{c.texto}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={commentInput}
-                      onChange={(e) => setCommentInput(e.target.value)}
-                      placeholder="Adicionar comentário..."
-                      className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!commentInput.trim()) return;
-                        onAddTaskComment(selectedTask.id, commentInput.trim());
-                        setCommentInput("");
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-[#0077FF] text-white text-xs font-bold cursor-pointer"
-                    >
-                      Enviar
-                    </button>
-                  </div>
-                </div>
+                <CommentThread
+                  empresaId={activeEmpresaId}
+                  entidadeTipo="tarefa"
+                  entidadeId={selectedTask.id}
+                  entidadeLabel={selectedTask.titulo}
+                  targetTab="tarefas-notificacoes"
+                  activeRole={activeRole}
+                  currentUserId={authUser.id}
+                  currentActorName={authUser.nome || activeRole}
+                  teamUsers={users}
+                  apiFetch={apiFetch}
+                  title="Comentários da Tarefa & @Menções"
+                  compact
+                  onCommentCreated={(cmt) => {
+                    onAddTaskComment(selectedTask.id, cmt.texto);
+                  }}
+                  onNotifyToast={onNotify}
+                />
 
                 <div className="space-y-2">
                   <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">

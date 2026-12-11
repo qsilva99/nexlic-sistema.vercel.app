@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Volume2,
   VolumeX,
   Workflow,
@@ -21,6 +22,7 @@ import {
 import {
   AUTOMATION_STAGE_LABELS,
   HUMAN_AUTHORIZATION_REQUIRED_ACTIONS,
+  PLAYBOOK_TRIGGER_LABELS,
   runIntegrationScenarioSuite,
   type IntegrationScenarioCheckResult,
 } from "../lib/automationEngine";
@@ -40,6 +42,10 @@ import type {
   CoreJob,
   CoreNotification,
   NotificationChannelPrefs,
+  PlaybookChecklistItem,
+  PlaybookExecutionRecord,
+  PlaybookTemplate,
+  PlaybookTriggerKey,
   RbacUser,
   RobotMonitoredStage,
   RobotMonitoredTender,
@@ -73,10 +79,14 @@ interface RobotAutomationViewProps {
   onUpdateRule: (rule: AutomationRule) => void;
   onRunAutomationStage: (stage: AutomationStageKey, tenderId?: string) => void;
   onTestHumanGate: (action: (typeof HUMAN_AUTHORIZATION_REQUIRED_ACTIONS)[number], tenderId?: string) => void;
+  playbookTemplates?: PlaybookTemplate[];
+  playbookExecutions?: PlaybookExecutionRecord[];
+  onSavePlaybookTemplate?: (tpl: PlaybookTemplate) => void;
+  onRunPlaybook?: (trigger: PlaybookTriggerKey, entityLabel: string, tenderId?: string) => void;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
-type RobotSubTab = "robo" | "automacoes" | "relatorio";
+type RobotSubTab = "robo" | "automacoes" | "playbooks" | "relatorio";
 
 const MONITOR_STAGES: RobotMonitoredStage[] = [
   "Favorita",
@@ -110,9 +120,22 @@ export function RobotAutomationView({
   onUpdateRule,
   onRunAutomationStage,
   onTestHumanGate,
+  playbookTemplates = [],
+  playbookExecutions = [],
+  onSavePlaybookTemplate,
+  onRunPlaybook,
   onNotify,
 }: RobotAutomationViewProps) {
   const [subTab, setSubTab] = useState<RobotSubTab>("robo");
+  const [selectedPlaybookTrigger, setSelectedPlaybookTrigger] =
+    useState<PlaybookTriggerKey>("licitacao_ganha");
+  const [manualPlaybookLabel, setManualPlaybookLabel] = useState("");
+  const [editingPlaybookId, setEditingPlaybookId] = useState<string | null>(null);
+  const [newPbItemTitle, setNewPbItemTitle] = useState("");
+  const [newPbItemOwner, setNewPbItemOwner] = useState("Analista Técnico / Licitações");
+  const [newPbItemDays, setNewPbItemDays] = useState(2);
+  const [newPbItemPriority, setNewPbItemPriority] = useState<"baixa" | "media" | "alta" | "critica">("alta");
+  const [newPbItemCategory, setNewPbItemCategory] = useState("Operações");
   const [stageFilter, setStageFilter] = useState<string>("TODOS");
   const [scanningId, setScanningId] = useState<string | null>(null);
   const [batchScanning, setBatchScanning] = useState(false);
@@ -446,6 +469,17 @@ export function RobotAutomationView({
             }`}
           >
             <Workflow className="w-4 h-4" /> Motor de Automações
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("playbooks")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1.5 ${
+              subTab === "playbooks"
+                ? "bg-[#041128] text-white border-[#041128]"
+                : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            <Zap className="w-4 h-4" /> Playbooks ({playbookTemplates.filter((p) => p.ativo).length})
           </button>
           <button
             type="button"
@@ -1183,7 +1217,281 @@ export function RobotAutomationView({
       )}
 
       {/* =================================================================== */}
-      {/* SUB-TAB 3: RELATÓRIO DE INTEGRAÇÃO GERAL                            */}
+      {/* SUB-TAB 3: PLAYBOOKS OPERACIONAIS AUTOMÁTICOS                     */}
+      {/* =================================================================== */}
+      {subTab === "playbooks" && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row items-stretch md:items-center gap-3">
+            <select
+              value={selectedPlaybookTrigger}
+              onChange={(e) => setSelectedPlaybookTrigger(e.target.value as PlaybookTriggerKey)}
+              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold"
+              aria-label="Gatilho do Playbook"
+            >
+              {(Object.keys(PLAYBOOK_TRIGGER_LABELS) as PlaybookTriggerKey[]).map((key) => (
+                <option key={key} value={key}>
+                  {PLAYBOOK_TRIGGER_LABELS[key]}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedTenderId}
+              onChange={(e) => setSelectedTenderId(e.target.value)}
+              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+              aria-label="Licitação alvo do Playbook"
+            >
+              <option value="">Selecionar licitação vinculada (opcional)...</option>
+              {tenders.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.numeroPregao} — {t.orgao}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={manualPlaybookLabel}
+              onChange={(e) => setManualPlaybookLabel(e.target.value)}
+              placeholder="Rótulo do processo (ex: Pregão 12/2026)"
+              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const selectedTender = tenders.find((t) => t.id === selectedTenderId);
+                const label =
+                  manualPlaybookLabel.trim() ||
+                  (selectedTender
+                    ? `${selectedTender.numeroPregao} (${selectedTender.orgao})`
+                    : "Teste Manual de Playbook");
+                onRunPlaybook?.(selectedPlaybookTrigger, label, selectedTender?.id);
+                setManualPlaybookLabel("");
+              }}
+              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Zap className="w-4 h-4" /> Testar / Executar Playbook
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            {playbookTemplates.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+                Nenhum playbook carregado neste workspace.
+              </div>
+            ) : (
+              playbookTemplates.map((tpl) => {
+                const isEditing = editingPlaybookId === tpl.id && activeRole === "admin";
+                return (
+                  <div
+                    key={tpl.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3"
+                  >
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-blue-50 text-[#0062D6] border border-blue-200">
+                            {PLAYBOOK_TRIGGER_LABELS[tpl.gatilho]}
+                          </span>
+                          <h3 className="text-xs font-extrabold text-slate-900">{tpl.nome}</h3>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{tpl.descricao}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                          {tpl.itens.length} tarefa(s) padrão
+                        </span>
+                        {activeRole === "admin" && onSavePlaybookTemplate && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingPlaybookId((prev) => (prev === tpl.id ? null : tpl.id))
+                              }
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                            >
+                              {isEditing ? "Fechar Edição" : "Editar Checklist"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSavePlaybookTemplate({
+                                  ...tpl,
+                                  ativo: !tpl.ativo,
+                                  atualizadoPor: authUser.nome,
+                                  atualizadoEm: new Date().toISOString(),
+                                })
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                                tpl.ativo
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-slate-200 text-slate-600"
+                              }`}
+                            >
+                              {tpl.ativo ? "Ativo" : "Desativado"}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {tpl.itens.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900">
+                              {idx + 1}. {item.titulo}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              Categoria: {item.categoria} · Resp.:{" "}
+                              <strong className="text-slate-700">{item.responsavelPadrao}</strong> ·{" "}
+                              <span className="tabular-nums font-semibold">
+                                +{item.prazoDiasUteis} dia(s) útil(eis)
+                              </span>{" "}
+                              · Prioridade: {item.prioridade.toUpperCase()}
+                            </p>
+                          </div>
+                          {isEditing && onSavePlaybookTemplate && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSavePlaybookTemplate({
+                                  ...tpl,
+                                  itens: tpl.itens.filter((x) => x.id !== item.id),
+                                  atualizadoPor: authUser.nome,
+                                  atualizadoEm: new Date().toISOString(),
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer self-end sm:self-center"
+                              title="Remover item do playbook"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {isEditing && onSavePlaybookTemplate && (
+                      <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+                        <input
+                          type="text"
+                          value={newPbItemTitle}
+                          onChange={(e) => setNewPbItemTitle(e.target.value)}
+                          placeholder="Título da nova tarefa do checklist..."
+                          className="sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={newPbItemOwner}
+                          onChange={(e) => setNewPbItemOwner(e.target.value)}
+                          placeholder="Responsável padrão"
+                          className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={newPbItemCategory}
+                          onChange={(e) => setNewPbItemCategory(e.target.value)}
+                          placeholder="Categoria"
+                          className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={newPbItemDays}
+                          onChange={(e) => setNewPbItemDays(Math.max(1, Number(e.target.value) || 1))}
+                          title="Prazo em dias úteis"
+                          className="sm:col-span-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+                        />
+                        <select
+                          value={newPbItemPriority}
+                          onChange={(e) =>
+                            setNewPbItemPriority(
+                              e.target.value as PlaybookChecklistItem["prioridade"]
+                            )
+                          }
+                          className="sm:col-span-1 px-1.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="baixa">Baixa</option>
+                          <option value="media">Média</option>
+                          <option value="alta">Alta</option>
+                          <option value="critica">Crítica</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const titulo = newPbItemTitle.trim();
+                            if (!titulo) {
+                              onNotify("Informe o título da tarefa do playbook.", "error");
+                              return;
+                            }
+                            const nextItem: PlaybookChecklistItem = {
+                              id: crypto.randomUUID(),
+                              titulo,
+                              categoria: newPbItemCategory.trim() || "Operações",
+                              prioridade: newPbItemPriority,
+                              responsavelPadrao: newPbItemOwner.trim() || "Equipe NEXLIC",
+                              prazoDiasUteis: Math.max(1, Number(newPbItemDays) || 1),
+                            };
+                            onSavePlaybookTemplate({
+                              ...tpl,
+                              itens: [...tpl.itens, nextItem],
+                              atualizadoPor: authUser.nome,
+                              atualizadoEm: new Date().toISOString(),
+                            });
+                            setNewPbItemTitle("");
+                          }}
+                          className="sm:col-span-1 px-2.5 py-1.5 rounded-lg bg-[#0077FF] text-white font-bold hover:bg-[#0062D6] cursor-pointer"
+                        >
+                          + Add
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Histórico de Execuções de Playbooks ({playbookExecutions.length})
+            </h3>
+            {playbookExecutions.length === 0 ? (
+              <p className="text-xs text-slate-500 text-center py-6">
+                Nenhum playbook disparado ainda. Os gatilhos disparam automaticamente em licitação ganha, ata assinada, empenho recebido, entrega atrasada e penalidade recebida.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {playbookExecutions.slice(0, 30).map((ex) => (
+                  <div
+                    key={ex.id}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-extrabold text-slate-900">
+                        {PLAYBOOK_TRIGGER_LABELS[ex.gatilho] || ex.gatilho}
+                      </span>
+                      <p className="text-[11px] text-slate-500 font-mono">
+                        {ex.chaveIdempotencia} · {ex.tarefasGeradas} tarefa(s) gerada(s) · Por{" "}
+                        {ex.executadoPor}
+                      </p>
+                    </div>
+                    <span className="text-[11px] text-slate-500 tabular-nums">
+                      {ex.criadoEm.slice(0, 16).replace("T", " ")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* SUB-TAB 4: RELATÓRIO DE INTEGRAÇÃO GERAL                            */}
       {/* =================================================================== */}
       {subTab === "relatorio" && (
         <div className="space-y-5">

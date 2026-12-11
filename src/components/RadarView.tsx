@@ -10,6 +10,7 @@ import {
   Check,
   ChevronRight,
   Clock,
+  Compass,
   Copy,
   Database,
   ExternalLink,
@@ -18,6 +19,7 @@ import {
   Globe,
   History,
   Info,
+  Newspaper,
   Package,
   Plus,
   Radar,
@@ -54,6 +56,9 @@ import {
   type OpportunityCompatibilityResult,
 } from "../lib/radarCompatibility";
 import { RadarAtasVigentesPanel } from "./RadarAtasVigentesPanel";
+import { RadarExpiringContractsPanel } from "./RadarExpiringContractsPanel";
+import { RadarGazettesPanel } from "./RadarGazettesPanel";
+import { RadarPcaPanel } from "./RadarPcaPanel";
 import {
   addLocalDays,
   parseDateSafe,
@@ -85,6 +90,7 @@ import type {
   GlobalParams,
   InventoryItem,
   PortalFee,
+  PublicOrgProfile,
   RadarAdherenceScore,
   RadarKeyword,
   RadarOpportunity,
@@ -207,6 +213,8 @@ interface RadarViewProps {
   catalogProducts?: CatalogProduct[];
   priceBankDataset?: PriceBankDataset;
   onUpdateGlobalParams?: (next: GlobalParams) => void;
+  savedPublicOrgs?: PublicOrgProfile[];
+  onFollowPublicOrg?: (org: PublicOrgProfile, goToCrm?: boolean) => void;
 }
 
 const IBGE_CITY_CACHE = new Map<string, Array<{ nome: string; ibge: string }>>();
@@ -315,8 +323,12 @@ export function RadarView({
   catalogProducts = [],
   priceBankDataset,
   onUpdateGlobalParams,
+  savedPublicOrgs = [],
+  onFollowPublicOrg,
 }: RadarViewProps) {
-  const [radarModeTab, setRadarModeTab] = useState<"oportunidades" | "atas_vigentes">("oportunidades");
+  const [radarModeTab, setRadarModeTab] = useState<
+    "oportunidades" | "atas_vigentes" | "diarios_oficiais" | "contratos_vencendo" | "pca"
+  >("oportunidades");
   const [localExpandSynonyms, setLocalExpandSynonyms] = useState<boolean>(true);
   const effectiveExpandSynonyms =
     typeof expandSynonyms === "boolean" ? expandSynonyms : localExpandSynonyms;
@@ -964,7 +976,7 @@ export function RadarView({
         </div>
       </div>
 
-      {/* SELETOR DE MODO DO RADAR: OPORTUNIDADES vs ATAS VIGENTES (PNCP) */}
+      {/* SELETOR DE MODO DO RADAR: OPORTUNIDADES, ATAS/CARONA, DIÁRIOS, CONTRATOS VENCENDO E PCA */}
       <div className="bg-white p-1.5 rounded-xl border border-slate-200 inline-flex flex-wrap items-center gap-1.5">
         <button
           type="button"
@@ -988,17 +1000,85 @@ export function RadarView({
           }`}
         >
           <FileSpreadsheet className="w-3.5 h-3.5 text-[#00A3FF]" />
-          Atas Vigentes (PNCP)
+          Atas Vigentes & Carona (PNCP)
+        </button>
+        <button
+          type="button"
+          onClick={() => setRadarModeTab("diarios_oficiais")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            radarModeTab === "diarios_oficiais"
+              ? "bg-[#041128] text-white shadow-xs"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Newspaper className="w-3.5 h-3.5 text-indigo-500" />
+          Diários Oficiais
+        </button>
+        <button
+          type="button"
+          onClick={() => setRadarModeTab("contratos_vencendo")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            radarModeTab === "contratos_vencendo"
+              ? "bg-[#041128] text-white shadow-xs"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5 text-amber-500" />
+          Contratos Vencendo
+        </button>
+        <button
+          type="button"
+          onClick={() => setRadarModeTab("pca")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            radarModeTab === "pca"
+              ? "bg-[#041128] text-white shadow-xs"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Compass className="w-3.5 h-3.5 text-emerald-500" />
+          Radar de PCA (PNCP)
         </button>
       </div>
 
       {radarModeTab === "atas_vigentes" ? (
         <RadarAtasVigentesPanel
           activeRole={activeRole}
+          empresaId={activeEmpresaId}
+          currentActorName={company?.representante || "Equipe NEXLIC"}
+          company={company}
           apiFetch={apiFetch}
           initialKeyword={radarKeyword}
           initialUf={radarUf}
           initialOrgao={radarOrgao}
+          onNotifyToast={onNotifyToast}
+        />
+      ) : radarModeTab === "diarios_oficiais" ? (
+        <RadarGazettesPanel
+          empresaId={activeEmpresaId}
+          apiFetch={apiFetch}
+          radarKeywords={radarKeywords}
+          initialUf={radarUf}
+          onNotifyToast={onNotifyToast}
+        />
+      ) : radarModeTab === "contratos_vencendo" ? (
+        <RadarExpiringContractsPanel
+          empresaId={activeEmpresaId}
+          apiFetch={apiFetch}
+          initialKeyword={radarKeyword}
+          initialUf={radarUf}
+          onImportOpportunity={(op) => {
+            onImportOpportunity(op);
+            setRadarModeTab("oportunidades");
+          }}
+          onNotifyToast={onNotifyToast}
+        />
+      ) : radarModeTab === "pca" ? (
+        <RadarPcaPanel
+          apiFetch={apiFetch}
+          initialKeyword={radarKeyword}
+          initialUf={radarUf}
+          savedOrgs={savedPublicOrgs}
+          onFollowOrg={onFollowPublicOrg}
           onNotifyToast={onNotifyToast}
         />
       ) : (

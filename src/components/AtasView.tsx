@@ -40,9 +40,11 @@ import type {
   FinancialGuarantee,
   HomologatedAta,
   InventoryItem,
+  RbacUser,
   Tender,
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
+import { CommentThread } from "./CommentThread";
 import { FinancialGuaranteesPanel } from "./FinancialGuaranteesPanel";
 
 export interface PartialEmpenhoSubmitPayload {
@@ -66,6 +68,9 @@ interface AtasViewProps {
   activeRole?: ActiveRole;
   activeEmpresaId?: string;
   currentActorName?: string;
+  currentUserId?: string;
+  teamUsers?: RbacUser[];
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   financialGuarantees?: FinancialGuarantee[];
   onSaveFinancialGuarantee?: (guarantee: FinancialGuarantee) => void;
   onDeleteFinancialGuarantee?: (id: string) => void;
@@ -117,6 +122,9 @@ export function AtasView({
   activeRole = "admin",
   activeEmpresaId = "00000000-0000-0000-0000-000000000001",
   currentActorName = "Equipe NEXLIC",
+  currentUserId,
+  teamUsers = [],
+  apiFetch,
   financialGuarantees = [],
   onSaveFinancialGuarantee,
   onDeleteFinancialGuarantee,
@@ -1106,6 +1114,29 @@ export function AtasView({
                           </div>
                         )}
                       </div>
+
+                      <details className="pt-2 border-t border-slate-100">
+                        <summary className="text-xs font-bold text-[#0062D6] cursor-pointer select-none">
+                          Comentários & @Menções desta Ata ({contract.numeroAta})
+                        </summary>
+                        <div className="mt-3">
+                          <CommentThread
+                            empresaId={activeEmpresaId}
+                            entidadeTipo="ata"
+                            entidadeId={contract.id}
+                            entidadeLabel={`Ata ${contract.numeroAta}`}
+                            targetTab="atas"
+                            activeRole={activeRole}
+                            currentUserId={currentUserId}
+                            currentActorName={currentActorName}
+                            teamUsers={teamUsers}
+                            apiFetch={apiFetch}
+                            title={`Notas da Equipe — Ata ${contract.numeroAta}`}
+                            compact
+                            onNotifyToast={onNotifyToast}
+                          />
+                        </div>
+                      </details>
                     </div>
                   </div>
                 );

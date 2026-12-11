@@ -13,6 +13,8 @@ import {
   apiGeneralRateLimitWithHealthSkip,
   createCorsMiddleware,
   createHelmetMiddleware,
+  estimatorRateLimit,
+  gazettesRateLimit,
   pncpRateLimit,
   receitaRateLimit,
   robotRateLimit,
@@ -32,6 +34,8 @@ import { createConnectorsRouter } from "./server/routes/connectors.ts";
 import { createNotificationsRouter } from "./server/routes/notifications.ts";
 import { createWebhooksRouter } from "./server/routes/webhooks.ts";
 import { createBiddingRouter } from "./server/routes/bidding.ts";
+import { createAgendaRouter } from "./server/routes/agenda.ts";
+import { createGazettesRouter } from "./server/routes/gazettes.ts";
 import type { AuthenticatedRequest } from "./server/types.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -77,11 +81,13 @@ async function startServer() {
     defaultJsonParser(req, res, next);
   });
 
-  // Rate limits em /api/* (mais restritos para PNCP, Receita, Robô e Webhook)
+  // Rate limits em /api/* (mais restritos para PNCP, Receita, Robô, Webhook, Diários e Estimador)
   app.use("/api/pncp", pncpRateLimit);
   app.use("/api/receita", receitaRateLimit);
   app.use("/api/robot", robotRateLimit);
   app.use("/api/webhooks", webhookRateLimit);
+  app.use("/api/gazettes", gazettesRateLimit);
+  app.use("/api/bidding/estimate-winning-bid", estimatorRateLimit);
   app.use("/api", apiGeneralRateLimitWithHealthSkip);
 
   const startupSb = getSupabaseServerConfig();
@@ -109,6 +115,14 @@ async function startServer() {
       next();
       return;
     }
+    if (
+      req.method === "GET" &&
+      /^\/agenda\/ics\/[A-Za-z0-9_-]{24,128}$/.test(cleanPath)
+    ) {
+      // Feed público assinado por token revogável de alta entropia (validado por SHA-256 na rota)
+      next();
+      return;
+    }
     void requireAuth(req as AuthenticatedRequest, res, next).catch(next);
   });
 
@@ -125,6 +139,8 @@ async function startServer() {
   app.use("/api", createBiddingRouter());
   app.use("/api", createSearchRouter());
   app.use("/api", createSystemCheckRouter());
+  app.use("/api", createAgendaRouter());
+  app.use("/api", createGazettesRouter());
 
   // Qualquer /api ou /api/* não atendido acima sempre retorna 404 JSON (nunca cai no fallback HTML/SPA)
   app.all(["/api", "/api/*"], (_req, res) => {

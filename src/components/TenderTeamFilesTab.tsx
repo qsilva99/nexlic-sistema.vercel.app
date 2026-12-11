@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
-  AtSign,
   CheckSquare,
   Download,
   Eye,
@@ -9,24 +8,21 @@ import {
   FolderOpen,
   History,
   Loader2,
-  MessageSquare,
   Plus,
-  Send,
   Trash2,
   Upload,
 } from "lucide-react";
 import { formatShortDate } from "../data/seed";
-import { appendTeamMentions } from "../lib/dailyDigest";
 import { addLocalDays, todayLocalISO } from "../lib/dates";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import {
   TENDER_ATTACHMENT_MAX_BYTES,
   uploadTenderAttachmentToSupabaseStorage,
 } from "../services/supabaseSync";
+import { CommentThread } from "./CommentThread";
 import type {
   ActiveRole,
   RbacUser,
-  TeamMentionNotification,
   Tender,
   TenderAttachment,
   TenderAttachmentCategory,
@@ -74,9 +70,11 @@ const ATTACHMENT_CATEGORIES: TenderAttachmentCategory[] = [
 interface TenderTeamFilesTabProps {
   tender: Tender;
   activeRole: ActiveRole;
+  activeEmpresaId?: string;
   teamUsers: RbacUser[];
   currentUserId?: string;
   currentUserName?: string;
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   onUpdateTenderTeamData: (
     tenderId: string,
     patch: {
@@ -125,24 +123,23 @@ export function extractMentionedUsers(
 export function TenderTeamFilesTab({
   tender,
   activeRole,
+  activeEmpresaId,
   teamUsers,
   currentUserId,
   currentUserName,
+  apiFetch,
   onUpdateTenderTeamData,
   onDownloadStorageFile,
   onPreviewStorageFile,
   onNotifyToast,
 }: TenderTeamFilesTabProps) {
   const tasks = Array.isArray(tender.tasks) ? tender.tasks : [];
-  const comments = Array.isArray(tender.comments) ? tender.comments : [];
   const attachments = Array.isArray(tender.attachments) ? tender.attachments : [];
   const timelineEvents = Array.isArray(tender.timelineEvents) ? tender.timelineEvents : [];
 
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskOwnerId, setNewTaskOwnerId] = useState(currentUserId || "");
   const [newTaskDue, setNewTaskDue] = useState(() => getDefaultTaskDueDate(2));
-
-  const [newCommentText, setNewCommentText] = useState("");
 
   const [uploadCategory, setUploadCategory] = useState<TenderAttachmentCategory>("Edital");
   const [attachmentFilterCat, setAttachmentFilterCat] = useState<string>("Todas");
@@ -291,97 +288,6 @@ export function TenderTeamFilesTab({
       );
     } catch (err) {
       onNotifyToast(err instanceof Error ? err.message : "Erro ao remover tarefa.", "error");
-    }
-  };
-
-  // --- COMENTARIOS ---
-  const handleInsertMention = (user: RbacUser) => {
-    const firstWord = user.nome.trim().split(/\s+/)[0] || user.nome;
-    setNewCommentText((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}@${firstWord} `);
-  };
-
-  const handleAddComment = () => {
-    try {
-      const texto = newCommentText.trim();
-      if (!texto) {
-        onNotifyToast("Digite um comentário antes de publicar.", "error");
-        return;
-      }
-
-      const mentionedUsers = extractMentionedUsers(texto, teamUsers);
-      const commentId = `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const created: TenderComment = {
-        id: commentId,
-        autorId: currentUserId || "local",
-        autorNome: operatorName,
-        autorPerfil: activeRole,
-        texto,
-        mencoes: mentionedUsers.map((u) => u.nome),
-        criadoEm: new Date().toISOString(),
-      };
-
-      if (mentionedUsers.length > 0) {
-        const notifications: TeamMentionNotification[] = mentionedUsers.map((u) => ({
-          id: `mnt-${Date.now()}-${u.id}-${Math.random().toString(36).slice(2, 5)}`,
-          tenderId: tender.id,
-          numeroPregao: tender.numeroPregao,
-          commentId,
-          autorNome: operatorName,
-          mencionadoUserId: u.id,
-          mencionadoNome: u.nome,
-          trecho: texto.slice(0, 120),
-          criadoEm: created.criadoEm,
-          lida: false,
-        }));
-        appendTeamMentions(notifications);
-      }
-
-      const ev = makeTimelineEvent(
-        "comentario",
-        `Comentário de ${operatorName}`,
-        texto.slice(0, 140)
-      );
-
-      onUpdateTenderTeamData(
-        tender.id,
-        {
-          comments: [...comments, created],
-          timelineEvents: [ev, ...timelineEvents],
-        },
-        `Comentário publicado em ${tender.numeroPregao}${
-          mentionedUsers.length > 0
-            ? ` (menções: ${mentionedUsers.map((u) => u.nome).join(", ")})`
-            : ""
-        }`
-      );
-      setNewCommentText("");
-      onNotifyToast(
-        mentionedUsers.length > 0
-          ? `Comentário publicado e alerta enviado para ${mentionedUsers
-              .map((u) => u.nome)
-              .join(", ")}.`
-          : "Comentário publicado."
-      );
-    } catch (err) {
-      onNotifyToast(err instanceof Error ? err.message : "Erro ao publicar comentário.", "error");
-    }
-  };
-
-  const handleAdminDeleteComment = (commentId: string) => {
-    if (activeRole !== "admin") return;
-    try {
-      const target = comments.find((c) => c.id === commentId);
-      if (!target) return;
-      onUpdateTenderTeamData(
-        tender.id,
-        {
-          comments: comments.filter((c) => c.id !== commentId),
-        },
-        `Comentário de ${target.autorNome} excluído pelo Admin em ${tender.numeroPregao}`
-      );
-      onNotifyToast("Comentário removido pelo Administrador.");
-    } catch (err) {
-      onNotifyToast(err instanceof Error ? err.message : "Erro ao excluir comentário.", "error");
     }
   };
 
@@ -653,95 +559,33 @@ export function TenderTeamFilesTab({
           </div>
         </div>
 
-        {/* 2. COMENTARIOS DA EQUIPE (IMUTAVEIS; EXCLUSAO SO ADMIN) */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-[#0077FF]" />
-              Comentários Internos da Equipe ({comments.length})
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Histórico imutável por autor. Use @nome para mencionar e alertar colegas no próximo
-              login.
-            </p>
-          </div>
-
-          <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
-            {comments.length === 0 ? (
-              <p className="text-xs text-slate-500 p-4 text-center border border-dashed border-slate-200 rounded-xl">
-                Nenhum comentário registrado nesta licitação.
-              </p>
-            ) : (
-              comments.map((cmt) => (
-                <div
-                  key={cmt.id}
-                  className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-slate-900">{cmt.autorNome}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold uppercase">
-                        {cmt.autorPerfil}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-slate-400">
-                        {formatShortDate(cmt.criadoEm)}
-                      </span>
-                      {activeRole === "admin" && (
-                        <button
-                          type="button"
-                          onClick={() => handleAdminDeleteComment(cmt.id)}
-                          className="p-1 rounded hover:bg-rose-100 text-rose-600 cursor-pointer"
-                          title="Excluir comentário (Admin)"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <p className="text-slate-700 whitespace-pre-wrap">{cmt.texto}</p>
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* MENCIONAR RAPIDO */}
-          {teamUsers.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-                <AtSign className="w-3 h-3" /> Mencionar:
-              </span>
-              {teamUsers.slice(0, 8).map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => handleInsertMention(u)}
-                  className="px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#0077FF] border border-slate-200 text-[11px] font-semibold cursor-pointer"
-                >
-                  @{u.nome.split(/\s+/)[0]}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <textarea
-              rows={2}
-              value={newCommentText}
-              onChange={(e) => setNewCommentText(e.target.value)}
-              placeholder="Escreva um recado para a equipe (ex: @Maria validar exigência do item 3)..."
-              className="flex-1 p-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-            />
-            <button
-              type="button"
-              onClick={handleAddComment}
-              className="px-4 py-2 rounded-xl bg-[#041128] text-white text-xs font-bold hover:bg-slate-800 cursor-pointer flex items-center gap-1.5 self-end"
-            >
-              <Send className="w-3.5 h-3.5" /> Publicar
-            </button>
-          </div>
-        </div>
+        {/* 2. COMENTÁRIOS E @MENÇÕES COMPARTILHADOS (SUPABASE + NOTIFICATION HUB) */}
+        <CommentThread
+          empresaId={activeEmpresaId || "00000000-0000-0000-0000-000000000001"}
+          entidadeTipo="licitacao"
+          entidadeId={tender.id}
+          entidadeLabel={tender.numeroPregao}
+          targetTab="analisador"
+          activeRole={activeRole}
+          currentUserId={currentUserId}
+          currentActorName={operatorName}
+          teamUsers={teamUsers}
+          apiFetch={apiFetch}
+          title="Comentários Internos & @Menções"
+          onCommentCreated={(cmt) => {
+            const ev = makeTimelineEvent(
+              "comentario",
+              `Comentário de ${cmt.autorNome}`,
+              cmt.texto.slice(0, 140)
+            );
+            onUpdateTenderTeamData(
+              tender.id,
+              { timelineEvents: [ev, ...timelineEvents] },
+              `Comentário publicado em ${tender.numeroPregao}`
+            );
+          }}
+          onNotifyToast={onNotifyToast}
+        />
       </div>
 
       {/* 3. PASTA DE ANEXOS DA LICITACAO */}

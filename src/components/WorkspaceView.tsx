@@ -3313,9 +3313,11 @@ export function WorkspaceView({
               <TenderTeamFilesTab
                 tender={selectedTender}
                 activeRole={activeRole}
+                activeEmpresaId={activeEmpresaId}
                 teamUsers={teamUsers}
                 currentUserId={currentUserId}
                 currentUserName={currentUserName}
+                apiFetch={apiFetch}
                 onUpdateTenderTeamData={(tenderId, patch, auditDesc) => {
                   onUpdateTenderTeamData?.(tenderId, patch, auditDesc);
                 }}

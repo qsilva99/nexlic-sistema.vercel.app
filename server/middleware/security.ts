@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import dns from "dns/promises";
+import net from "net";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
@@ -38,6 +40,137 @@ export function aiRateLimit(req: AuthenticatedRequest, res: Response, next: Next
   res.setHeader("X-RateLimit-Limit", String(AI_RATE_LIMIT_MAX));
   res.setHeader("X-RateLimit-Remaining", String(Math.max(0, AI_RATE_LIMIT_MAX - timestamps.length)));
   next();
+}
+
+const apiKeyRateBuckets = new Map<string, number[]>();
+
+export function checkSlidingWindowRateLimit(
+  bucketKey: string,
+  maxPerMinute: number
+): { allowed: boolean; remaining: number; retryAfterSec: number } {
+  const limit = Math.max(1, Math.min(600, Math.round(maxPerMinute || 60)));
+  const now = Date.now();
+  const windowMs = 60 * 1000;
+  const windowStart = now - windowMs;
+  const timestamps = (apiKeyRateBuckets.get(bucketKey) || []).filter((ts) => ts > windowStart);
+
+  if (timestamps.length >= limit) {
+    const oldest = timestamps[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    return { allowed: false, remaining: 0, retryAfterSec };
+  }
+
+  timestamps.push(now);
+  apiKeyRateBuckets.set(bucketKey, timestamps);
+  return { allowed: true, remaining: Math.max(0, limit - timestamps.length), retryAfterSec: 0 };
+}
+
+function isDisallowedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = String(rawIp || "").trim().toLowerCase();
+  if (!ip) return true;
+
+  if (net.isIPv4(ip)) {
+    return isDisallowedIpv4(ip);
+  }
+
+  if (net.isIPv6(ip)) {
+    const bare = ip.split("%")[0];
+    if (bare === "::" || bare === "::1") return true;
+    if (bare.startsWith("::ffff:")) {
+      const mapped = bare.slice(7);
+      if (net.isIPv4(mapped)) return isDisallowedIpv4(mapped);
+    }
+    // fc00::/7 Unique Local Addresses & fe80::/10 Link-Local & ff00::/8 Multicast
+    if (/^(fc|fd)[0-9a-f]{0,2}:/i.test(bare)) return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(bare)) return true;
+    if (/^ff[0-9a-f]{2}:/i.test(bare)) return true;
+    return false;
+  }
+
+  return true;
+}
+
+export async function validateSafeOutboundHttpsUrl(
+  rawUrl: string,
+  options?: { skipDnsLookup?: boolean }
+): Promise<{ ok: boolean; url?: URL; error?: string }> {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || trimmed.length > 2048) {
+    return { ok: false, error: "URL de webhook inválida ou muito longa." };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Formato de URL inválido." };
+  }
+
+  if (parsed.protocol !== "https:") {
+    return { ok: false, error: "Webhooks de saída exigem protocolo HTTPS obrigatório." };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "Não inclua credenciais embutidas na URL do webhook." };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    return { ok: false, error: "Destinos localhost/internos são bloqueados por proteção anti-SSRF." };
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      return { ok: false, error: "Endereços IP privados, loopback ou reservados são bloqueados." };
+    }
+    return { ok: true, url: parsed };
+  }
+
+  if (options?.skipDnsLookup) {
+    return { ok: true, url: parsed };
+  }
+
+  try {
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) {
+      return { ok: false, error: "Domínio do webhook não resolveu em DNS público." };
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        return {
+          ok: false,
+          error: `Domínio aponta para IP privado/reservado (${rec.address}) e foi bloqueado por segurança.`,
+        };
+      }
+    }
+    return { ok: true, url: parsed };
+  } catch {
+    return { ok: false, error: "Não foi possível resolver o DNS público do host informado." };
+  }
 }
 
 function createJsonRateLimiter(options: {
@@ -100,6 +233,30 @@ export const webhookRateLimit = createJsonRateLimiter({
   windowMs: 60 * 1000,
   limit: 30,
   errorMessage: "Limite de chamadas ao webhook atingido (30/min).",
+});
+
+export const agendaIcsRateLimit = createJsonRateLimiter({
+  windowMs: 60 * 1000,
+  limit: 30,
+  errorMessage: "Limite de leituras do feed .ics atingido (30/min).",
+});
+
+export const gazettesRateLimit = createJsonRateLimiter({
+  windowMs: 60 * 1000,
+  limit: 25,
+  errorMessage: "Limite de consultas a Diários Oficiais atingido (25/min). Aguarde instantes.",
+});
+
+export const estimatorRateLimit = createJsonRateLimiter({
+  windowMs: 60 * 1000,
+  limit: 30,
+  errorMessage: "Limite de cálculos no Estimador de Lance atingido (30/min). Aguarde instantes.",
+});
+
+export const publicRfqRateLimit = createJsonRateLimiter({
+  windowMs: 60 * 1000,
+  limit: 15,
+  errorMessage: "Muitas requisições ao portal público de cotação. Aguarde 1 minuto.",
 });
 
 export function createHelmetMiddleware() {
@@ -166,7 +323,7 @@ export function createCorsMiddleware() {
       callback(null, {
         origin: originHeader,
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allowedHeaders: ["Content-Type", "Authorization", "x-webhook-secret", "x-empresa-id"],
+        allowedHeaders: ["Content-Type", "Authorization", "x-webhook-secret", "x-empresa-id", "x-api-key"],
         maxAge: 600,
       });
       return;
@@ -184,3 +341,4 @@ export function securityHeadersMiddleware(_req: Request, res: Response, next: Ne
   res.setHeader("X-XSS-Protection", "0");
   next();
 }
+

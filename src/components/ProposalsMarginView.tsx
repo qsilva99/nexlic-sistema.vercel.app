@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Calculator,
@@ -8,6 +8,7 @@ import {
   Lock,
   Printer,
   Save,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { formatCurrency, getPortalFeeConfig } from "../data/seed";
@@ -17,9 +18,28 @@ import {
   buildTenderFeasibilityMemory,
   computeTenderProfitabilityOverview,
 } from "../lib/pricingEngine";
+import { inferUfFromText } from "../lib/taxEngine";
+import {
+  DEFAULT_PROPOSAL_APPROVAL_RULE,
+  canUserDecideProposalApproval,
+  evaluateProposalRules,
+  resolveProposalExportPermission,
+  validateApprovalDecisionInput,
+} from "../lib/proposalApprovals";
+import {
+  fetchProposalApprovalRules,
+  fetchProposalApprovals,
+  saveProposalApprovalRecord,
+  saveProposalApprovalRule,
+} from "../services/etapa1Sync";
+import { publishNotificationsBatch } from "../services/notificationHub";
+import { BidEstimatorPanel } from "./BidEstimatorPanel";
+import { CommentThread } from "./CommentThread";
 import { FeasibilityBreakdownPanel } from "./FeasibilityBreakdownPanel";
 import type {
   ActiveRole,
+  AuditModule,
+  AuditOperation,
   CommercialProposalRecord,
   CompanyProfile,
   ComplianceDoc,
@@ -27,12 +47,18 @@ import type {
   GlobalParams,
   MarginSimulationRecord,
   PortalFee,
+  ProposalApprovalRecord,
+  ProposalApprovalRule,
+  RbacUser,
   Tender,
 } from "../types";
 
 interface ProposalsMarginViewProps {
   activeRole: ActiveRole;
+  activeEmpresaId?: string;
+  currentUserId?: string;
   currentActorName: string;
+  teamUsers?: RbacUser[];
   company: CompanyProfile;
   tenders: Tender[];
   complianceDocs: ComplianceDoc[];
@@ -41,6 +67,12 @@ interface ProposalsMarginViewProps {
   marginSimulations: MarginSimulationRecord[];
   commercialProposals: CommercialProposalRecord[];
   financialGuarantees?: FinancialGuarantee[];
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  onEmitAudit?: (
+    actionTitle: string,
+    description: string,
+    opts?: { modulo?: AuditModule; operacao?: AuditOperation; registro_id?: string }
+  ) => void;
   onSaveMarginSimulation: (sim: MarginSimulationRecord) => void;
   onDeleteMarginSimulation: (id: string) => void;
   onSaveCommercialProposal: (proposal: CommercialProposalRecord) => void;
@@ -51,7 +83,10 @@ interface ProposalsMarginViewProps {
 
 export function ProposalsMarginView({
   activeRole,
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
+  currentUserId,
   currentActorName,
+  teamUsers = [],
   company,
   tenders,
   complianceDocs,
@@ -60,6 +95,8 @@ export function ProposalsMarginView({
   marginSimulations,
   commercialProposals,
   financialGuarantees = [],
+  apiFetch,
+  onEmitAudit,
   onSaveMarginSimulation,
   onDeleteMarginSimulation,
   onSaveCommercialProposal,
@@ -80,6 +117,7 @@ export function ProposalsMarginView({
   );
   const [simGarantiaValor, setSimGarantiaValor] = useState<string>("");
   const [overridePrices, setOverridePrices] = useState<Record<string, number>>({});
+  const [selectedEstimatorItemId, setSelectedEstimatorItemId] = useState<string>("");
 
   // Proposal builder controls
   const [templateId, setTemplateId] = useState<
@@ -94,6 +132,36 @@ export function ProposalsMarginView({
   );
   const [observacoesComplementares, setObservacoesComplementares] = useState("");
   const [exportingDocx, setExportingDocx] = useState(false);
+
+  // Alçadas de aprovação
+  const [approvalRules, setApprovalRules] = useState<ProposalApprovalRule[]>([
+    { ...DEFAULT_PROPOSAL_APPROVAL_RULE, empresaId: activeEmpresaId },
+  ]);
+  const [proposalApprovals, setProposalApprovals] = useState<ProposalApprovalRecord[]>([]);
+  const [ruleEditorOpen, setRuleEditorOpen] = useState(false);
+  const [ruleForm, setRuleForm] = useState<ProposalApprovalRule>({
+    ...DEFAULT_PROPOSAL_APPROVAL_RULE,
+    empresaId: activeEmpresaId,
+  });
+  const [decisionJustificativa, setDecisionJustificativa] = useState("");
+  const [savingRule, setSavingRule] = useState(false);
+  const [submittingApproval, setSubmittingApproval] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchProposalApprovalRules(activeEmpresaId).then((loaded) => {
+      if (!active || loaded.length === 0) return;
+      setApprovalRules(loaded);
+      setRuleForm(loaded[0]);
+    });
+    void fetchProposalApprovals(activeEmpresaId).then((loaded) => {
+      if (!active) return;
+      setProposalApprovals(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeEmpresaId]);
 
   const activeTender = useMemo(
     () => tenders.find((t) => t.id === selectedTenderId) || tenders[0] || null,
@@ -235,8 +303,184 @@ export function ProposalsMarginView({
     });
   };
 
+  const currentProposalId = activeTender
+    ? `prop-${activeTender.id}-${templateId}`
+    : "";
+
+  const alcadaEvaluation = useMemo(() => {
+    const valorTotal =
+      profitability?.receitaTotal ?? Number(activeTender?.valorEstimado || 0);
+    const margemLiquidaPerc =
+      profitability?.margemLiquidaPerc ?? Number(globalParams.defaultMargem || 0);
+    const descontoSobreEditalPerc = Number(profitability?.economiaVsEditalPerc || 0);
+    return evaluateProposalRules({
+      rules: approvalRules,
+      valorTotal,
+      margemLiquidaPerc,
+      descontoSobreEditalPerc,
+    });
+  }, [activeTender?.valorEstimado, approvalRules, globalParams.defaultMargem, profitability]);
+
+  const exportPermission = useMemo(() => {
+    if (!activeTender) {
+      return { allowed: false, status: "bloqueada" as const, blockReason: "Selecione uma licitação." };
+    }
+    return resolveProposalExportPermission({
+      evaluation: alcadaEvaluation,
+      approvals: proposalApprovals,
+      licitacaoId: activeTender.id,
+      propostaId: currentProposalId,
+    });
+  }, [activeTender, alcadaEvaluation, currentProposalId, proposalApprovals]);
+
+  const handleSaveRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (activeRole !== "admin") return;
+    setSavingRule(true);
+    try {
+      const saved = await saveProposalApprovalRule({
+        ...ruleForm,
+        empresaId: activeEmpresaId,
+        atualizadoPor: currentActorName,
+        atualizadoEm: new Date().toISOString(),
+      });
+      setApprovalRules([saved]);
+      setRuleEditorOpen(false);
+      onEmitAudit?.(
+        saved.nome,
+        `Atualizou regra de alçada de proposta: margem mín. ${saved.margemLiquidaMinimaPerc}%, teto R$ ${saved.valorTotalMaximo}, desc. máx. ${saved.descontoMaximoPerc}%, aprovador ${saved.perfilAprovador}.`,
+        { modulo: "Alçadas", operacao: "UPDATE", registro_id: saved.id }
+      );
+      onNotifyToast("Regra de alçada salva!");
+    } catch (err) {
+      onNotifyToast(err instanceof Error ? err.message : "Erro ao salvar alçada.", "error");
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleRequestAlcadaApproval = async () => {
+    if (!activeTender || !alcadaEvaluation.requiresApproval) return;
+    setSubmittingApproval(true);
+    try {
+      const valorTotal =
+        profitability?.receitaTotal ?? Number(activeTender.valorEstimado || 0);
+      const margemLiquidaPerc =
+        profitability?.margemLiquidaPerc ?? Number(globalParams.defaultMargem || 0);
+      const descontoSobreEditalPerc = Number(profitability?.economiaVsEditalPerc || 0);
+      const reqRecord: ProposalApprovalRecord = {
+        id: crypto.randomUUID(),
+        empresaId: activeEmpresaId,
+        propostaId: currentProposalId,
+        licitacaoId: activeTender.id,
+        numeroPregao: activeTender.numeroPregao,
+        orgao: activeTender.orgao,
+        regraId: alcadaEvaluation.primaryRule?.id || "alcada-padrao",
+        regraNome: alcadaEvaluation.primaryRule?.nome || "Alçada Comercial",
+        motivosViolacao: alcadaEvaluation.reasons,
+        valorTotal,
+        margemLiquidaPerc,
+        descontoSobreEditalPerc,
+        perfilAprovador: alcadaEvaluation.requiredApproverRole,
+        status: "pendente",
+        solicitadoPorId: currentUserId || currentActorName,
+        solicitadoPorNome: currentActorName,
+        justificativa: "",
+        criadoEm: new Date().toISOString(),
+      };
+      await saveProposalApprovalRecord(reqRecord);
+      setProposalApprovals((prev) => [reqRecord, ...prev]);
+
+      await publishNotificationsBatch(activeEmpresaId, [
+        {
+          dedupKey: `alcada-req:${reqRecord.id}`,
+          modulo: "alcadas",
+          severidade: "critical",
+          titulo: `Aprovação de Alçada Solicitada — ${activeTender.numeroPregao}`,
+          mensagem: `${currentActorName} solicitou liberação (${alcadaEvaluation.reasons.join(" ")})`,
+          dados: { targetTab: "propostas-margem", licitacaoId: activeTender.id },
+        },
+      ]);
+
+      onEmitAudit?.(
+        activeTender.numeroPregao,
+        `Solicitou aprovação de alçada para proposta (${alcadaEvaluation.reasons.join(" ")})`,
+        { modulo: "Alçadas", operacao: "CREATE", registro_id: reqRecord.id }
+      );
+      onNotifyToast("Solicitação enviada ao perfil aprovador da alçada!");
+    } catch (err) {
+      onNotifyToast(err instanceof Error ? err.message : "Erro ao solicitar aprovação.", "error");
+    } finally {
+      setSubmittingApproval(false);
+    }
+  };
+
+  const handleDecideAlcada = async (
+    record: ProposalApprovalRecord,
+    decision: "aprovado" | "rejeitado"
+  ) => {
+    if (!canUserDecideProposalApproval(activeRole, record.perfilAprovador)) {
+      onNotifyToast("Seu perfil não possui permissão para decidir esta alçada.", "error");
+      return;
+    }
+    const validation = validateApprovalDecisionInput(decisionJustificativa);
+    if (!validation.ok) {
+      onNotifyToast(validation.error || "Justificativa obrigatória.", "error");
+      return;
+    }
+    try {
+      const updated: ProposalApprovalRecord = {
+        ...record,
+        status: decision,
+        decididoPorId: currentUserId || currentActorName,
+        decididoPorNome: currentActorName,
+        justificativa: decisionJustificativa.trim(),
+        decididoEm: new Date().toISOString(),
+      };
+      await saveProposalApprovalRecord(updated);
+      setProposalApprovals((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setDecisionJustificativa("");
+
+      await publishNotificationsBatch(activeEmpresaId, [
+        {
+          dedupKey: `alcada-dec:${updated.id}:${decision}`,
+          modulo: "alcadas",
+          severidade: decision === "aprovado" ? "info" : "critical",
+          titulo: `Alçada ${decision === "aprovado" ? "Aprovada" : "Rejeitada"} — ${updated.numeroPregao}`,
+          mensagem: `${currentActorName}: ${updated.justificativa}`,
+          dados: { targetTab: "propostas-margem", licitacaoId: updated.licitacaoId },
+        },
+      ]);
+
+      onEmitAudit?.(
+        updated.numeroPregao,
+        `${decision === "aprovado" ? "Aprovou" : "Rejeitou"} alçada da proposta. Justificativa: ${updated.justificativa}`,
+        {
+          modulo: "Alçadas",
+          operacao: decision === "aprovado" ? "APPROVE" : "REJECT",
+          registro_id: updated.id,
+        }
+      );
+      onNotifyToast(
+        decision === "aprovado"
+          ? "Alçada aprovada! Emissão da proposta liberada."
+          : "Solicitação de alçada rejeitada.",
+        decision === "aprovado" ? "success" : "info"
+      );
+    } catch (err) {
+      onNotifyToast(err instanceof Error ? err.message : "Erro ao registrar decisão.", "error");
+    }
+  };
+
   const handleSaveProposalVersion = (status: CommercialProposalRecord["status"]) => {
     if (!activeTender) return;
+    if (status === "Emitida" && !exportPermission.allowed) {
+      onNotifyToast(
+        exportPermission.blockReason || "Proposta bloqueada por alçada comercial.",
+        "error"
+      );
+      return;
+    }
     const existing = commercialProposals.find(
       (p) => p.licitacaoId === activeTender.id && p.templateId === templateId
     );
@@ -278,6 +522,14 @@ export function ProposalsMarginView({
 
   const handleDownloadDocx = async () => {
     if (!activeTender) return;
+    if (!exportPermission.allowed) {
+      onNotifyToast(
+        exportPermission.blockReason ||
+          "Exportação bloqueada: proposta requer aprovação da alçada.",
+        "error"
+      );
+      return;
+    }
     setExportingDocx(true);
     try {
       const blob = await exportProposalAsDocxBlob({
@@ -635,6 +887,64 @@ export function ProposalsMarginView({
               </div>
             </div>
 
+            {profitability.itens.length > 0 && (() => {
+              const activeEstRow =
+                profitability.itens.find((r) => r.itemId === selectedEstimatorItemId) ||
+                profitability.itens[0];
+              const estFloor = feasibilityMemory?.rows.find(
+                (r) => r.itemId === activeEstRow.itemId
+              )?.breakEvenUnitario;
+              return (
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-slate-900">
+                        Estimador de Lance Vencedor (Histórico PNCP + Banco de Preços)
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Compare a faixa competitiva P25–P75 e aplique a sugestão diretamente no preço simulado do item.
+                      </p>
+                    </div>
+                    <select
+                      aria-label="Selecionar item para estimador de lance"
+                      value={activeEstRow.itemId}
+                      onChange={(e) => setSelectedEstimatorItemId(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white max-w-xs"
+                    >
+                      {profitability.itens.map((r) => (
+                        <option key={r.itemId} value={r.itemId}>
+                          #{r.numero} — {r.descricao.slice(0, 52)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <BidEstimatorPanel
+                    empresaId={activeEmpresaId}
+                    activeRole={activeRole}
+                    itemDescricao={activeEstRow.descricao}
+                    orgao={activeTender.orgao}
+                    uf={inferUfFromText(activeTender.orgao, "")}
+                    quantidade={activeEstRow.qtd}
+                    floorUnitPrice={estFloor}
+                    referenceUnitPrice={
+                      activeEstRow.valorRefUnitario > 0 ? activeEstRow.valorRefUnitario : undefined
+                    }
+                    targetBid={
+                      overridePrices[activeEstRow.itemId] ?? activeEstRow.precoOfertadoUnitario
+                    }
+                    apiFetch={apiFetch}
+                    onApplySuggestedBid={(val) =>
+                      setOverridePrices((prev) => ({
+                        ...prev,
+                        [activeEstRow.itemId]: val,
+                      }))
+                    }
+                    onNotifyToast={onNotifyToast}
+                  />
+                </div>
+              );
+            })()}
+
             {feasibilityMemory && (
               <FeasibilityBreakdownPanel
                 activeRole={activeRole}
@@ -782,12 +1092,27 @@ export function ProposalsMarginView({
               />
             </div>
 
+            {!exportPermission.allowed && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-950 space-y-1.5">
+                <p className="font-extrabold flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-rose-700" />
+                  Emissão e Exportação Bloqueadas por Alçada Comercial
+                </p>
+                <p>{exportPermission.blockReason}</p>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {alcadaEvaluation.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               <button
                 type="button"
-                disabled={exportingDocx}
+                disabled={exportingDocx || !exportPermission.allowed}
                 onClick={() => void handleDownloadDocx()}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0062D6] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <Download className="w-4 h-4" />
                 {exportingDocx ? "Gerando .DOCX..." : "Exportar .DOCX Oficial"}
@@ -795,8 +1120,9 @@ export function ProposalsMarginView({
 
               <button
                 type="button"
+                disabled={!exportPermission.allowed}
                 onClick={() => onOpenProposalModal(activeTender.id)}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <Printer className="w-4 h-4" />
                 Visualizar / Imprimir PDF
@@ -805,7 +1131,11 @@ export function ProposalsMarginView({
               <button
                 type="button"
                 onClick={() =>
-                  handleSaveProposalVersion(preFlightPendencies.length === 0 ? "Validada" : "Rascunho")
+                  handleSaveProposalVersion(
+                    exportPermission.allowed && preFlightPendencies.length === 0
+                      ? "Validada"
+                      : "Rascunho"
+                  )
                 }
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-[#041128] hover:bg-[#0A2048] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
@@ -813,10 +1143,227 @@ export function ProposalsMarginView({
                 Salvar Nova Versão
               </button>
             </div>
+
+            {/* COMENTÁRIOS COMPARTILHADOS NA PROPOSTA */}
+            <div className="pt-4 border-t border-slate-100">
+              <CommentThread
+                empresaId={activeEmpresaId}
+                entidadeTipo="proposta"
+                entidadeId={currentProposalId}
+                entidadeLabel={`Proposta ${activeTender.numeroPregao}`}
+                targetTab="propostas-margem"
+                activeRole={activeRole}
+                currentUserId={currentUserId}
+                currentActorName={currentActorName}
+                teamUsers={teamUsers}
+                apiFetch={apiFetch}
+                title="Comentários & Revisão da Proposta"
+                compact
+                onNotifyToast={onNotifyToast}
+              />
+            </div>
           </div>
 
-          {/* PRE-FLIGHT CHECKLIST & VERSION HISTORY */}
+          {/* ALÇADA DE APROVAÇÃO, PRE-FLIGHT CHECKLIST & VERSION HISTORY */}
           <div className="space-y-5">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-[#0077FF]" />
+                  Alçada de Aprovação
+                </h3>
+                {activeRole === "admin" && (
+                  <button
+                    type="button"
+                    onClick={() => setRuleEditorOpen((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    {ruleEditorOpen ? "Fechar Regras" : "Configurar Alçada"}
+                  </button>
+                )}
+              </div>
+
+              {ruleEditorOpen && activeRole === "admin" && (
+                <form
+                  onSubmit={(e) => void handleSaveRule(e)}
+                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Margem Mínima (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={ruleForm.margemLiquidaMinimaPerc}
+                        onChange={(e) =>
+                          setRuleForm((p) => ({
+                            ...p,
+                            margemLiquidaMinimaPerc: Number(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Teto Valor (R$)
+                      </label>
+                      <input
+                        type="number"
+                        step="100"
+                        value={ruleForm.valorTotalMaximo}
+                        onChange={(e) =>
+                          setRuleForm((p) => ({
+                            ...p,
+                            valorTotalMaximo: Number(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Desc. Máx. Edital (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={ruleForm.descontoMaximoPerc}
+                        onChange={(e) =>
+                          setRuleForm((p) => ({
+                            ...p,
+                            descontoMaximoPerc: Number(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Aprovador Exigido
+                      </label>
+                      <select
+                        value={ruleForm.perfilAprovador}
+                        onChange={(e) =>
+                          setRuleForm((p) => ({
+                            ...p,
+                            perfilAprovador:
+                              e.target.value === "financeiro" ? "financeiro" : "admin",
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                      >
+                        <option value="admin">Somente Admin</option>
+                        <option value="financeiro">Financeiro ou Admin</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <label className="inline-flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ruleForm.ativa}
+                        onChange={(e) =>
+                          setRuleForm((p) => ({ ...p, ativa: e.target.checked }))
+                        }
+                      />
+                      Regra Ativa
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={savingRule}
+                      className="px-3 py-1.5 rounded-lg bg-[#0077FF] text-white font-bold cursor-pointer"
+                    >
+                      {savingRule ? "Salvando..." : "Salvar Alçada"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {!alcadaEvaluation.requiresApproval ? (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  Dentro dos limites da alçada comercial. Emissão liberada.
+                </div>
+              ) : exportPermission.status === "aprovada" ? (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-1">
+                  <p className="font-extrabold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    Alçada Aprovada por {exportPermission.latestRecord?.decididoPorNome}
+                  </p>
+                  <p className="text-[11px]">
+                    Justificativa: {exportPermission.latestRecord?.justificativa}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 text-xs">
+                  {exportPermission.status === "pendente" && exportPermission.latestRecord ? (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                      <p className="font-bold text-amber-950">
+                        Pendente de aprovação ({exportPermission.latestRecord.perfilAprovador})
+                      </p>
+                      <p className="text-[11px] text-amber-900">
+                        Solicitado por {exportPermission.latestRecord.solicitadoPorNome}.
+                      </p>
+                      {canUserDecideProposalApproval(
+                        activeRole,
+                        exportPermission.latestRecord.perfilAprovador
+                      ) && (
+                        <div className="space-y-2 pt-1 border-t border-amber-200">
+                          <textarea
+                            rows={2}
+                            value={decisionJustificativa}
+                            onChange={(e) => setDecisionJustificativa(e.target.value)}
+                            placeholder="Justificativa obrigatória para aprovar ou rejeitar..."
+                            className="w-full p-2 rounded-lg border border-amber-300 bg-white text-xs"
+                          />
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleDecideAlcada(
+                                  exportPermission.latestRecord!,
+                                  "aprovado"
+                                )
+                              }
+                              className="flex-1 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                            >
+                              Aprovar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleDecideAlcada(
+                                  exportPermission.latestRecord!,
+                                  "rejeitado"
+                                )
+                              }
+                              className="flex-1 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold cursor-pointer"
+                            >
+                              Rejeitar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={submittingApproval}
+                      onClick={() => void handleRequestAlcadaApproval()}
+                      className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {submittingApproval
+                        ? "Enviando solicitação..."
+                        : "Solicitar Aprovação da Alçada"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
               <h3 className="text-sm font-extrabold text-slate-900">
                 Pré-Checagem de Conformidade

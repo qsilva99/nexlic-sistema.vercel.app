@@ -2,7 +2,7 @@ import { getPortalFeeConfig } from "../data/seed";
 import { evaluateTenderDecision } from "./nexlicDecision";
 import { buildConsolidatedPriceBank, normalizePriceText } from "./priceBank";
 import { calculateItemPricing } from "./pricingEngine";
-import { addLocalDays, todayLocalISO } from "./dates";
+import { addBusinessDays, addLocalDays, todayLocalISO } from "./dates";
 import type {
   ActiveRole,
   ArpContract,
@@ -20,6 +20,9 @@ import type {
   FinancialRecord,
   GlobalParams,
   InventoryItem,
+  PlaybookExecutionRecord,
+  PlaybookTemplate,
+  PlaybookTriggerKey,
   PortalFee,
   PriceBankState,
   RadarOpportunity,
@@ -1207,3 +1210,327 @@ export function runIntegrationScenarioSuite(): IntegrationScenarioCheckResult[] 
 
   return results;
 }
+
+// ============================================================================
+// PLAYBOOKS AUTOMÁTICOS POR EVENTO (ETAPA 1 — EXTENSÃO DO MOTOR EXISTENTE)
+// ============================================================================
+
+export const PLAYBOOK_TRIGGER_LABELS: Record<PlaybookTriggerKey, string> = {
+  licitacao_ganha: "Licitação Ganha / Homologada",
+  ata_assinada: "Ata (ARP) / Contrato Assinado",
+  empenho_recebido: "Empenho Recebido",
+  entrega_atrasada: "Entrega em Atraso",
+  penalidade_recebida: "Notificação / Penalidade Recebida",
+};
+
+export const DEFAULT_PLAYBOOK_TEMPLATES: PlaybookTemplate[] = [
+  {
+    id: "pb-licitacao-ganha",
+    empresaId: "00000000-0000-0000-0000-000000000001",
+    gatilho: "licitacao_ganha",
+    nome: "Playbook Pós-Vitória & Habilitação Final",
+    descricao:
+      "Checklist automático disparado quando uma licitação é marcada como ganha/homologada.",
+    ativo: true,
+    atualizadoPor: "Sistema",
+    atualizadoEm: "2026-12-11T00:00:00.000Z",
+    itens: [
+      {
+        id: "pb-lg-1",
+        titulo: "Conferir certidões e documentação de habilitação final",
+        categoria: "Documentação",
+        prioridade: "alta",
+        responsavelPadrao: "Analista Técnico / Licitações",
+        prazoDiasUteis: 1,
+        descricao: "Validar CNDs e declarações vigentes antes da assinatura da ata/contrato.",
+      },
+      {
+        id: "pb-lg-2",
+        titulo: "Congelar cotação e travar disponibilidade com fornecedor vencedor",
+        categoria: "Compras / Suprimentos",
+        prioridade: "alta",
+        responsavelPadrao: "Compras / Suprimentos",
+        prazoDiasUteis: 2,
+        descricao: "Confirmar prazo de entrega, preço e garantia junto ao fornecedor homologado.",
+      },
+      {
+        id: "pb-lg-3",
+        titulo: "Avaliar exigência de garantia contratual e cadastrar vigência",
+        categoria: "Financeiro",
+        prioridade: "media",
+        responsavelPadrao: "Gestor Financeiro",
+        prazoDiasUteis: 3,
+      },
+    ],
+  },
+  {
+    id: "pb-ata-assinada",
+    empresaId: "00000000-0000-0000-0000-000000000001",
+    gatilho: "ata_assinada",
+    nome: "Playbook de Implantação de Ata / Contrato",
+    descricao: "Checklist disparado ao cadastrar/assinar uma nova Ata ARP ou Contrato.",
+    ativo: true,
+    atualizadoPor: "Sistema",
+    atualizadoEm: "2026-12-11T00:00:00.000Z",
+    itens: [
+      {
+        id: "pb-aa-1",
+        titulo: "Publicar saldo inicial e itens registrados no painel de Atas",
+        categoria: "Contratos",
+        prioridade: "media",
+        responsavelPadrao: "Gestão de Contratos / Compras",
+        prazoDiasUteis: 1,
+      },
+      {
+        id: "pb-aa-2",
+        titulo: "Validar conta bancária PJ e cronograma de reequilíbrio (IPCA/INPC)",
+        categoria: "Financeiro",
+        prioridade: "media",
+        responsavelPadrao: "Gestor Financeiro",
+        prazoDiasUteis: 5,
+      },
+    ],
+  },
+  {
+    id: "pb-empenho-recebido",
+    empresaId: "00000000-0000-0000-0000-000000000001",
+    gatilho: "empenho_recebido",
+    nome: "Playbook de Execução de Empenho",
+    descricao: "Acionado ao registrar novo empenho na licitação ou empenho parcial na Ata.",
+    ativo: true,
+    atualizadoPor: "Sistema",
+    atualizadoEm: "2026-12-11T00:00:00.000Z",
+    itens: [
+      {
+        id: "pb-er-1",
+        titulo: "Conferir itens, quantidades e local de entrega da Nota de Empenho",
+        categoria: "Operações & Logística",
+        prioridade: "critica",
+        responsavelPadrao: "Operações & Suprimentos",
+        prazoDiasUteis: 1,
+      },
+      {
+        id: "pb-er-2",
+        titulo: "Reservar estoque ou emitir ordem de compra ao fornecedor",
+        categoria: "Compras / Estoque",
+        prioridade: "alta",
+        responsavelPadrao: "Compras / Suprimentos",
+        prazoDiasUteis: 2,
+      },
+      {
+        id: "pb-er-3",
+        titulo: "Programar logística de expedição e pré-faturamento de NF-e",
+        categoria: "Logística & NF-e",
+        prioridade: "alta",
+        responsavelPadrao: "Gestor Financeiro",
+        prazoDiasUteis: 4,
+      },
+    ],
+  },
+  {
+    id: "pb-entrega-atrasada",
+    empresaId: "00000000-0000-0000-0000-000000000001",
+    gatilho: "entrega_atrasada",
+    nome: "Playbook de Contingência para Entrega Atrasada",
+    descricao: "Checklist corretivo disparado quando uma entrega entra em status Atrasada.",
+    ativo: true,
+    atualizadoPor: "Sistema",
+    atualizadoEm: "2026-12-11T00:00:00.000Z",
+    itens: [
+      {
+        id: "pb-ea-1",
+        titulo: "Notificar transportadora/fornecedor e obter nova previsão formal",
+        categoria: "Logística",
+        prioridade: "critica",
+        responsavelPadrao: "Operações & Suprimentos",
+        prazoDiasUteis: 1,
+      },
+      {
+        id: "pb-ea-2",
+        titulo: "Protocolar justificativa/pedido de prorrogação de prazo junto ao órgão",
+        categoria: "Recursos Jurídicos",
+        prioridade: "alta",
+        responsavelPadrao: "Analista Técnico / Licitações",
+        prazoDiasUteis: 2,
+      },
+    ],
+  },
+  {
+    id: "pb-penalidade-recebida",
+    empresaId: "00000000-0000-0000-0000-000000000001",
+    gatilho: "penalidade_recebida",
+    nome: "Playbook de Defesa Prévia & Recurso Administrativo",
+    descricao: "Checklist automático ao registrar advertência, multa ou penalidade.",
+    ativo: true,
+    atualizadoPor: "Sistema",
+    atualizadoEm: "2026-12-11T00:00:00.000Z",
+    itens: [
+      {
+        id: "pb-pr-1",
+        titulo: "Reunir notas fiscais, comprovantes de entrega e comunicações do processo",
+        categoria: "Jurídico & Contratos",
+        prioridade: "critica",
+        responsavelPadrao: "Analista Técnico / Licitações",
+        prazoDiasUteis: 2,
+      },
+      {
+        id: "pb-pr-2",
+        titulo: "Elaborar e revisar minuta de defesa prévia / recurso (Lei 14.133/2021)",
+        categoria: "Recursos Jurídicos",
+        prioridade: "critica",
+        responsavelPadrao: "Administrador Geral",
+        prazoDiasUteis: 4,
+      },
+    ],
+  },
+];
+
+export interface ExecutePlaybookInput {
+  trigger: PlaybookTriggerKey;
+  templates: PlaybookTemplate[];
+  existingExecutions: PlaybookExecutionRecord[];
+  existingTasks: CoreTask[];
+  empresaId: string;
+  entityId: string;
+  entityLabel: string;
+  tenderId?: string;
+  numeroPregao?: string;
+  actorName: string;
+  baseDateIso?: string;
+  allowRerun?: boolean;
+}
+
+export interface ExecutePlaybookOutput {
+  skippedDuplicate: boolean;
+  execution?: PlaybookExecutionRecord;
+  newTasks: CoreTask[];
+  newEvent?: CoreEvent;
+  newNotification?: CoreNotification;
+  templateUsed?: PlaybookTemplate;
+}
+
+export function executePlaybookTrigger(input: ExecutePlaybookInput): ExecutePlaybookOutput {
+  const template =
+    input.templates.find((t) => t.gatilho === input.trigger && t.ativo) ||
+    DEFAULT_PLAYBOOK_TEMPLATES.find((t) => t.gatilho === input.trigger);
+
+  if (!template || !template.ativo || template.itens.length === 0) {
+    return { skippedDuplicate: false, newTasks: [] };
+  }
+
+  const baseIdemKey = `pb:${input.trigger}:${input.entityId || "geral"}`;
+  const chaveIdempotencia = input.allowRerun
+    ? `${baseIdemKey}:manual:${Date.now()}`
+    : baseIdemKey;
+
+  if (
+    !input.allowRerun &&
+    input.existingExecutions.some((ex) => ex.chaveIdempotencia === chaveIdempotencia)
+  ) {
+    return { skippedDuplicate: true, newTasks: [], templateUsed: template };
+  }
+
+  const baseDateIso = input.baseDateIso || todayLocalISO();
+  const nowIso = new Date().toISOString();
+  const existingTitles = new Set(
+    input.existingTasks.map((t) =>
+      `${t.licitacaoId || t.id}:${t.titulo.trim().toLowerCase()}`
+    )
+  );
+
+  const newTasks: CoreTask[] = [];
+  for (const item of template.itens) {
+    const titulo = `${item.titulo} — ${input.entityLabel}`;
+    const checkKey = `${input.tenderId || ""}:${titulo.trim().toLowerCase()}`;
+    if (!input.allowRerun && existingTitles.has(checkKey)) continue;
+
+    const prazo = addBusinessDays(baseDateIso, Math.max(1, Number(item.prazoDiasUteis) || 1));
+    newTasks.push({
+      id: crypto.randomUUID(),
+      titulo,
+      descricao:
+        item.descricao ||
+        `Gerada automaticamente pelo Playbook "${template.nome}" (${PLAYBOOK_TRIGGER_LABELS[input.trigger]}).`,
+      categoria: item.categoria || "Playbook",
+      prioridade: item.prioridade || "alta",
+      status: "a fazer",
+      prazo,
+      responsavelNome: item.responsavelPadrao || "Analista Responsável",
+      criadoPor: input.actorName || "Playbook NEXLIC",
+      origem: "workflow",
+      workflowExecucaoId: template.id,
+      licitacaoId: input.tenderId,
+      numeroPregao: input.numeroPregao,
+      comentarios: [],
+      anexos: [],
+      historico: [
+        {
+          id: crypto.randomUUID(),
+          dataHora: nowIso,
+          usuario: input.actorName || "Playbook NEXLIC",
+          acao: `Tarefa criada via Playbook "${template.nome}" com prazo de ${item.prazoDiasUteis} dia(s) útil(eis).`,
+        },
+      ],
+      visivelTecnico: true,
+      criadoEm: nowIso,
+    });
+  }
+
+  const execution: PlaybookExecutionRecord = {
+    id: crypto.randomUUID(),
+    empresaId: input.empresaId,
+    gatilho: input.trigger,
+    chaveIdempotencia,
+    entidadeId: input.entityId,
+    playbookId: template.id,
+    tarefasGeradas: newTasks.length,
+    executadoPor: input.actorName || "Sistema",
+    criadoEm: nowIso,
+  };
+
+  const newEvent: CoreEvent = {
+    id: crypto.randomUUID(),
+    tipoEvento: `playbook.${input.trigger}`,
+    origem: "workflow",
+    gravidade:
+      input.trigger === "entrega_atrasada" || input.trigger === "penalidade_recebida"
+        ? "CRITICO"
+        : "IMPORTANTE",
+    titulo: `Playbook executado: ${template.nome}`,
+    detalhe: `${newTasks.length} tarefa(s) com prazos em dias úteis criadas para ${input.entityLabel}.`,
+    licitacaoId: input.tenderId,
+    numeroPregao: input.numeroPregao,
+    metadados: { gatilho: input.trigger, playbookId: template.id },
+    usuarioNome: input.actorName || "Sistema NEXLIC",
+    usuarioPerfil: "sistema",
+    visivelTecnico: true,
+    criadoEm: nowIso,
+  };
+
+  const newNotification: CoreNotification = {
+    id: crypto.randomUUID(),
+    eventoId: newEvent.id,
+    perfilDestino: "todos",
+    categoria: "Playbook",
+    gravidade: newEvent.gravidade,
+    titulo: `[Playbook] ${PLAYBOOK_TRIGGER_LABELS[input.trigger]}`,
+    mensagem: `${newTasks.length} tarefa(s) criada(s) automaticamente para ${input.entityLabel}.`,
+    licitacaoId: input.tenderId,
+    numeroPregao: input.numeroPregao,
+    lida: false,
+    resolvida: false,
+    canaisEnvio: { inApp: true },
+    visivelTecnico: true,
+    criadoEm: nowIso,
+  };
+
+  return {
+    skippedDuplicate: false,
+    execution,
+    newTasks,
+    newEvent,
+    newNotification,
+    templateUsed: template,
+  };
+}
+

@@ -8,6 +8,7 @@ import {
   BrainCircuit,
   Building2,
   Calculator,
+  Calendar,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -734,6 +735,11 @@ export function Sidebar({
       id: "esteira-integrada",
       label: "Esteira 360°",
       icon: GitBranch,
+    },
+    {
+      id: "agenda",
+      label: "Agenda Unificada",
+      icon: Calendar,
     },
     {
       id: "atualizacoes",

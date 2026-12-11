@@ -13,6 +13,7 @@ import {
   WarrantiesAfterSalesView,
 } from "./features/operations";
 import {
+  AgendaView,
   AuthScreen,
   AuditView,
   CnpjAnalysisView,
@@ -82,6 +83,7 @@ import type {
   AutomationStageKey,
   CompanyProfile,
   GlobalParams,
+  PlaybookTriggerKey,
   RadarOpportunity,
   TabId,
   Tender,
@@ -120,6 +122,7 @@ function AppContent() {
     getApiAuthHeaders,
     getPncpAuthHeaders,
     apiFetch,
+    emitAuthAudit,
     handleSupabaseSignOut,
     handleSupabaseAuthenticated,
     handleToggleSupabaseUserAtivo,
@@ -141,6 +144,18 @@ function AppContent() {
         tenderObj?: Tender,
         radarOp?: RadarOpportunity,
         forceActionAttempt?: (typeof HUMAN_AUTHORIZATION_REQUIRED_ACTIONS)[number]
+      ) => void)
+    | null
+  >(null);
+  const triggerPlaybookSafeRef = useRef<
+    | ((
+        trigger: PlaybookTriggerKey,
+        ctx: {
+          entityId: string;
+          entityLabel: string;
+          tenderId?: string;
+          numeroPregao?: string;
+        }
       ) => void)
     | null
   >(null);
@@ -169,6 +184,7 @@ function AppContent() {
     suppliers: inv.suppliers,
     setSuppliers: inv.setSuppliers,
     triggerAutomationStageSafeRef,
+    triggerPlaybookSafeRef,
     syncRobotMonitorsRef,
     migrateLegacyTenderDataRef,
     onCloseRadarOpportunity: () => onCloseRadarOpportunityRef.current?.(),
@@ -186,7 +202,9 @@ function AppContent() {
     ...fin,
   });
 
-  const es = useEnterpriseSuite();
+  const es = useEnterpriseSuite({
+    onTriggerPlaybook: (trigger, ctx) => triggerPlaybookSafeRef.current?.(trigger, ctx),
+  });
 
   const uploadEnterpriseAttachment = async (file: File, folder: string) => {
     try {
@@ -201,6 +219,7 @@ function AppContent() {
   };
 
   triggerAutomationStageSafeRef.current = ws.triggerAutomationStageSafe;
+  triggerPlaybookSafeRef.current = ws.triggerPlaybookSafe;
   syncRobotMonitorsRef.current = ws.syncRobotMonitorsFromTenders;
   migrateLegacyTenderDataRef.current = ws.migrateTenderUpdateToCore;
   onCloseRadarOpportunityRef.current = () => ws.setSelectedRadarOpportunity(null);
@@ -512,6 +531,29 @@ function AppContent() {
             />
           )}
 
+          {ws.activeTab === "agenda" && (
+            <AgendaView
+              activeRole={activeRole}
+              activeEmpresaId={activeEmpresaId}
+              currentActorName={currentActorName}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
+              tenders={tnd.tenders}
+              complianceDocs={ws.complianceDocs}
+              arpContracts={ws.arpContracts}
+              logisticsDeliveries={es.suite.logisticsDeliveries}
+              financeiroLancamentos={fin.financeiroLancamentos}
+              financialRecords={fin.financialRecords}
+              coreTasks={ws.coreTasks}
+              penalties={es.penalties}
+              financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
+              hasSupabaseSession={Boolean(supabaseUser)}
+              apiFetch={apiFetch}
+              onAddTask={ws.handleCoreAddTask}
+              onNavigateTab={(tab) => ws.setActiveTab(tab)}
+              onNotifyToast={showToast}
+            />
+          )}
+
           {ws.activeTab === "atualizacoes" && (
             <UpdatesView
               activeRole={activeRole}
@@ -633,6 +675,11 @@ function AppContent() {
               catalogProducts={es.suite.catalogProducts}
               priceBankDataset={ws.priceBankDataset}
               onUpdateGlobalParams={ws.handleUpdateGlobalParams}
+              savedPublicOrgs={es.suite.publicOrgs}
+              onFollowPublicOrg={(org, goToCrm) => {
+                es.savePublicOrg(org);
+                if (goToCrm) ws.setActiveTab("crm-orgaos");
+              }}
             />
           )}
 
@@ -669,6 +716,8 @@ function AppContent() {
                 }
                 ws.setActiveTab(tab);
               }}
+              onMoveKanbanStage={tnd.handleMoveKanbanStage}
+              onNotifyToast={showToast}
             />
           )}
 
@@ -694,7 +743,10 @@ function AppContent() {
           {ws.activeTab === "propostas-margem" && (
             <ProposalsMarginView
               activeRole={activeRole}
+              activeEmpresaId={activeEmpresaId}
+              currentUserId={supabaseUser?.id || authUser.id || ""}
               currentActorName={currentActorName}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
               company={ws.company}
               tenders={tnd.tenders}
               complianceDocs={ws.complianceDocs}
@@ -703,6 +755,8 @@ function AppContent() {
               marginSimulations={es.suite.marginSimulations || []}
               commercialProposals={es.suite.commercialProposals || []}
               financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
+              apiFetch={apiFetch}
+              onEmitAudit={emitAuthAudit}
               onSaveMarginSimulation={es.saveMarginSimulation}
               onDeleteMarginSimulation={es.deleteMarginSimulation}
               onSaveCommercialProposal={es.saveCommercialProposal}
@@ -927,6 +981,13 @@ function AppContent() {
               onDeleteDoc={ws.handleDeleteComplianceDoc}
               onDownloadStorageFile={ws.handleDownloadStorageFile}
               onPreviewStorageFile={ws.handlePreviewStorageFile}
+              activeRole={activeRole}
+              activeEmpresaId={activeEmpresaId}
+              currentUserId={supabaseUser?.id || authUser.id || ""}
+              currentActorName={currentActorName}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
+              apiFetch={apiFetch}
+              onNotifyToast={showToast}
               initialFilter={ws.docsFilterTrigger}
             />
           )}
@@ -947,6 +1008,9 @@ function AppContent() {
               activeRole={activeRole}
               activeEmpresaId={activeEmpresaId}
               currentActorName={currentActorName}
+              currentUserId={supabaseUser?.id || authUser.id || ""}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
+              apiFetch={apiFetch}
               financialGuarantees={activeRole === "tecnico" ? [] : es.financialGuarantees}
               onSaveFinancialGuarantee={es.saveFinancialGuarantee}
               onDeleteFinancialGuarantee={es.deleteFinancialGuarantee}
@@ -1205,6 +1269,21 @@ function AppContent() {
                   "info"
                 );
               }}
+              playbookTemplates={ws.playbookTemplates}
+              playbookExecutions={ws.playbookExecutions}
+              onSavePlaybookTemplate={ws.handleSavePlaybookTemplate}
+              onRunPlaybook={(trigger, entityLabel, tenderId) =>
+                ws.triggerPlaybookSafe(
+                  trigger,
+                  {
+                    entityId: tenderId || `manual-${Date.now()}`,
+                    entityLabel,
+                    tenderId,
+                    numeroPregao: tnd.tenders.find((t) => t.id === tenderId)?.numeroPregao,
+                  },
+                  true
+                )
+              }
               onNotify={showToast}
             />
           )}
@@ -1365,8 +1444,12 @@ function AppContent() {
           {ws.activeTab === "documentos-internos" && (
             <CorporateDocsView
               activeRole={activeRole}
+              activeEmpresaId={activeEmpresaId}
               currentActorName={currentActorName}
               currentUserId={supabaseUser?.id || authUser.id}
+              teamUsers={supabaseProfiles.length > 0 ? supabaseProfiles : ws.users}
+              apiFetch={apiFetch}
+              onNotifyToast={showToast}
               company={ws.company}
               tenders={tnd.tenders}
               complianceDocs={ws.complianceDocs}

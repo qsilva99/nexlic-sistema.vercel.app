@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NEXLIC — Modo Offline</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: 'Public Sans', system-ui, -apple-system, sans-serif;
+        background: #f8fafc;
+        color: #0f172a;
+        display: flex;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 460px;
+        width: 100%;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 14px;
+        padding: 28px;
+      }
+      .badge {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #0062d6;
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        border-radius: 6px;
+        padding: 4px 10px;
+        margin-bottom: 14px;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 10px;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.55;
+        color: #475569;
+        margin: 0 0 18px;
+      }
+      button {
+        background: #041128;
+        color: #ffffff;
+        border: none;
+        border-radius: 10px;
+        padding: 10px 16px;
+        font-weight: 700;
+        font-size: 13px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">NEXLIC Offline</div>
+      <h1>Sem conexão com a internet no momento</h1>
+      <p>
+        Você está offline. Abra o aplicativo com cache ativo para consultar o modo somente leitura de
+        <strong>Radar</strong>, <strong>Agenda Unificada</strong> e <strong>Tarefas</strong> salvos nesta sessão, ou reconecte-se para sincronizar dados e enviar alterações.
+      </p>
+      <button onclick="window.location.reload()">Tentar reconectar</button>
+    </div>
+  </body>
+</html>

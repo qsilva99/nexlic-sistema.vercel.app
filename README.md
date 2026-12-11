@@ -28,7 +28,7 @@ PORT=3000
 - `VITE_SUPABASE_URL`: URL base do projeto Supabase (`https://<ref>.supabase.co`, sem `/rest/v1`).
 - `VITE_SUPABASE_ANON_KEY`: chave pública `sb_publishable_...` ou JWT `anon` do Supabase (nunca cole `sb_secret_` / `service_role` no cliente). Caso configurada no navegador em **Configurar**, a configuração salva no `localStorage` tem prioridade sobre `VITE_*`.
 - `APP_URL` / `CORS_ORIGIN`: origens permitidas pelo CORS em produção (além da própria origem do servidor e `localhost`).
-- Variáveis opcionais para integrações server-side: `BANK_WEBHOOK_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXLIC_CRON_SECRET`.
+- Variáveis opcionais para integrações server-side: `BANK_WEBHOOK_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXLIC_CRON_SECRET`, `DOU_OPEN_DATA_FEED_URL` (feed XML oficial de dados abertos do DOU/Imprensa Nacional).
 
 ### Observações de Segurança e Robustez
 
@@ -36,9 +36,18 @@ PORT=3000
 - Rotas administrativas, de usuários, certificados digitais A1 e diagnóstico fiscal/financeiro restringem acesso aos perfis `admin` ou `financeiro` (retornando `403` para `tecnico`).
 - A chave `GEMINI_API_KEY` permanece exclusivamente no backend (`server.ts`).
 - `helmet` e `cors` restritivo (sem curinga `*`) protegem as respostas e origens permitidas.
-- `express-rate-limit` protege `/api/*` (120 req/min por IP) e aplica limites mais estritos em `/api/pncp`, `/api/receita`, `/api/robot` e `/api/webhooks`.
+- `express-rate-limit` protege `/api/*` (120 req/min por IP) e aplica limites mais estritos em `/api/pncp`, `/api/receita`, `/api/robot`, `/api/webhooks` e `/api/agenda/ics`.
+- O feed de calendário `GET /api/agenda/ics/:token` autentica por token aleatório de alta entropia armazenado apenas como hash SHA-256 em `agenda_ics_tokens`, respeita RBAC do titular (`tecnico` não recebe valores financeiros ou garantias no `.ics`) e pode ser revogado a qualquer momento na **Agenda Unificada**.
 - O limite padrão de corpo JSON é `1 MB`; o limite ampliado (`25 MB`) é restrito exclusivamente às rotas de upload/leitura documental (`/api/analyze-bid`, `/api/read-compliance-doc`, `/api/tender/extract-requirements`, `/api/offer-analyzer/analyze`, `/api/certificate/inspect`).
 - Consultas ao PNCP e à Receita Federal passam por validação estrita de identificadores para evitar SSRF.
+
+### Módulos Operacionais & Governança
+- **Agenda Unificada & Feed .ics**: Calendário mensal/semanal/diário integrando sessões, impugnações, certidões, vigências de atas/contratos, entregas, vencimentos financeiros, garantias e defesas, com alertas D-7/D-3/D-1 no Hub de Notificações.
+- **Comentários e @Menções Compartilhados**: Thread única multiusuário (`comentarios`) para licitações, tarefas, atas, certidões e documentos, com histórico de leitura e notificações instantâneas.
+- **Funil Kanban & Taxa de Conversão**: Quadro em 7 estágios em *Esteira Integrada* com valor ponderado por probabilidade, taxa de conversão por órgão/modalidade e motivo obrigatório ao perder/cancelar.
+- **Alçadas de Aprovação de Propostas**: Regras de margem líquida mínima, teto global e desconto máximo sobre o edital com bloqueio de exportação fora de alçada e fila de aprovação (`financeiro`/`admin`).
+- **Playbooks Automáticos Pós-Evento**: Criação idempotente de checklists em dias úteis (`addBusinessDays`) ao disparar ganho de licitação, ata assinada, empenho recebido, entrega atrasada ou penalidade recebida.
+- **Inteligência de Mercado & Radar Avançado**: Monitor de Diários Oficiais (Querido Diário + XML DOU), Estimador de Lance Vencedor (mediana, P25–P75 e tendência), Radar de Contratos de Terceiros Vencendo (D-180/D-120/D-90), Radar de PCA (PNCP) integrado ao CRM de Órgãos e Fluxo de Adesão a Ata (Carona) com limites editáveis e minuta DOCX.
 
 ## Banco de Dados e Storage (Supabase)
 

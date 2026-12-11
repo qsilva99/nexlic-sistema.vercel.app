@@ -22,6 +22,7 @@ import {
   exportCorporateDocAsDocxBlob,
 } from "../lib/enterpriseSuite";
 import { printElementById } from "../lib/printArea";
+import { CommentThread } from "./CommentThread";
 import type {
   ActiveRole,
   CompanyProfile,
@@ -29,14 +30,19 @@ import type {
   CorporateDocApprovalStatus,
   CorporateDocCategory,
   CorporateDocument,
+  RbacUser,
   TabId,
   Tender,
 } from "../types";
 
 interface CorporateDocsViewProps {
   activeRole: ActiveRole;
+  activeEmpresaId?: string;
   currentActorName: string;
   currentUserId?: string;
+  teamUsers?: RbacUser[];
+  apiFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
   company: CompanyProfile;
   tenders: Tender[];
   complianceDocs: ComplianceDoc[];
@@ -64,8 +70,12 @@ const TEMPLATES = [
 
 export function CorporateDocsView({
   activeRole,
+  activeEmpresaId = "00000000-0000-0000-0000-000000000001",
   currentActorName,
   currentUserId,
+  teamUsers = [],
+  apiFetch,
+  onNotifyToast,
   company,
   tenders,
   complianceDocs,
@@ -572,6 +582,24 @@ export function CorporateDocsView({
                     ))}
                   </div>
                 </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 no-print">
+                <CommentThread
+                  empresaId={activeEmpresaId}
+                  entidadeTipo="documento"
+                  entidadeId={activeDoc.id}
+                  entidadeLabel={activeDoc.titulo}
+                  targetTab="documentos-internos"
+                  activeRole={activeRole}
+                  currentUserId={currentUserId}
+                  currentActorName={currentActorName}
+                  teamUsers={teamUsers}
+                  apiFetch={apiFetch}
+                  title="Comentários & @Menções do Documento"
+                  compact
+                  onNotifyToast={onNotifyToast}
+                />
               </div>
             </>
           )}

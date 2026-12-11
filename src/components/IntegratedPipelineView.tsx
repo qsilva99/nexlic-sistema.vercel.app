@@ -2,19 +2,32 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  BarChart3,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   GitBranch,
+  Kanban,
   Search,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
 import { formatCurrency, getComplianceDocSemaphore } from "../data/seed";
+import {
+  KANBAN_STAGES,
+  KANBAN_STAGE_MAP,
+  computeKanbanConversionStats,
+  computeKanbanStageMetrics,
+  resolveTenderKanbanStage,
+  validateKanbanTransition,
+} from "../lib/kanban";
 import type {
   ActiveRole,
   ArpContract,
   CommercialProposalRecord,
   ComplianceDoc,
+  KanbanStageId,
   LegalProcedure,
   LogisticsDelivery,
   MarginSimulationRecord,
@@ -38,6 +51,12 @@ interface IntegratedPipelineViewProps {
   logisticsDeliveries: LogisticsDelivery[];
   priceBankProducts: PriceBankProduct[];
   onNavigateTab: (tab: TabId, tenderId?: string) => void;
+  onMoveKanbanStage?: (
+    tenderId: string,
+    targetStage: KanbanStageId,
+    motivoPerda?: string
+  ) => void;
+  onNotifyToast?: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
 type StageStatus = "concluido" | "em_andamento" | "pendente" | "bloqueado";
@@ -64,11 +83,48 @@ export function IntegratedPipelineView({
   logisticsDeliveries,
   priceBankProducts,
   onNavigateTab,
+  onMoveKanbanStage,
+  onNotifyToast,
 }: IntegratedPipelineViewProps) {
+  const [viewMode, setViewMode] = useState<"esteira" | "kanban">("esteira");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("TODOS");
+  const [draggingTenderId, setDraggingTenderId] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<KanbanStageId | null>(null);
+  const [lossModal, setLossModal] = useState<{
+    tender: Tender;
+    motivo: string;
+  } | null>(null);
 
   const isTecnico = activeRole === "tecnico";
+
+  const kanbanMetrics = useMemo(() => computeKanbanStageMetrics(tenders), [tenders]);
+  const conversionStats = useMemo(
+    () => computeKanbanConversionStats(tenders),
+    [tenders]
+  );
+
+  const requestStageMove = (tender: Tender, targetStage: KanbanStageId) => {
+    const currentStage = resolveTenderKanbanStage(tender);
+    if (currentStage === targetStage) return;
+    if (targetStage === "perdida") {
+      setLossModal({ tender, motivo: tender.motivoPerda || "" });
+      return;
+    }
+    onMoveKanbanStage?.(tender.id, targetStage);
+  };
+
+  const confirmLossMove = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lossModal) return;
+    const validation = validateKanbanTransition("perdida", lossModal.motivo);
+    if (!validation.ok) {
+      onNotifyToast?.(validation.error || "Informe o motivo da perda.", "error");
+      return;
+    }
+    onMoveKanbanStage?.(lossModal.tender.id, "perdida", lossModal.motivo.trim());
+    setLossModal(null);
+  };
 
   const mandatoryExpiredCount = useMemo(
     () =>
@@ -307,6 +363,32 @@ export function IntegratedPipelineView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex rounded-xl bg-white/10 p-1 border border-white/15">
+              <button
+                type="button"
+                onClick={() => setViewMode("esteira")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                  viewMode === "esteira"
+                    ? "bg-white text-[#041128]"
+                    : "text-slate-200 hover:text-white"
+                }`}
+              >
+                <GitBranch className="w-3.5 h-3.5" />
+                Esteira 12 Etapas
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("kanban")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                  viewMode === "kanban"
+                    ? "bg-[#00D4AA] text-[#041128]"
+                    : "text-slate-200 hover:text-white"
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5" />
+                Funil Kanban
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => onNavigateTab("radar")}
@@ -403,8 +485,294 @@ export function IntegratedPipelineView({
         </div>
       </div>
 
-      {/* PIPELINE CARDS */}
-      {filtered.length === 0 ? (
+      {/* VIEW: ESTEIRA 12 ETAPAS OU FUNIL KANBAN */}
+      {viewMode === "kanban" ? (
+        <div className="space-y-6">
+          {/* FUNNEL SUMMARY KPIs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4">
+              <span className="text-[11px] font-bold uppercase text-slate-500">
+                Pipeline Bruto Total
+              </span>
+              <p className="text-xl font-extrabold text-slate-900 mt-1">
+                {isTecnico ? "Restrito (RBAC)" : formatCurrency(kanbanMetrics.totalBruto)}
+              </p>
+            </div>
+            <div className="bg-white rounded-2xl border border-slate-200 p-4">
+              <span className="text-[11px] font-bold uppercase text-slate-500">
+                Valor Ponderado (Previsão)
+              </span>
+              <p className="text-xl font-extrabold text-[#0077FF] mt-1">
+                {isTecnico ? "Restrito (RBAC)" : formatCurrency(kanbanMetrics.totalPonderado)}
+              </p>
+            </div>
+            <div className="bg-white rounded-2xl border border-slate-200 p-4">
+              <span className="text-[11px] font-bold uppercase text-slate-500">
+                Taxa de Conversão (Decididas)
+              </span>
+              <p className="text-xl font-extrabold text-emerald-700 mt-1">
+                {conversionStats.overallTaxaConversaoPerc.toFixed(1)}%
+              </p>
+              <span className="text-[11px] text-slate-500">
+                {conversionStats.totalVencidas} vencida(s) / {conversionStats.totalDecididas}{" "}
+                concluída(s)
+              </span>
+            </div>
+            <div className="bg-white rounded-2xl border border-slate-200 p-4">
+              <span className="text-[11px] font-bold uppercase text-slate-500">
+                Perdidas / Canceladas
+              </span>
+              <p className="text-xl font-extrabold text-rose-700 mt-1">
+                {conversionStats.totalPerdidas}
+              </p>
+              <span className="text-[11px] text-slate-500">
+                Motivo registrado para aprendizado
+              </span>
+            </div>
+          </div>
+
+          {/* KANBAN COLUMNS */}
+          <div className="overflow-x-auto pb-2">
+            <div className="grid grid-flow-col auto-cols-[minmax(270px,1fr)] gap-3.5 min-w-full">
+              {kanbanMetrics.stages.map((col, colIdx) => {
+                const q = searchTerm.trim().toLowerCase();
+                const colTenders = col.tenders.filter(
+                  (t) =>
+                    !q ||
+                    t.numeroPregao.toLowerCase().includes(q) ||
+                    t.orgao.toLowerCase().includes(q) ||
+                    t.objeto.toLowerCase().includes(q)
+                );
+                const isOver = dragOverStage === col.stage.id;
+
+                return (
+                  <div
+                    key={col.stage.id}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverStage(col.stage.id);
+                    }}
+                    onDragLeave={() => setDragOverStage(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverStage(null);
+                      const tid =
+                        e.dataTransfer.getData("text/plain") || draggingTenderId;
+                      setDraggingTenderId(null);
+                      const dragged = tenders.find((t) => t.id === tid);
+                      if (dragged) requestStageMove(dragged, col.stage.id);
+                    }}
+                    className={`rounded-2xl border flex flex-col max-h-[680px] transition ${
+                      isOver
+                        ? "border-[#0077FF] ring-2 ring-[#0077FF]/30 bg-blue-50/40"
+                        : "border-slate-200 bg-slate-50/70"
+                    }`}
+                  >
+                    <div className={`p-3.5 rounded-t-2xl border-b ${col.stage.headerBgClass}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-extrabold text-slate-900">
+                          {col.stage.label}
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-extrabold text-slate-800 tabular-nums">
+                          {colTenders.length}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-600 mt-1 tabular-nums">
+                        <span>Peso {Math.round(col.stage.pesoProbabilidade * 100)}%</span>
+                        {!isTecnico && (
+                          <span className="font-bold text-slate-800">
+                            Ponderado: {formatCurrency(col.valorPonderado)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 space-y-2.5 overflow-y-auto flex-1">
+                      {colTenders.length === 0 ? (
+                        <p className="text-[11px] text-slate-400 text-center py-6 border border-dashed border-slate-200 rounded-xl bg-white/50">
+                          Arraste ou mova um card para esta coluna
+                        </p>
+                      ) : (
+                        colTenders.map((t) => {
+                          const prevStage = colIdx > 0 ? KANBAN_STAGES[colIdx - 1] : null;
+                          const nextStage =
+                            colIdx < KANBAN_STAGES.length - 1
+                              ? KANBAN_STAGES[colIdx + 1]
+                              : null;
+
+                          return (
+                            <article
+                              key={t.id}
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData("text/plain", t.id);
+                                setDraggingTenderId(t.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingTenderId(null);
+                                setDragOverStage(null);
+                              }}
+                              className="bg-white rounded-xl border border-slate-200 p-3 space-y-2 shadow-2xs cursor-grab active:cursor-grabbing"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-extrabold text-[#041128]">
+                                  {t.numeroPregao}
+                                </span>
+                                <span className="text-[10px] font-semibold text-slate-500">
+                                  {t.portal}
+                                </span>
+                              </div>
+                              <p className="text-xs font-bold text-slate-900 line-clamp-2">
+                                {t.orgao}
+                              </p>
+                              {!isTecnico && (
+                                <p className="text-xs font-extrabold text-emerald-700 tabular-nums">
+                                  {formatCurrency(
+                                    col.stage.id === "vencida" && t.valorFinalVencedor > 0
+                                      ? t.valorFinalVencedor
+                                      : t.valorEstimado
+                                  )}
+                                </p>
+                              )}
+                              {t.motivoPerda && col.stage.id === "perdida" && (
+                                <p className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-lg p-2">
+                                  <strong>Motivo:</strong> {t.motivoPerda}
+                                </p>
+                              )}
+
+                              {/* Keyboard-accessible stage movement */}
+                              <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={!prevStage}
+                                    onClick={() => prevStage && requestStageMove(t, prevStage.id)}
+                                    aria-label={`Voltar ${t.numeroPregao} para etapa anterior`}
+                                    className="p-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                  >
+                                    <ChevronLeft className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!nextStage}
+                                    onClick={() => nextStage && requestStageMove(t, nextStage.id)}
+                                    aria-label={`Avançar ${t.numeroPregao} para próxima etapa`}
+                                    className="p-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                                  >
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                                <select
+                                  aria-label={`Mover estágio de ${t.numeroPregao}`}
+                                  value={col.stage.id}
+                                  onChange={(e) =>
+                                    requestStageMove(t, e.target.value as KanbanStageId)
+                                  }
+                                  className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-200 text-[10px] font-bold bg-white"
+                                >
+                                  {KANBAN_STAGES.map((st) => (
+                                    <option key={st.id} value={st.id}>
+                                      {st.shortLabel}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigateTab("analisador", t.id)}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-[10px] font-bold text-[#0062D6] cursor-pointer"
+                                >
+                                  Abrir
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* TAXAS DE CONVERSÃO POR ÓRGÃO E MODALIDADE */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-[#0077FF]" />
+                Taxa de Conversão por Órgão Público
+              </h3>
+              {conversionStats.porOrgao.length === 0 ? (
+                <p className="text-xs text-slate-500">Sem licitações para calcular conversão.</p>
+              ) : (
+                <div className="overflow-x-auto max-h-64">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-2">Órgão</th>
+                        <th className="py-2 px-2 text-right">Venc./Perd.</th>
+                        <th className="py-2 pl-2 text-right">Conversão</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                      {conversionStats.porOrgao.slice(0, 10).map((row) => (
+                        <tr key={row.chave}>
+                          <td className="py-2 pr-2 font-semibold text-slate-800 truncate max-w-[230px]">
+                            {row.chave}
+                          </td>
+                          <td className="py-2 px-2 text-right text-slate-600">
+                            {row.vencidas} / {row.perdidas}
+                          </td>
+                          <td className="py-2 pl-2 text-right font-extrabold text-[#0062D6]">
+                            {row.taxaConversaoPerc.toFixed(1)}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-[#00D4AA]" />
+                Taxa de Conversão por Modalidade
+              </h3>
+              {conversionStats.porModalidade.length === 0 ? (
+                <p className="text-xs text-slate-500">Sem modalidades registradas.</p>
+              ) : (
+                <div className="overflow-x-auto max-h-64">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="py-2 pr-2">Modalidade</th>
+                        <th className="py-2 px-2 text-right">Total</th>
+                        <th className="py-2 px-2 text-right">Venc./Perd.</th>
+                        <th className="py-2 pl-2 text-right">Conversão</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                      {conversionStats.porModalidade.map((row) => (
+                        <tr key={row.chave}>
+                          <td className="py-2 pr-2 font-semibold text-slate-800">{row.chave}</td>
+                          <td className="py-2 px-2 text-right text-slate-600">{row.total}</td>
+                          <td className="py-2 px-2 text-right text-slate-600">
+                            {row.vencidas} / {row.perdidas}
+                          </td>
+                          <td className="py-2 pl-2 text-right font-extrabold text-emerald-700">
+                            {row.taxaConversaoPerc.toFixed(1)}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
           <p className="text-sm font-bold text-slate-700">
             Nenhuma licitação encontrada para os filtros atuais.
@@ -499,6 +867,48 @@ export function IntegratedPipelineView({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* MANDATORY LOSS REASON MODAL */}
+      {lossModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={confirmLossMove}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4 text-xs"
+          >
+            <h3 className="text-base font-extrabold text-slate-900">
+              Motivo Obrigatório da Perda / Cancelamento
+            </h3>
+            <p className="text-slate-600">
+              Para mover <strong>{lossModal.tender.numeroPregao}</strong> para{" "}
+              <strong>{KANBAN_STAGE_MAP.perdida.shortLabel}</strong>, registre o motivo objetivo:
+            </p>
+            <textarea
+              rows={3}
+              required
+              minLength={3}
+              value={lossModal.motivo}
+              onChange={(e) => setLossModal({ ...lossModal, motivo: e.target.value })}
+              placeholder="Ex.: Preço vencedor 12% abaixo do nosso piso exequível / Inabilitação técnica..."
+              className="w-full p-3 rounded-xl border border-slate-300 text-xs"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setLossModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold cursor-pointer"
+              >
+                Confirmar Perda e Registrar
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

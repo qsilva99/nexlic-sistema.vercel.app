@@ -19,7 +19,13 @@ import {
   uasgSearchCache,
   type UasgDirectoryItem,
 } from "../services/pncp.ts";
-import { addLocalDays, parseLocalDate, todayLocalISO, toCompactYmd } from "../../src/lib/dates.ts";
+import { addLocalDays, diffLocalDays, parseLocalDate, todayLocalISO, toCompactYmd, toLocalISO } from "../../src/lib/dates.ts";
+import { classifyExpiringContractWindow, normalizeTextKey } from "../../src/lib/etapa2Intelligence.ts";
+import type {
+  AtaCaronaDetail,
+  ExpiringThirdPartyContract,
+  PcaPlannedItem,
+} from "../../src/types.ts";
 import type { AuthenticatedRequest } from "../types.ts";
 
 export class UpstreamHttpError extends Error {
@@ -1822,6 +1828,578 @@ export function createPncpRouter(): Router {
       res.json(payload);
     } catch (error) {
       sendMappedUpstreamError(res, error, "PNCP (Dossiê do Fornecedor)");
+    }
+  });
+
+  const expiringContractsCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      payload: {
+        contracts: ExpiringThirdPartyContract[];
+        totalScanned: number;
+        d90Count: number;
+        d120Count: number;
+        d180Count: number;
+        source: string;
+      };
+    }
+  >();
+
+  // Feature 8: Radar de Contratos de Terceiros Vencendo (D-180 / D-120 / D-90)
+  router.get("/pncp/expiring-contracts", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const keyword = String(req.query.keyword || "").trim().slice(0, 120);
+    const orgao = String(req.query.orgao || "").trim().slice(0, 120);
+    const ufRaw = String(req.query.uf || "").trim().toUpperCase();
+    const uf = /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "";
+    const maxDaysAhead = Math.min(365, Math.max(15, Number(req.query.maxDaysAhead) || 180));
+    const includeExpired = req.query.includeExpired === "true";
+    const pagina = Math.min(20, Math.max(1, Number(req.query.pagina) || 1));
+    const forceRefresh = req.query.refresh === "1";
+
+    const cacheKey = JSON.stringify({
+      keyword: normalizeTextKey(keyword),
+      orgao: normalizeTextKey(orgao),
+      uf,
+      maxDaysAhead,
+      includeExpired,
+      pagina,
+    });
+
+    const cached = expiringContractsCache.get(cacheKey);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+      res.json({
+        ok: true,
+        cached: true,
+        consultedAt: new Date().toISOString(),
+        ...cached.payload,
+      });
+      return;
+    }
+
+    const today = todayLocalISO();
+    // Contratos costumam ter vigência de 12 ou 24 meses; consultamos duas janelas recentes de assinatura/publicação
+    const win1End = toCompactYmd(today);
+    const win1Start = toCompactYmd(addLocalDays(today, -364));
+    const win2End = toCompactYmd(addLocalDays(today, -365));
+    const win2Start = toCompactYmd(addLocalDays(today, -729));
+    const ufParam = uf ? `&uf=${encodeURIComponent(uf)}` : "";
+
+    const fetchContractsPage = async (dataInicial: string, dataFinal: string) => {
+      const url = `https://pncp.gov.br/api/consulta/v1/contratos?dataInicial=${dataInicial}&dataFinal=${dataFinal}&pagina=${pagina}&tamanhoPagina=50${ufParam}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const resp = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (resp.status === 204 || resp.status === 404) return [] as Array<Record<string, unknown>>;
+        if (!resp.ok) {
+          throw new UpstreamHttpError(`PNCP retornou status ${resp.status}`, resp.status, {
+            retryAfterSeconds: parseRetryAfterHeader(resp.headers.get("retry-after"), 5),
+          });
+        }
+        const parsed = await parseUpstreamJsonSafe<{ data?: Array<Record<string, unknown>> }>(resp);
+        if (!parsed.ok) {
+          throw new UpstreamHttpError("PNCP retornou resposta inválida (não-JSON) em contratos.", 502);
+        }
+        return Array.isArray(parsed.data?.data) ? parsed.data.data : [];
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const settled = await Promise.allSettled([
+        fetchContractsPage(win1Start, win1End),
+        fetchContractsPage(win2Start, win2End),
+      ]);
+
+      const rejected = settled.filter((s) => s.status === "rejected");
+      if (rejected.length === settled.length) {
+        const firstErr = rejected[0] as PromiseRejectedResult;
+        sendMappedUpstreamError(res, firstErr.reason, "PNCP (Contratos Vencendo)");
+        return;
+      }
+
+      const combinedRows = settled.flatMap((s) => (s.status === "fulfilled" ? s.value : []));
+      const kwTokens = normalizeTextKey(keyword)
+        .split(/\s+/)
+        .filter((t) => t.length >= 2);
+      const orgTokens = normalizeTextKey(orgao)
+        .split(/\s+/)
+        .filter((t) => t.length >= 3);
+
+      const seen = new Set<string>();
+      const contracts: ExpiringThirdPartyContract[] = [];
+
+      for (let i = 0; i < combinedRows.length; i += 1) {
+        const row = combinedRows[i];
+        const orgObj = (row.orgaoEntidade as Record<string, unknown>) || {};
+        const unidObj = (row.unidadeOrgao as Record<string, unknown>) || {};
+        const cnpjOrg = String(orgObj.cnpj || row.cnpjOrgao || "").replace(/\D/g, "");
+        const ano = String(row.anoContrato || "");
+        const seq = String(row.sequencialContrato || "");
+        const ctrlId = String(
+          row.numeroControlePNCP || `${cnpjOrg}-${ano}-${seq}-${row.numeroContratoEmpenho || i}`
+        );
+        if (!ctrlId || seen.has(ctrlId)) continue;
+        seen.add(ctrlId);
+
+        const vigFim = toLocalISO(String(row.dataVigenciaFim || "")) || "";
+        if (!vigFim) continue;
+
+        const { diasRestantes, alertWindow } = classifyExpiringContractWindow(vigFim, today);
+        if (diasRestantes === null) continue;
+        if (!includeExpired && diasRestantes < 0) continue;
+        if (diasRestantes > maxDaysAhead) continue;
+
+        const rowUf = String(unidObj.ufSigla || row.uf || "").toUpperCase();
+        if (uf && rowUf && rowUf !== uf) continue;
+
+        const orgaoNome = String(orgObj.razaoSocial || unidObj.nomeUnidade || row.nomeOrgao || "Órgão Público");
+        const objeto = String(row.objetoContrato || row.objeto || "Contrato PNCP");
+        const fornecedorNome = String(row.nomeRazaoSocialFornecedor || "Fornecedor não informado");
+        const fornecedorCnpj = String(row.niFornecedor || row.cnpjFornecedor || "").replace(/\D/g, "");
+
+        if (kwTokens.length > 0) {
+          const hay = normalizeTextKey(`${objeto} ${fornecedorNome} ${row.numeroContratoEmpenho || ""}`);
+          if (!kwTokens.every((tk) => hay.includes(tk))) continue;
+        }
+        if (orgTokens.length > 0) {
+          const hayOrg = normalizeTextKey(`${orgaoNome} ${unidObj.nomeUnidade || ""}`);
+          if (!orgTokens.every((tk) => hayOrg.includes(tk))) continue;
+        }
+
+        const linkPncp =
+          cnpjOrg.length === 14 && ano && seq
+            ? `https://pncp.gov.br/app/contratos/${cnpjOrg}/${ano}/${seq}`
+            : "https://pncp.gov.br/app/contratos";
+
+        contracts.push({
+          id: ctrlId,
+          numeroControlePNCP: ctrlId,
+          numeroContrato: String(row.numeroContratoEmpenho || row.numeroContrato || ctrlId),
+          orgao: orgaoNome,
+          cnpjOrgao: cnpjOrg,
+          uasg: unidObj.codigoUnidade ? String(unidObj.codigoUnidade) : undefined,
+          uf: rowUf || uf || "BR",
+          municipio: unidObj.municipioNome ? String(unidObj.municipioNome) : undefined,
+          fornecedorNome,
+          fornecedorCnpj,
+          objeto,
+          valorGlobal: Number(row.valorGlobal ?? row.valorInicial ?? 0) || 0,
+          dataAssinatura: toLocalISO(String(row.dataAssinatura || row.dataPublicacaoPncp || "")) || "",
+          dataVigenciaInicio: toLocalISO(String(row.dataVigenciaInicio || "")) || "",
+          dataVigenciaFim: vigFim,
+          diasRestantes,
+          alertWindow,
+          linkPncp,
+        });
+      }
+
+      contracts.sort((a, b) => (a.diasRestantes ?? 9999) - (b.diasRestantes ?? 9999));
+
+      const payload = {
+        contracts: contracts.slice(0, 80),
+        totalScanned: combinedRows.length,
+        d90Count: contracts.filter((c) => c.alertWindow === "D-90").length,
+        d120Count: contracts.filter((c) => c.alertWindow === "D-120").length,
+        d180Count: contracts.filter((c) => c.alertWindow === "D-180").length,
+        source: "API Oficial PNCP (/v1/contratos)",
+      };
+
+      expiringContractsCache.set(cacheKey, {
+        expiresAt: Date.now() + 30 * 60 * 1000,
+        payload,
+      });
+
+      res.json({
+        ok: true,
+        cached: false,
+        consultedAt: new Date().toISOString(),
+        ...payload,
+      });
+    } catch (error) {
+      sendMappedUpstreamError(res, error, "PNCP (Contratos Vencendo)");
+    }
+  });
+
+  const pcaCache = new Map<
+    string,
+    { expiresAt: number; payload: { items: PcaPlannedItem[]; totalFound: number; source: string; warning?: string } }
+  >();
+
+  // Feature 9: Radar de PCA (Plano de Contratações Anual - PNCP)
+  router.get("/pncp/pca", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const keyword = String(req.query.keyword || "").trim().slice(0, 120);
+    const orgao = String(req.query.orgao || "").trim().slice(0, 120);
+    const cnpjOrgao = String(req.query.cnpjOrgao || "").replace(/\D/g, "");
+    const uasg = String(req.query.uasg || "").replace(/\D/g, "").slice(0, 12);
+    const ufRaw = String(req.query.uf || "").trim().toUpperCase();
+    const uf = /^[A-Z]{2}$/.test(ufRaw) ? ufRaw : "";
+    const anoPca = Math.min(2030, Math.max(2023, Number(req.query.anoPca) || Number(todayLocalISO().slice(0, 4)) + 1));
+    const pagina = Math.min(15, Math.max(1, Number(req.query.pagina) || 1));
+    const forceRefresh = req.query.refresh === "1";
+
+    const cacheKey = JSON.stringify({
+      keyword: normalizeTextKey(keyword),
+      orgao: normalizeTextKey(orgao),
+      cnpjOrgao,
+      uasg,
+      uf,
+      anoPca,
+      pagina,
+    });
+
+    const cached = pcaCache.get(cacheKey);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+      res.json({
+        ok: true,
+        cached: true,
+        consultedAt: new Date().toISOString(),
+        ...cached.payload,
+      });
+      return;
+    }
+
+    const fetchPcaEndpoint = async (url: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const resp = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (resp.status === 204 || resp.status === 404) return { ok: true as const, rows: [] as Array<Record<string, unknown>> };
+        if (!resp.ok) {
+          throw new UpstreamHttpError(`PNCP PCA retornou status ${resp.status}`, resp.status, {
+            retryAfterSeconds: parseRetryAfterHeader(resp.headers.get("retry-after"), 5),
+          });
+        }
+        const parsed = await parseUpstreamJsonSafe<Record<string, unknown> | Array<Record<string, unknown>>>(resp);
+        if (!parsed.ok) {
+          throw new UpstreamHttpError("PNCP PCA retornou resposta inválida (não-JSON).", 502);
+        }
+        const raw = parsed.data;
+        const rows = Array.isArray(raw)
+          ? raw
+          : Array.isArray((raw as Record<string, unknown>)?.data)
+            ? ((raw as Record<string, unknown>).data as Array<Record<string, unknown>>)
+            : [];
+        return { ok: true as const, rows };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const today = todayLocalISO();
+      const dataFinal = toCompactYmd(today);
+      const dataInicio = toCompactYmd(addLocalDays(today, -90));
+      const ufParam = uf ? `&uf=${encodeURIComponent(uf)}` : "";
+
+      const candidateUrls: string[] = [];
+      if (cnpjOrgao.length === 14) {
+        candidateUrls.push(
+          `https://pncp.gov.br/api/consulta/v1/orgaos/${cnpjOrgao}/pca/${anoPca}/consolidado/unidades?pagina=${pagina}&tamanhoPagina=50`,
+          `https://pncp.gov.br/api/consulta/v1/orgaos/${cnpjOrgao}/pca/${anoPca}/consolidado`
+        );
+      }
+      candidateUrls.push(
+        `https://pncp.gov.br/api/consulta/v1/pca/atualizacao?dataInicio=${dataInicio}&dataFinal=${dataFinal}&pagina=${pagina}&tamanhoPagina=50${ufParam}`
+      );
+
+      let fetchedRows: Array<Record<string, unknown>> = [];
+      let lastError: unknown = null;
+      let anySuccess = false;
+
+      for (const url of candidateUrls) {
+        try {
+          const r = await fetchPcaEndpoint(url);
+          anySuccess = true;
+          if (r.rows.length > 0) {
+            fetchedRows = fetchedRows.concat(r.rows);
+            break;
+          }
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      if (!anySuccess && lastError) {
+        sendMappedUpstreamError(res, lastError, "PNCP (PCA - Plano de Contratações Anual)");
+        return;
+      }
+
+      const kwTokens = normalizeTextKey(keyword).split(/\s+/).filter((t) => t.length >= 2);
+      const orgTokens = normalizeTextKey(orgao).split(/\s+/).filter((t) => t.length >= 3);
+
+      const items: PcaPlannedItem[] = [];
+      const seen = new Set<string>();
+
+      const pushNormalized = (
+        row: Record<string, unknown>,
+        itemDetail?: Record<string, unknown>,
+        idx = 0
+      ) => {
+        const orgObj = (row.orgaoEntidade as Record<string, unknown>) || {};
+        const unidObj = (row.unidadeOrgao as Record<string, unknown>) || {};
+        const rowCnpj = String(orgObj.cnpj || row.cnpj || row.cnpjOrgao || "").replace(/\D/g, "");
+        const rowOrgao = String(
+          orgObj.razaoSocial || row.orgaoEntidadeRazaoSocial || row.razaoSocial || row.nomeOrgao || "Órgão PNCP"
+        ).trim();
+        const rowUasg = String(unidObj.codigoUnidade || row.codigoUnidade || row.uasg || "").trim();
+        const nomeUnidade = String(unidObj.nomeUnidade || row.nomeUnidade || rowOrgao).trim();
+        const rowUf = String(unidObj.ufSigla || row.uf || "").trim().toUpperCase();
+        const municipio = String(unidObj.municipioNome || row.municipio || "").trim();
+        const rowAno = Number(row.anoPca || anoPca) || anoPca;
+        const seq = String(row.sequencialPca || row.sequencial || "");
+        const baseCtrl = String(
+          row.numeroControlePNCP || row.idPcaPncp || `${rowCnpj || "org"}-${rowAno}-${seq || idx}`
+        );
+        const itemNum = itemDetail?.numeroItem ? `-${String(itemDetail.numeroItem)}` : `-${idx}`;
+        const id = `${baseCtrl}${itemNum}`;
+        if (seen.has(id)) return;
+        seen.add(id);
+
+        const descricao = String(
+          itemDetail?.descricao ||
+            itemDetail?.classificacaoSuperiorNome ||
+            row.descricao ||
+            row.objeto ||
+            `Plano de Contratações Anual ${rowAno} — ${nomeUnidade}`
+        ).trim();
+        const categoria = String(
+          itemDetail?.categoriaItemPcaNome ||
+            row.categoriaItemPcaNome ||
+            row.categoria ||
+            row.esfera ||
+            "Item Planejado PCA"
+        ).trim();
+        const valorEstimado =
+          Number(
+            itemDetail?.valorTotal ??
+              itemDetail?.valorOrcamentoExercicio ??
+              row.valorTotal ??
+              row.valorTotalEstimado ??
+              0
+          ) || 0;
+        const quantidade = Number(itemDetail?.quantidade ?? row.quantidade ?? 1) || 1;
+        const dataDesejada =
+          toLocalISO(String(itemDetail?.dataDesejada || row.dataDesejada || row.dataAtualizacao || "")) ||
+          "";
+
+        let periodoPrevisto = `Exercício ${rowAno}`;
+        if (dataDesejada) {
+          const month = Number(dataDesejada.slice(5, 7));
+          const trim = month >= 1 && month <= 12 ? `${Math.ceil(month / 3)}º Trim/${dataDesejada.slice(0, 4)}` : rowAno;
+          periodoPrevisto = `${trim} (${dataDesejada})`;
+        }
+
+        if (uf && rowUf && rowUf !== uf) return;
+        if (uasg && rowUasg && !rowUasg.includes(uasg)) return;
+        if (kwTokens.length > 0) {
+          const hay = normalizeTextKey(`${descricao} ${categoria} ${rowOrgao} ${nomeUnidade}`);
+          if (!kwTokens.every((tk) => hay.includes(tk))) return;
+        }
+        if (orgTokens.length > 0) {
+          const hayOrg = normalizeTextKey(`${rowOrgao} ${nomeUnidade}`);
+          if (!orgTokens.every((tk) => hayOrg.includes(tk))) return;
+        }
+
+        const linkPncp =
+          rowCnpj.length === 14 && seq
+            ? `https://pncp.gov.br/app/pca/${rowCnpj}/${rowAno}/${seq}`
+            : `https://pncp.gov.br/app/pca`;
+
+        items.push({
+          id,
+          anoPca: rowAno,
+          numeroControlePca: baseCtrl,
+          orgao: rowOrgao,
+          cnpjOrgao: rowCnpj,
+          uasg: rowUasg,
+          nomeUnidade,
+          uf: rowUf || uf || "BR",
+          municipio,
+          descricao,
+          categoria,
+          valorEstimado,
+          quantidade,
+          dataDesejada,
+          periodoPrevisto,
+          linkPncp,
+        });
+      };
+
+      for (let i = 0; i < fetchedRows.length; i += 1) {
+        const row = fetchedRows[i];
+        const nested = Array.isArray(row.itens)
+          ? (row.itens as Array<Record<string, unknown>>)
+          : Array.isArray(row.itensPlano)
+            ? (row.itensPlano as Array<Record<string, unknown>>)
+            : [];
+        if (nested.length > 0) {
+          for (let j = 0; j < nested.length; j += 1) {
+            pushNormalized(row, nested[j], i * 100 + j);
+          }
+        } else {
+          pushNormalized(row, undefined, i);
+        }
+      }
+
+      const payload = {
+        items: items.slice(0, 80),
+        totalFound: items.length,
+        source: "API Oficial PNCP (PCA - Plano de Contratações Anual)",
+        ...(items.length === 0
+          ? {
+              warning:
+                "Nenhum item do PCA retornado para esta combinação de filtros. Experimente limpar palavras-chave ou informar o CNPJ de um órgão específico.",
+            }
+          : {}),
+      };
+
+      pcaCache.set(cacheKey, {
+        expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+        payload,
+      });
+
+      res.json({
+        ok: true,
+        cached: false,
+        consultedAt: new Date().toISOString(),
+        ...payload,
+      });
+    } catch (error) {
+      sendMappedUpstreamError(res, error, "PNCP (PCA)");
+    }
+  });
+
+  // Feature 10: Detalhes de Saldo, Vigência e Contato Gerenciador para Adesão a Ata (Carona)
+  router.get("/pncp/ata-carona-details", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const numeroControle = String(req.query.numeroControlePNCP || "").trim();
+    const orgaoHint = String(req.query.orgao || "").trim();
+    const ufHint = String(req.query.uf || "").trim().toUpperCase();
+    const uasgHint = String(req.query.uasg || "").trim();
+    const municipioHint = String(req.query.municipio || "").trim();
+    const vigenciaFimHint = toLocalISO(String(req.query.vigenciaFim || "")) || "";
+    const numeroAtaHint = String(req.query.numeroAta || "").trim();
+
+    const parsedAta = parsePncpControlParts(
+      numeroControle,
+      req.query.cnpj,
+      req.query.ano,
+      req.query.seq
+    );
+
+    if (parsedAta.cnpj.length !== 14) {
+      res.status(400).json({
+        error: "Informe o número de controle PNCP ou CNPJ (14 dígitos) da Ata para consultar saldo e órgão gerenciador.",
+      });
+      return;
+    }
+
+    const fetchSafe = async (url: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const resp = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!resp.ok) return null;
+        const parsed = await parseUpstreamJsonSafe<unknown>(resp);
+        return parsed.ok ? parsed.data : null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      const compraCnpj = parsedAta.cnpj;
+      const compraAno = parsedAta.ano || todayLocalISO().slice(0, 4);
+      const compraSeq = parsedAta.seq || "1";
+
+      const [compraMeta, compraItens] = await Promise.all([
+        fetchSafe(`https://pncp.gov.br/api/consulta/v1/orgaos/${compraCnpj}/compras/${compraAno}/${compraSeq}`),
+        fetchSafe(`https://pncp.gov.br/api/pncp/v1/orgaos/${compraCnpj}/compras/${compraAno}/${compraSeq}/itens?pagina=1&tamanhoPagina=30`),
+      ]);
+
+      const metaObj =
+        compraMeta && typeof compraMeta === "object" && !Array.isArray(compraMeta)
+          ? (compraMeta as Record<string, unknown>)
+          : {};
+      const orgObj = (metaObj.orgaoEntidade as Record<string, unknown>) || {};
+      const unidObj = (metaObj.unidadeOrgao as Record<string, unknown>) || {};
+
+      const rawItens = Array.isArray(compraItens)
+        ? (compraItens as Array<Record<string, unknown>>)
+        : compraItens &&
+            typeof compraItens === "object" &&
+            Array.isArray((compraItens as Record<string, unknown>).data)
+          ? ((compraItens as Record<string, unknown>).data as Array<Record<string, unknown>>)
+          : [];
+
+      const itensResumo = rawItens.slice(0, 25).map((it, idx) => {
+        const qtdReg = Number(it.quantidade ?? it.quantidadeHomologada ?? 0) || 0;
+        const qtdEmp = Number(it.quantidadeEmpenhada ?? it.quantidadeUtilizada ?? 0) || 0;
+        const saldo = Math.max(0, qtdReg - qtdEmp);
+        const valUnit =
+          Number(it.valorUnitarioHomologado ?? it.valorUnitarioEstimado ?? 0) || 0;
+        return {
+          numero: Number(it.numeroItem ?? idx + 1) || idx + 1,
+          descricao: String(it.descricao || "Item da Ata").slice(0, 180),
+          unidade: String(it.unidadeMedida || "UN"),
+          quantidadeRegistrada: qtdReg,
+          quantidadeEmpenhada: qtdEmp > 0 ? qtdEmp : undefined,
+          saldoEstimado: saldo,
+          valorUnitarioHomologado: valUnit,
+        };
+      });
+
+      const saldoTotal =
+        itensResumo.length > 0
+          ? itensResumo.reduce((acc, it) => acc + it.saldoEstimado, 0)
+          : null;
+
+      const today = todayLocalISO();
+      const diasRestantes = vigenciaFimHint ? diffLocalDays(vigenciaFimHint, today) : null;
+
+      const detail: AtaCaronaDetail = {
+        numeroControlePNCP: numeroControle || `${compraCnpj}-${compraAno}-${compraSeq}`,
+        numeroAta: numeroAtaHint || `ARP ${compraSeq}/${compraAno}`,
+        saldoDisponivelEstimado: saldoTotal,
+        saldoTexto:
+          saldoTotal !== null
+            ? `${saldoTotal.toLocaleString("pt-BR")} unid. estimadas (${itensResumo.length} item(ns) no PNCP — confirmar saldo de carona diretamente com o gerenciador)`
+            : "Saldo itemizado não divulgado automaticamente por este endpoint do PNCP; preencha ou confirme com o órgão gerenciador antes de gerar a solicitação.",
+        unidadeMedida: itensResumo[0]?.unidade || "UN",
+        vigenciaFim: vigenciaFimHint || undefined,
+        diasRestantes,
+        contatoGerenciador: {
+          orgao: String(orgObj.razaoSocial || orgaoHint || "Órgão Gerenciador"),
+          cnpjOrgao: compraCnpj,
+          uasg: String(unidObj.codigoUnidade || uasgHint || ""),
+          unidadeNome: String(unidObj.nomeUnidade || orgaoHint || ""),
+          email: metaObj.usuarioEmail ? String(metaObj.usuarioEmail) : undefined,
+          telefone: metaObj.telefone ? String(metaObj.telefone) : undefined,
+          municipioUf: [unidObj.municipioNome || municipioHint, unidObj.ufSigla || ufHint]
+            .filter(Boolean)
+            .join("/"),
+        },
+        itensResumo,
+        sourceNote:
+          "Dados consultados na API pública do PNCP. Saldo exato para adesão não participante depende de confirmação do órgão gerenciador e validação jurídica prévia.",
+      };
+
+      res.json({ ok: true, detail });
+    } catch (error) {
+      sendMappedUpstreamError(res, error, "PNCP (Detalhes da Ata para Adesão)");
     }
   });
 

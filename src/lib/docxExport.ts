@@ -462,6 +462,229 @@ export async function exportLegalProcedureAsDocxBlob(
   return Packer.toBlob(doc);
 }
 
+export interface ContractReadjustmentDocxOptions {
+  company: CompanyProfile;
+  numeroContratoOuAta: string;
+  numeroPregao?: string;
+  orgao: string;
+  cnpjOrgao?: string;
+  objeto: string;
+  indice: string;
+  dataBase: string;
+  dataReferencia: string;
+  mesesConsiderados: number;
+  percentualAcumulado: number;
+  valorAnterior: number;
+  valorReajustado: number;
+  fonteDados: string;
+  observacaoAdicional?: string;
+}
+
+export async function exportContractReadjustmentAsDocxBlob(
+  options: ContractReadjustmentDocxOptions
+): Promise<Blob> {
+  const {
+    company,
+    numeroContratoOuAta,
+    numeroPregao,
+    orgao,
+    cnpjOrgao,
+    objeto,
+    indice,
+    dataBase,
+    dataReferencia,
+    mesesConsiderados,
+    percentualAcumulado,
+    valorAnterior,
+    valorReajustado,
+    fonteDados,
+    observacaoAdicional,
+  } = options;
+
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+
+  const diferenca = valorReajustado - valorAnterior;
+  const todayLong = new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+
+  const children: Paragraph[] = [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      heading: HeadingLevel.HEADING_1,
+      children: [
+        new TextRun({
+          text: "PEDIDO DE REAJUSTE CONTRATUAL / APOSTILAMENTO EM SENTIDO ESTRITO",
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: "MINUTA OPERACIONAL — VALIDAR COM O JURÍDICO ANTES DO PROTOCOLO",
+          bold: true,
+          italics: true,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `À(O): ${orgao}${cnpjOrgao ? ` (CNPJ: ${cnpjOrgao})` : ""}`,
+          bold: true,
+          size: 22,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Instrumento: ${numeroContratoOuAta}${numeroPregao ? `  |  Pregão/Edital: ${numeroPregao}` : ""}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Contratada: ${company.razaoSocial}  |  CNPJ: ${company.cnpj || "-"}  |  E-mail: ${company.email || "-"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: "1. DO OBJETO E FUNDAMENTAÇÃO", bold: true })],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Objeto contratado: ${objeto || "Conforme instrumento contratual vigente."}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Nos termos do Art. 25, § 7º, Art. 92, § 3º, e Art. 136 da Lei nº 14.133/2021 e da cláusula de reajuste prevista no contrato/ata em epígrafe, requeremos a aplicação do índice oficial ${indice} após transcorrida a periodicidade legal contada da data-base ${dataBase}.`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: "2. MEMÓRIA DE CÁLCULO", bold: true })],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Índice aplicado: ${indice} (Fonte: ${fonteDados})`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Período apurado: Data-base ${dataBase} até referência ${dataReferencia} (${mesesConsiderados} competência(s) mensal(is))`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Variação acumulada no período: ${percentualAcumulado.toFixed(4)}%`,
+          bold: true,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Valor Contratual Anterior: ${formatCurrency(valorAnterior)}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Diferença Apurada: ${formatCurrency(diferenca)}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `• Novo Valor Reajustado: ${formatCurrency(valorReajustado)} (${valorPorExtenso(valorReajustado)}).`,
+          bold: true,
+          size: 22,
+        }),
+      ],
+    }),
+    ...(observacaoAdicional
+      ? [
+          new Paragraph({ text: "" }),
+          new Paragraph({
+            children: [
+              new TextRun({
+                text: `3. Observações e Documentos Juntados: ${observacaoAdicional}`,
+                size: 20,
+              }),
+            ],
+          }),
+        ]
+      : []),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "AVISO: Simulação/memória gerada para conferência técnica. Validar cláusulas contratuais, preclusão lógica (eventual renovação anterior) e limites legais com o departamento jurídico antes do protocolo oficial.",
+          italics: true,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: todayLong, size: 20 })],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: `${repName.toUpperCase()} — ${repCargo} (CPF: ${repCpf})`,
+          bold: true,
+          size: 18,
+        }),
+      ],
+    }),
+  ];
+
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  return Packer.toBlob(doc);
+}
+
+
 export async function exportRiskReportAsDocxBlob(
   assessment: TenderRiskAssessment,
   company: CompanyProfile
@@ -896,5 +1119,301 @@ export async function exportFeasibilityMemoryAsDocxBlob(
   const doc = new Document({ sections: [{ properties: {}, children }] });
   return Packer.toBlob(doc);
 }
+
+export interface AdhesionCaronaDocxOptions {
+  company: CompanyProfile;
+  numeroAta: string;
+  numeroControlePNCP: string;
+  orgaoGerenciador: string;
+  cnpjOrgaoGerenciador?: string;
+  contatoGerenciador: string;
+  orgaoAderente: string;
+  cnpjOrgaoAderente?: string;
+  objeto: string;
+  vigenciaFim?: string;
+  fornecedorBeneficiario: string;
+  cnpjFornecedor?: string;
+  regraLimiteAplicada: string;
+  limiteIndividualPerc: number;
+  limiteGlobalPerc: number;
+  itens: Array<{
+    numero: number;
+    descricao: string;
+    unidade: string;
+    quantidadeRegistrada: number;
+    saldoDisponivel: number;
+    quantidadeSolicitada: number;
+    valorUnitario: number;
+  }>;
+  justificativaVantajosidade?: string;
+}
+
+export async function exportAdhesionCaronaAsDocxBlob(
+  options: AdhesionCaronaDocxOptions
+): Promise<Blob> {
+  const {
+    company,
+    numeroAta,
+    numeroControlePNCP,
+    orgaoGerenciador,
+    cnpjOrgaoGerenciador,
+    contatoGerenciador,
+    orgaoAderente,
+    cnpjOrgaoAderente,
+    objeto,
+    vigenciaFim,
+    fornecedorBeneficiario,
+    cnpjFornecedor,
+    regraLimiteAplicada,
+    limiteIndividualPerc,
+    limiteGlobalPerc,
+    itens,
+    justificativaVantajosidade,
+  } = options;
+
+  const principalRep =
+    company.sociosRepresentantes?.find((r) => r.principal) ||
+    company.sociosRepresentantes?.[0];
+  const repName = principalRep?.nome || company.representante || "Representante Legal";
+  const repCpf = principalRep?.cpf || company.cpfRepresentante || "Não informado";
+  const repCargo = principalRep?.cargo || company.cargoRepresentante || "Sócio-Administrador";
+
+  const todayLong = new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+
+  const cellBorder = {
+    top: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    bottom: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    left: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+    right: { style: BorderStyle.SINGLE, size: 4, color: "94A3B8" },
+  };
+
+  const makeCell = (
+    text: string,
+    bold = false,
+    align: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT
+  ) =>
+    new TableCell({
+      borders: cellBorder,
+      children: [
+        new Paragraph({
+          alignment: align,
+          children: [new TextRun({ text, bold, size: 18 })],
+        }),
+      ],
+    });
+
+  const safeItens = itens.length > 0
+    ? itens
+    : [
+        {
+          numero: 1,
+          descricao: objeto || "Objeto conforme Ata de Registro de Preços",
+          unidade: "UN",
+          quantidadeRegistrada: 1,
+          saldoDisponivel: 1,
+          quantidadeSolicitada: 1,
+          valorUnitario: 0,
+        },
+      ];
+
+  const valorTotalSolicitado = safeItens.reduce(
+    (acc, it) => acc + (Number(it.quantidadeSolicitada) || 0) * (Number(it.valorUnitario) || 0),
+    0
+  );
+
+  const table = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        children: [
+          makeCell("Item", true, AlignmentType.CENTER),
+          makeCell("Descrição", true),
+          makeCell("Unid.", true, AlignmentType.CENTER),
+          makeCell("Saldo Est.", true, AlignmentType.RIGHT),
+          makeCell("Qtd Solicitada", true, AlignmentType.RIGHT),
+          makeCell("V. Unitário", true, AlignmentType.RIGHT),
+          makeCell("Subtotal", true, AlignmentType.RIGHT),
+        ],
+      }),
+      ...safeItens.map((it) => {
+        const sub = (Number(it.quantidadeSolicitada) || 0) * (Number(it.valorUnitario) || 0);
+        return new TableRow({
+          children: [
+            makeCell(String(it.numero), true, AlignmentType.CENTER),
+            makeCell(it.descricao || "-"),
+            makeCell(it.unidade || "UN", false, AlignmentType.CENTER),
+            makeCell(String(it.saldoDisponivel || "-"), false, AlignmentType.RIGHT),
+            makeCell(String(it.quantidadeSolicitada), true, AlignmentType.RIGHT),
+            makeCell(formatCurrency(Number(it.valorUnitario) || 0), false, AlignmentType.RIGHT),
+            makeCell(formatCurrency(sub), true, AlignmentType.RIGHT),
+          ],
+        });
+      }),
+    ],
+  });
+
+  const children: Array<Paragraph | Table> = [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      heading: HeadingLevel.HEADING_1,
+      children: [
+        new TextRun({
+          text: "SOLICITAÇÃO FORMAL DE ADESÃO À ATA DE REGISTRO DE PREÇOS (CARONA)",
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: "MINUTA OPERACIONAL — VALIDAR PREVIAMENTE COM O JURÍDICO ANTES DO PROTOCOLO OFICIAL",
+          bold: true,
+          italics: true,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `AO ÓRGÃO GERENCIADOR: ${orgaoGerenciador || "Órgão Gerenciador da Ata"}${cnpjOrgaoGerenciador ? ` (CNPJ: ${cnpjOrgaoGerenciador})` : ""}`,
+          bold: true,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Contato / Unidade Gerenciadora: ${contatoGerenciador || "Setor de Licitações e Atas"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Ata de Referência: ${numeroAta || "ARP PNCP"}  |  Controle PNCP: ${numeroControlePNCP || "-"}  |  Vigência até: ${vigenciaFim || "Verificar no edital/ata"}`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `ÓRGÃO ADERENTE INTERESSADO: ${orgaoAderente || "[Preencher Órgão Público Aderente]"}${cnpjOrgaoAderente ? ` (CNPJ: ${cnpjOrgaoAderente})` : ""}`,
+          bold: true,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `FORNECEDOR BENEFICIÁRIO DA ATA: ${fornecedorBeneficiario || company.razaoSocial} (CNPJ: ${cnpjFornecedor || company.cnpj || "-"})`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `INTERMEDIADORA / LICITANTE VENCEDORA CADASTRADA: ${company.razaoSocial} (CNPJ: ${company.cnpj || "-"})`,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: "1. OBJETO E ITENS PRETENDIDOS PARA ADESÃO", bold: true })],
+    }),
+    new Paragraph({
+      children: [new TextRun({ text: `Objeto da Ata: ${objeto || "-"}`, size: 20 })],
+    }),
+    new Paragraph({ text: "" }),
+    table,
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `VALOR TOTAL ESTIMADO DA ADESÃO: ${formatCurrency(valorTotalSolicitado)} (${valorPorExtenso(valorTotalSolicitado)}).`,
+          bold: true,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [
+        new TextRun({
+          text: "2. PARÂMETROS DE LIMITE CONFIGURADOS E JUSTIFICATIVA DE VANTAJOSIDADE",
+          bold: true,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Regra de referência adotada no sistema: ${regraLimiteAplicada} — Limite individual de ${limiteIndividualPerc}% por órgão não participante e teto global de ${limiteGlobalPerc}% dos quantitativos registrados.`,
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text:
+            justificativaVantajosidade?.trim() ||
+            "Justificativa da vantajosidade econômica: a adesão à Ata vigente apresenta compatibilidade técnica com a necessidade administrativa e preços inferiores/compatíveis com a pesquisa de mercado vigente, devendo ser instruída com ETP/mapa comparativo e parecer jurídico do órgão aderente.",
+          size: 20,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: "AVISO DE CONFORMIDADE: Este documento é uma minuta de apoio operacional. A viabilidade jurídica da carona, limites aplicáveis (federais, estaduais ou municipais), anuência expressa do órgão gerenciador, aceite formal do fornecedor e vigência da ata devem ser validados com o setor jurídico antes da assinatura ou protocolo.",
+          bold: true,
+          size: 18,
+        }),
+      ],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: todayLong, size: 20 })],
+    }),
+    new Paragraph({ text: "" }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [new TextRun({ text: "______________________________________________", size: 20 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      children: [
+        new TextRun({
+          text: `${repName.toUpperCase()} — ${repCargo} (CPF: ${repCpf})`,
+          bold: true,
+          size: 18,
+        }),
+      ],
+    }),
+  ];
+
+  const doc = new Document({ sections: [{ properties: {}, children }] });
+  return Packer.toBlob(doc);
+}
+
 
 

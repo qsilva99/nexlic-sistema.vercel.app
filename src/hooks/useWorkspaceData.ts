@@ -18,6 +18,7 @@ import {
   DEFAULT_AUTOMATION_RULES,
   HUMAN_AUTHORIZATION_REQUIRED_ACTIONS,
   executeAutomationWorkflow,
+  executePlaybookTrigger,
 } from "../lib/automationEngine";
 import {
   buildDailyDigest,
@@ -108,7 +109,19 @@ import {
   type ImportLocalPriceBankResult,
   type PriceBankCloudStatus,
 } from "../services/priceBankSync";
-import { dispatchCriticalExternalAlert } from "../services/notificationHub";
+import {
+  dispatchCriticalExternalAlert,
+  publishNotificationsBatch,
+} from "../services/notificationHub";
+import {
+  fetchPlaybookExecutions,
+  fetchPlaybookTemplates,
+  loadPlaybookExecutionsLocal,
+  loadPlaybookTemplatesLocal,
+  migrateLegacyTeamMentionsToComments,
+  recordPlaybookExecution,
+  savePlaybookTemplate,
+} from "../services/etapa1Sync";
 import {
   INITIAL_ARP_CONTRACTS,
   INITIAL_AUDIT_LOGS,
@@ -158,6 +171,9 @@ import type {
   IssuedNfe,
   NotificationChannelPrefs,
   OfferAnalysisRecord,
+  PlaybookExecutionRecord,
+  PlaybookTemplate,
+  PlaybookTriggerKey,
   PortalFee,
   PriceBankState,
   RadarKeyword,
@@ -406,6 +422,18 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       activeEmpresaId
     )
   );
+  const [playbookTemplates, setPlaybookTemplates] = useState<PlaybookTemplate[]>(() =>
+    loadPlaybookTemplatesLocal(activeEmpresaId)
+  );
+  const [playbookExecutions, setPlaybookExecutions] = useState<PlaybookExecutionRecord[]>(() =>
+    loadPlaybookExecutionsLocal(activeEmpresaId)
+  );
+  const playbookTemplatesRef = useRef<PlaybookTemplate[]>(playbookTemplates);
+  playbookTemplatesRef.current = playbookTemplates;
+  const playbookExecutionsRef = useRef<PlaybookExecutionRecord[]>(playbookExecutions);
+  playbookExecutionsRef.current = playbookExecutions;
+  const coreTasksRef = useRef<CoreTask[]>(coreTasks);
+  coreTasksRef.current = coreTasks;
 
   // Daily Digest
   const [dailyDigestOpen, setDailyDigestOpen] = useState(false);
@@ -780,6 +808,8 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         activeEmpresaId
       )
     );
+    setPlaybookTemplates(loadPlaybookTemplatesLocal(activeEmpresaId));
+    setPlaybookExecutions(loadPlaybookExecutionsLocal(activeEmpresaId));
   }, [
     activeEmpresaId,
     setBankAccounts,
@@ -1523,6 +1553,13 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         if (cloudCore.rules && cloudCore.rules.length > 0) setAutomationRules(cloudCore.rules);
         if (cloudCore.prefs) setNotificationPrefs(cloudCore.prefs);
       });
+      void fetchPlaybookTemplates(activeEmpresaId).then((tpls) => {
+        if (active && tpls.length > 0) setPlaybookTemplates(tpls);
+      });
+      void fetchPlaybookExecutions(activeEmpresaId).then((execs) => {
+        if (active) setPlaybookExecutions(execs);
+      });
+      void migrateLegacyTeamMentionsToComments(activeEmpresaId, activeRole);
     };
     loadCore();
     const unsub = subscribeCoreErpRealtime(loadCore);
@@ -1530,7 +1567,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       active = false;
       unsub();
     };
-  }, [supabaseUser?.id, activeRole]);
+  }, [supabaseUser?.id, activeRole, activeEmpresaId]);
 
   const syncRobotMonitorsFromTenders = useCallback(
     (nextTenders: Tender[]) => {
@@ -1672,6 +1709,120 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     ]
   );
 
+  const handleSavePlaybookTemplate = useCallback(
+    (template: PlaybookTemplate) => {
+      if (activeRole !== "admin") {
+        showToast("Somente Administradores podem editar Playbooks.", "error");
+        return;
+      }
+      const enriched: PlaybookTemplate = {
+        ...template,
+        empresaId: activeEmpresaId,
+        atualizadoPor: currentActorName,
+        atualizadoEm: new Date().toISOString(),
+      };
+      setPlaybookTemplates((prev) =>
+        prev.some((p) => p.id === enriched.id || p.gatilho === enriched.gatilho)
+          ? prev.map((p) =>
+              p.id === enriched.id || p.gatilho === enriched.gatilho ? enriched : p
+            )
+          : [enriched, ...prev]
+      );
+      void savePlaybookTemplate(enriched).catch((e) =>
+        showToast(e instanceof Error ? e.message : "Erro ao salvar playbook.", "error")
+      );
+      logAudit(enriched.nome, `Atualizou playbook operacional (${enriched.itens.length} item(ns)).`, {
+        modulo: "Playbooks",
+        operacao: "UPDATE",
+        registro_id: enriched.id,
+      });
+      showToast(`Playbook "${enriched.nome}" salvo!`);
+    },
+    [activeEmpresaId, activeRole, currentActorName, logAudit, showToast]
+  );
+
+  const triggerPlaybookSafe = useCallback(
+    (
+      trigger: PlaybookTriggerKey,
+      ctx: {
+        entityId: string;
+        entityLabel: string;
+        tenderId?: string;
+        numeroPregao?: string;
+        baseDateIso?: string;
+      },
+      allowRerun = false
+    ) => {
+      try {
+        const out = executePlaybookTrigger({
+          trigger,
+          templates: playbookTemplatesRef.current,
+          existingExecutions: playbookExecutionsRef.current,
+          existingTasks: coreTasksRef.current,
+          empresaId: activeEmpresaId,
+          entityId: ctx.entityId,
+          entityLabel: ctx.entityLabel,
+          tenderId: ctx.tenderId,
+          numeroPregao: ctx.numeroPregao,
+          actorName: currentActorName || "Sistema NEXLIC",
+          baseDateIso: ctx.baseDateIso,
+          allowRerun,
+        });
+        if (out.skippedDuplicate) {
+          if (allowRerun) {
+            showToast("Este playbook já havia sido executado para esta entidade.", "info");
+          }
+          return;
+        }
+        if (out.newTasks.length > 0) {
+          setCoreTasks((prev) => [...out.newTasks, ...prev]);
+          for (const t of out.newTasks) void upsertCoreTaskInSupabase(t);
+        }
+        if (out.newEvent) {
+          setCoreEvents((prev) => [out.newEvent!, ...prev]);
+          void upsertCoreEventInSupabase(out.newEvent);
+        }
+        if (out.newNotification) {
+          setCoreNotifications((prev) => [out.newNotification!, ...prev]);
+          void upsertCoreNotificationInSupabase(out.newNotification);
+          void publishNotificationsBatch(activeEmpresaId, [
+            {
+              dedupKey: `pb:${trigger}:${ctx.entityId}`,
+              modulo: "playbooks",
+              severidade:
+                out.newNotification.gravidade === "CRITICO" ? "critical" : "warning",
+              titulo: out.newNotification.titulo,
+              mensagem: out.newNotification.mensagem,
+              dados: {
+                targetTab: "tarefas-notificacoes",
+                entidadeTipo: "playbook",
+                entidadeId: ctx.entityId,
+                criadoPorNome: currentActorName,
+              },
+            },
+          ]);
+        }
+        if (out.execution) {
+          setPlaybookExecutions((prev) => [out.execution!, ...prev]);
+          void recordPlaybookExecution(out.execution);
+          logAudit(
+            ctx.numeroPregao || "Playbooks",
+            `Playbook "${out.templateUsed?.nome || trigger}" gerou ${out.newTasks.length} tarefa(s) para ${ctx.entityLabel}.`,
+            { modulo: "Playbooks", operacao: "CREATE", registro_id: out.execution.id }
+          );
+        }
+        if (allowRerun && out.newTasks.length > 0) {
+          showToast(
+            `Playbook executado: ${out.newTasks.length} tarefa(s) com prazos em dias úteis adicionadas!`
+          );
+        }
+      } catch (err) {
+        console.warn("[Playbooks NEXLIC] Erro isolado:", err);
+      }
+    },
+    [activeEmpresaId, apiFetch, currentActorName, logAudit, showToast, supabaseUserIdRef]
+  );
+
   // Company, GlobalParams, PortalFees & ARP Handlers (100% Supabase)
   const handleUpdateCompany = useCallback(
     (patch: Partial<CompanyProfile>) => {
@@ -1769,6 +1920,12 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       if (linkedTender) {
         triggerAutomationStageSafe("contratacao_empenho", linkedTender);
       }
+      triggerPlaybookSafe("ata_assinada", {
+        entityId: contract.id,
+        entityLabel: `Ata ${contract.numeroAta} (${contract.orgao})`,
+        tenderId: linkedTender?.id || contract.licitacaoId,
+        numeroPregao: contract.numeroPregao || contract.numeroAta,
+      });
       logAudit(
         contract.numeroAta,
         `Cadastrou Ata de Registro de Preços "${contract.numeroAta}" (${contract.orgao}) com ${contract.itens.length} item(ns).`,
@@ -1776,7 +1933,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       );
       showToast(`Ata "${contract.numeroAta}" cadastrada e vigente!`);
     },
-    [logAudit, showToast, supabaseUserIdRef, tendersRef, triggerAutomationStageSafe]
+    [logAudit, showToast, supabaseUserIdRef, tendersRef, triggerAutomationStageSafe, triggerPlaybookSafe]
   );
 
   const handleDeleteArpContract = useCallback(
@@ -1940,6 +2097,12 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
         }
       }
 
+      triggerPlaybookSafe("empenho_recebido", {
+        entityId: `${target.id}:${payload.empenho.numeroEmpenho}`,
+        entityLabel: `Empenho #${payload.empenho.numeroEmpenho} — Ata ${target.numeroAta}`,
+        tenderId: target.licitacaoId,
+        numeroPregao: target.numeroPregao || target.numeroAta,
+      });
       logAudit(
         target.numeroAta,
         `Registrou Empenho Parcial #${payload.empenho.numeroEmpenho} (${formatCurrency(
@@ -1966,6 +2129,7 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
       setInventory,
       showToast,
       supabaseUserIdRef,
+      triggerPlaybookSafe,
     ]
   );
 
@@ -4916,6 +5080,10 @@ export function useWorkspaceData(params: UseWorkspaceDataParams) {
     setAutomationExecutions,
     notificationPrefs,
     setNotificationPrefs,
+    playbookTemplates,
+    playbookExecutions,
+    handleSavePlaybookTemplate,
+    triggerPlaybookSafe,
     dailyDigestOpen,
     setDailyDigestOpen,
     dailyDigestEnabledState,

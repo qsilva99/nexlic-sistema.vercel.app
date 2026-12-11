@@ -180,6 +180,116 @@ export function getNexlicBuildInfo(): NexlicBuildInfo {
 
 export const STATIC_SYSTEM_UPDATES: SystemUpdateEntry[] = [
   {
+    id: "upd-2026-12-11-oportunidades-adesao-ata-carona",
+    data: "11/12/2026",
+    versao: "v5.3.4",
+    tipo: "NOVIDADE",
+    titulo: "Oportunidades de Adesão a Ata (Carona) com Limites Editáveis e Minuta DOCX",
+    resumo:
+      "Evolução da guia Atas Vigentes & Carona no Radar com saldo remanescente por item, vigência, contato do órgão gerenciador, tabela editável de limites de carona por esfera (adesao_carona_limites), aviso permanente para validar com o jurídico e geração formal de solicitação de adesão em DOCX.",
+    moduloLabel: "Radar de Oportunidades",
+    targetTab: "radar",
+  },
+  {
+    id: "upd-2026-12-11-radar-pca-pncp",
+    data: "11/12/2026",
+    versao: "v5.3.3",
+    tipo: "NOVIDADE",
+    titulo: "Radar de PCA (Plano de Contratações Anual) Integrado ao CRM de Órgãos",
+    resumo:
+      "Consulta oficial aos Planos de Contratações Anuais no PNCP por órgão, CNPJ/UASG, UF, ano e palavra-chave exibindo valor estimado e período previsto, com botão direto para acompanhar o órgão no CRM de Órgãos.",
+    moduloLabel: "Radar de Oportunidades",
+    targetTab: "radar",
+  },
+  {
+    id: "upd-2026-12-11-contratos-terceiros-vencendo",
+    data: "11/12/2026",
+    versao: "v5.3.2",
+    tipo: "NOVIDADE",
+    titulo: "Radar de Contratos de Terceiros Vencendo (Alertas D-180, D-120 e D-90)",
+    resumo:
+      "Monitoramento de contratos publicados no PNCP com vencimento próximo mostrando fornecedor atual, valor global e prazo restante, disparos automáticos D-180/D-120/D-90 no Hub de Notificações e conversão em oportunidade no Radar com 1 clique.",
+    moduloLabel: "Radar de Oportunidades",
+    targetTab: "radar",
+  },
+  {
+    id: "upd-2026-12-11-estimador-lance-vencedor",
+    data: "11/12/2026",
+    versao: "v5.3.1",
+    tipo: "NOVIDADE",
+    titulo: "Estimador de Lance Vencedor (Mediana, P25–P75 & Tendência) na Disputa e Propostas",
+    resumo:
+      "Cálculo por item, órgão e UF combinando preços observados internos e histórico homologado do PNCP com mediana, quartis P25–P75, tendência, alerta para amostra menor que 5 registros, chance qualitativa e botão para aplicar o lance sugerido direto na Sala de Disputa ou em Propostas & Margem.",
+    moduloLabel: "Sala de Disputa & Portais",
+    targetTab: "sala-lances",
+  },
+  {
+    id: "upd-2026-12-11-monitor-diarios-oficiais",
+    data: "11/12/2026",
+    versao: "v5.3.0",
+    tipo: "NOVIDADE",
+    titulo: "Monitor de Diários Oficiais (Querido Diário + Conector Plugável DOU XML)",
+    resumo:
+      "Busca automatizada de palavras-chave do Radar na API oficial do Querido Diário e em feed/arquivo XML oficial de dados abertos do DOU (sem scraping), com deduplicação, marcação de lido, link oficial, alertas no Hub de Notificações e cache no servidor.",
+    moduloLabel: "Radar de Oportunidades",
+    targetTab: "radar",
+  },
+  {
+    id: "upd-2026-12-11-playbooks-gatilhos-automaticos",
+    data: "11/12/2026",
+    versao: "v5.2.4",
+    tipo: "NOVIDADE",
+    titulo: "Playbooks Operacionais Automáticos Pós-Evento (Com Prazos em Dias Úteis)",
+    resumo:
+      "Geração idempotente de checklists de tarefas, eventos de auditoria e notificações ao disparar licitação ganha, ata assinada, empenho recebido, entrega atrasada ou penalidade recebida, com editor Admin de templates e histórico de execuções.",
+    moduloLabel: "Robô & Automações",
+    targetTab: "robo-automacoes",
+  },
+  {
+    id: "upd-2026-12-11-alcadas-aprovacao-propostas",
+    data: "11/12/2026",
+    versao: "v5.2.3",
+    tipo: "NOVIDADE",
+    titulo: "Alçadas de Aprovação e Governança de Margem nas Propostas",
+    resumo:
+      "Configuração de piso de margem líquida, teto de valor global e desconto máximo sobre edital com bloqueio de exportação/emissão fora de alçada, fila de decisões com justificativa obrigatória para Financeiro/Admin e trilha de auditoria.",
+    moduloLabel: "Propostas & Margem",
+    targetTab: "propostas-margem",
+  },
+  {
+    id: "upd-2026-12-11-funil-kanban-conversao",
+    data: "11/12/2026",
+    versao: "v5.2.2",
+    tipo: "NOVIDADE",
+    titulo: "Funil Kanban de Licitações com Valor Ponderado & Taxa de Conversão",
+    resumo:
+      "Quadro visual em 7 estágios (Prospecção até Vencida/Perdida) com movimentação rápida, motivo obrigatório de perda/cancelamento, ponderação por probabilidade, conversão por órgão/modalidade e espelhamento no ciclo operacional.",
+    moduloLabel: "Esteira Integrada",
+    targetTab: "esteira-integrada",
+  },
+  {
+    id: "upd-2026-12-11-comentarios-mencoes-compartilhados",
+    data: "11/12/2026",
+    versao: "v5.2.1",
+    tipo: "NOVIDADE",
+    titulo: "Comentários e @Menções Compartilhados em Licitações, Tarefas, Atas e Docs",
+    resumo:
+      "Thread única multiusuário integrada ao Supabase Realtime e Hub de Notificações para mencionar colegas com @, marcar leituras por usuário e acompanhar menções pendentes diretamente em licitações, tarefas, atas, certidões e documentos.",
+    moduloLabel: "Tarefas & Notificações",
+    targetTab: "tarefas-notificacoes",
+  },
+  {
+    id: "upd-2026-12-11-agenda-unificada-ics",
+    data: "11/12/2026",
+    versao: "v5.2.0",
+    tipo: "NOVIDADE",
+    titulo: "Agenda Unificada de Prazos, Alertas D-7/D-3/D-1 e Feed .ics Revogável",
+    resumo:
+      "Visão mensal, semanal e diária consolidando sessões, impugnações, certidões, vigências de atas/contratos, entregas, vencimentos financeiros, garantias e defesas, com proteção RBAC para Técnico, alertas automáticos e assinatura de calendário .ics com token SHA-256 revogável.",
+    moduloLabel: "Agenda Unificada",
+    targetTab: "agenda",
+  },
+  {
     id: "upd-2026-12-09-cnpj-raio-x",
     data: "09/12/2026",
     versao: "v5.1.0",

@@ -13,4 +13,5 @@ export { ConsolidatedGroupView } from "../../components/ConsolidatedGroupView";
 export { ComplianceLgpdView } from "../../components/ComplianceLgpdView";
 export { UpdatesView } from "../../components/UpdatesView";
 export { CnpjAnalysisView } from "../../components/CnpjAnalysisView";
+export { AgendaView } from "../../components/AgendaView";
 export type { ExecutiveDrillDownTarget } from "../../components/ExecutiveCharts";

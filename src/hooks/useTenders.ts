@@ -14,6 +14,7 @@ import { safeParseApiResponse } from "../lib/safeApiFetch";
 import { todayLocalISO } from "../lib/dates";
 import { normalizePipelineItemUnit } from "../lib/editalRfqPipeline";
 import { recordComplianceGateOverrideInSupabase } from "../lib/habilitacaoDossier";
+import { buildKanbanTransitionPatch, validateKanbanTransition } from "../lib/kanban";
 import { readTenantLocalJson, writeTenantLocalJson } from "../lib/tenantStorage";
 import {
   INITIAL_TENDERS,
@@ -38,7 +39,9 @@ import type {
   DecisionHumanHistoryEntry,
   GlobalParams,
   ItemBiddingStrategy,
+  KanbanStageId,
   OfferAnalysisRecord,
+  PlaybookTriggerKey,
   PncpItemDetail,
   PricingHistoryEntry,
   RadarOpportunity,
@@ -70,6 +73,18 @@ export interface UseTendersParams {
       ) => void)
     | null
   >;
+  triggerPlaybookSafeRef?: MutableRefObject<
+    | ((
+        trigger: PlaybookTriggerKey,
+        ctx: {
+          entityId: string;
+          entityLabel: string;
+          tenderId?: string;
+          numeroPregao?: string;
+        }
+      ) => void)
+    | null
+  >;
   syncRobotMonitorsRef: MutableRefObject<((nextTenders: Tender[]) => void) | null>;
   migrateLegacyTenderDataRef: MutableRefObject<((updatedTender: Tender) => void) | null>;
   onCloseRadarOpportunity?: () => void;
@@ -83,6 +98,7 @@ export function useTenders({
   suppliers,
   setSuppliers,
   triggerAutomationStageSafeRef,
+  triggerPlaybookSafeRef,
   syncRobotMonitorsRef,
   migrateLegacyTenderDataRef,
   onCloseRadarOpportunity,
@@ -215,6 +231,12 @@ export function useTenders({
       onTenderResultRecorded?.(updatedTender);
       if (/ganho|venc|homolog|adjudic/i.test(resultado)) {
         triggerAutomationStageSafeRef.current?.("vitoria_homologacao", updatedTender);
+        triggerPlaybookSafeRef?.current?.("licitacao_ganha", {
+          entityId: updatedTender.id,
+          entityLabel: `${updatedTender.numeroPregao} (${updatedTender.orgao})`,
+          tenderId: updatedTender.id,
+          numeroPregao: updatedTender.numeroPregao,
+        });
       }
       syncRobotMonitorsRef.current?.(nextList);
       emitAuthAudit(
@@ -242,6 +264,69 @@ export function useTenders({
       showToast,
       syncRobotMonitorsRef,
       triggerAutomationStageSafeRef,
+      triggerPlaybookSafeRef,
+    ]
+  );
+
+  const handleMoveKanbanStage = useCallback(
+    (tenderId: string, targetStage: KanbanStageId, motivoPerda?: string) => {
+      const target = tendersRef.current.find((t) => t.id === tenderId);
+      if (!target) return;
+      const check = validateKanbanTransition(targetStage, motivoPerda);
+      if (!check.ok) {
+        showToast(check.error || "Transição inválida no funil.", "error");
+        return;
+      }
+      const { patch, fromStage, toStage, auditSummary } = buildKanbanTransitionPatch(
+        target,
+        targetStage,
+        motivoPerda
+      );
+      const updatedTender: Tender = { ...target, ...patch };
+      const nextList = tendersRef.current.map((t) =>
+        t.id === tenderId ? updatedTender : t
+      );
+      setTenders(nextList);
+      mirrorTenderToSupabase(updatedTender);
+      syncRobotMonitorsRef.current?.(nextList);
+
+      if (toStage === "vencida" && fromStage !== "vencida") {
+        onTenderResultRecorded?.(updatedTender);
+        triggerAutomationStageSafeRef.current?.("vitoria_homologacao", updatedTender);
+        triggerPlaybookSafeRef?.current?.("licitacao_ganha", {
+          entityId: updatedTender.id,
+          entityLabel: `${updatedTender.numeroPregao} (${updatedTender.orgao})`,
+          tenderId: updatedTender.id,
+          numeroPregao: updatedTender.numeroPregao,
+        });
+      }
+
+      emitAuthAudit(target.numeroPregao, auditSummary, {
+        modulo: "Licitações",
+        operacao: "STATUS",
+        registro_id: target.id,
+        antes: {
+          kanbanStage: fromStage,
+          status: target.status,
+          resultado: target.resultado,
+        },
+        depois: {
+          kanbanStage: toStage,
+          status: updatedTender.status,
+          resultado: updatedTender.resultado,
+          motivoPerda: updatedTender.motivoPerda,
+        },
+      });
+      showToast(auditSummary);
+    },
+    [
+      emitAuthAudit,
+      mirrorTenderToSupabase,
+      onTenderResultRecorded,
+      showToast,
+      syncRobotMonitorsRef,
+      triggerAutomationStageSafeRef,
+      triggerPlaybookSafeRef,
     ]
   );
 
@@ -1119,8 +1204,16 @@ export function useTenders({
       const updatedTender: Tender = { ...current, empenho: nextEmpenho };
       setTenders((prev) => prev.map((t) => (t.id === tenderId ? updatedTender : t)));
       mirrorTenderToSupabase(updatedTender);
+      if (nextEmpenho.numero?.trim()) {
+        triggerPlaybookSafeRef?.current?.("empenho_recebido", {
+          entityId: `${tenderId}:${nextEmpenho.numero.trim()}`,
+          entityLabel: `Empenho ${nextEmpenho.numero.trim()} — ${current.numeroPregao}`,
+          tenderId: current.id,
+          numeroPregao: current.numeroPregao,
+        });
+      }
     },
-    [mirrorTenderToSupabase]
+    [mirrorTenderToSupabase, triggerPlaybookSafeRef]
   );
 
   const handleUpdateDossieStatus = useCallback(
@@ -1847,6 +1940,7 @@ export function useTenders({
     setPendingRfqPipelineTenderId,
     mirrorTenderToSupabase,
     handleUpdateTenderResult,
+    handleMoveKanbanStage,
     handleDeleteTender,
     handleImportRadarWithItems,
     handlePrepareEditalRfqPipeline,

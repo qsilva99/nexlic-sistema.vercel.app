@@ -625,3 +625,130 @@ export async function sendTestExternalAlert(
         : `Falha ao enviar teste: ${delivery.errors.join("; ") || "erro desconhecido"}`,
   };
 }
+
+export const MAX_EMAIL_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export async function sendReportEmailWithAttachment(params: {
+  recipients?: string[];
+  subject: string;
+  text: string;
+  attachment: {
+    filename: string;
+    content: Uint8Array | Buffer;
+    contentType: string;
+  };
+}): Promise<{
+  ok: boolean;
+  provider?: "resend" | "smtp";
+  recipientsCount: number;
+  message: string;
+}> {
+  const cfg = getExternalEnvConfig();
+  const rawBuffer = Buffer.isBuffer(params.attachment.content)
+    ? params.attachment.content
+    : Buffer.from(params.attachment.content);
+
+  if (rawBuffer.byteLength > MAX_EMAIL_ATTACHMENT_BYTES) {
+    return {
+      ok: false,
+      recipientsCount: 0,
+      message: `Anexo de ${(rawBuffer.byteLength / (1024 * 1024)).toFixed(2)} MB excede o limite de 5 MB para envio por e-mail.`,
+    };
+  }
+
+  const customRecipients = (params.recipients || [])
+    .map((e) => String(e || "").trim())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+  const targetRecipients = customRecipients.length > 0 ? customRecipients : cfg.emailRecipients;
+
+  if (targetRecipients.length === 0) {
+    return {
+      ok: false,
+      recipientsCount: 0,
+      message: "Nenhum e-mail destinatário válido informado (e ALERT_EMAIL_TO vazio).",
+    };
+  }
+
+  const safeSubject = sanitizeAlertText(params.subject).slice(0, 180);
+  const safeText = sanitizeAlertText(params.text).slice(0, 4500);
+
+  if (cfg.resendApiKey) {
+    try {
+      const res = await fetchWithTimeout("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.resendApiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: cfg.resendFrom,
+          to: targetRecipients,
+          subject: safeSubject,
+          text: safeText,
+          attachments: [
+            {
+              filename: params.attachment.filename,
+              content: rawBuffer.toString("base64"),
+            },
+          ],
+        }),
+      });
+      if (res.ok) {
+        return {
+          ok: true,
+          provider: "resend",
+          recipientsCount: targetRecipients.length,
+          message: `Relatório enviado via Resend para ${targetRecipients.length} destinatário(s).`,
+        };
+      }
+    } catch {
+      // Fallback para SMTP se configurado
+    }
+  }
+
+  if (cfg.smtpHost && (!cfg.smtpUser || Boolean(cfg.smtpPass))) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: cfg.smtpHost,
+        port: cfg.smtpPort,
+        secure: cfg.smtpSecure,
+        ...(cfg.smtpUser ? { auth: { user: cfg.smtpUser, pass: cfg.smtpPass || "" } } : {}),
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 10000,
+      });
+      await transporter.sendMail({
+        from: cfg.smtpFrom,
+        to: targetRecipients.join(", "),
+        subject: safeSubject,
+        text: safeText,
+        attachments: [
+          {
+            filename: params.attachment.filename,
+            content: rawBuffer,
+            contentType: params.attachment.contentType,
+          },
+        ],
+      });
+      return {
+        ok: true,
+        provider: "smtp",
+        recipientsCount: targetRecipients.length,
+        message: `Relatório enviado via SMTP para ${targetRecipients.length} destinatário(s).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        recipientsCount: targetRecipients.length,
+        message: `Falha ao enviar anexo via SMTP: ${err instanceof Error ? err.message : "erro"}`,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    recipientsCount: targetRecipients.length,
+    message: "Provedor de e-mail não configurado no servidor (RESEND_API_KEY ou SMTP_HOST).",
+  };
+}
+
